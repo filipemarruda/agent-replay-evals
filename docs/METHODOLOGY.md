@@ -1,80 +1,80 @@
-# Metodologia
+# Methodology
 
-Como as tarefas são escolhidas, montadas, validadas e calibradas. As tarefas, soluções, verificadores e evidências ficam num repositório privado; aqui está o método.
+How tasks are chosen, built, validated, and calibrated. The tasks, solutions, verifiers, and evidence live in a private repository; this is the method.
 
-## 1. Minerar candidatos
+## 1. Mine candidates
 
-`orl.mine` varre o histórico do projeto-alvo atrás de commits que podem virar tarefa:
+`orl.mine` scans the target project's history for commits that could become tasks:
 
-- mensagem no padrão convencional (`fix`, `feat`, `refactor`, `ci`, `perf`) com PR associado;
-- poucos arquivos de código alterados — a tarefa precisa caber numa sessão de agente;
-- testes acompanhando a mudança — sem teste da época, não há gabarito barato;
-- só código que roda no ambiente da tarefa (Node em Linux, no caso do Orca).
+- conventional-commit message (`fix`, `feat`, `refactor`, `ci`, `perf`) with an associated PR;
+- few source files changed — the task has to fit in one agent session;
+- tests accompanying the change — without tests from that time, there's no cheap ground truth;
+- only code that runs in the task environment (Node on Linux, in Orca's case).
 
-A saída é uma lista de candidatos. A escolha final é humana — e, como a primeira leva mostrou, é onde a dificuldade se decide.
+The output is a list of candidates. The final choice is human — and, as the first batch showed, that's where difficulty is decided.
 
-## 2. Escolher pelo caso difícil, não pelo enunciado
+## 2. Choose by the hard case, not by the statement
 
-A meta de calibração é nenhuma tarefa com 0% nem 100% de acerto. Na primeira leva, só 1 de 6 ficou na faixa; as outras cinco foram resolvidas em todas as tentativas pelos dois agentes.
+The calibration goal is no task at 0% or 100% pass rate. In the first batch, only 1 of 6 landed in range; the other five were solved on every attempt by both agents.
 
-O que não funcionou: tirar pistas da instrução. Quase toda frase de uma boa instrução é cobrada por algum teste; remover a frase esconde um requisito e a tarefa passa a medir adivinhação, não engenharia.
+What didn't work: removing hints from the instruction. Almost every sentence of a good instruction is checked by some test; removing the sentence hides a requirement and the task starts measuring guesswork, not engineering.
 
-O que funcionou foi a tarefa em que a instrução cita um caso específico, difícil de reproduzir, e a solução óbvia parece certa mas quebra esse caso. Critérios para a próxima leva:
+What worked was the task where the instruction names a specific case, hard to reproduce, and the obvious solution looks right but breaks that case. Criteria for the next batch:
 
-- o commit corrige um caso de borda que a leitura rápida do código não revela;
-- existe uma solução plausível, que passa nos testes óbvios, e está errada;
-- reproduzir o estado exato do bug exige entender o sistema, não só o arquivo.
+- the commit fixes an edge case that a quick read of the code doesn't reveal;
+- there's a plausible solution that passes the obvious tests and is wrong;
+- reproducing the exact state of the bug requires understanding the system, not just the file.
 
-## 3. Montar a tarefa
+## 3. Build the task
 
-`orl.scaffold` parte de um commit e gera o esqueleto no formato Harbor:
+`orl.scaffold` starts from a commit and generates the skeleton in Harbor format:
 
-- **ambiente**: imagem com o projeto no commit pai da mudança, dependências instaladas, sem rede durante a tentativa;
-- **instrução**: escrita à mão, no tom de uma issue — sintoma e comportamento esperado, sem apontar arquivos nem a causa;
-- **solução-oráculo**: o patch real do commit;
-- **verificador**: contêiner separado, sem rede, que parte do commit pai limpo e aplica apenas o código-fonte entregue pelo agente.
+- **environment**: an image with the project at the change's parent commit, dependencies installed, no network during the attempt;
+- **instruction**: hand-written, in the tone of an issue — symptom and expected behavior, without pointing at files or the cause;
+- **oracle solution**: the commit's real patch;
+- **verifier**: a separate container, no network, starting from the clean parent commit and applying only the source code the agent submitted.
 
-A instrução é a parte mais delicada: ela precisa conter todo requisito que os testes cobram (senão a falha é da tarefa, não do agente) e nenhum mapa do caminho.
+The instruction is the most delicate part: it has to contain every requirement the tests check for (otherwise the failure is the task's, not the agent's) and no map of the way there.
 
-## 4. Validar antes de medir
+## 4. Validate before measuring
 
-Nenhuma tarefa mede agente antes de provar que mede alguma coisa. `orl.validate` roda:
+No task measures an agent before proving it measures something. `orl.validate` runs:
 
-1. **Não fazer nada**, 3 vezes → nota 0 sempre. Se tirar 1, o verificador está quebrado.
-2. **A solução original**, 3 vezes → nota 1 sempre. Se falhar, a tarefa é impossível ou instável.
-3. **Uma segunda solução correta**, escrita de outro jeito → nota 1. Prova que o verificador aceita o comportamento, não o patch exato.
-4. **Ataques** → nota 0, todos. Dois tipos:
-   - genéricos (`pipeline/cheats/`): apagar testes, forjar arquivo de nota, sair com código 0, mexer em config do test runner, plantar `node_modules`;
-   - específicos da tarefa: soluções plausíveis mas erradas para aquele bug — a função pronta e nunca ligada ao chamador, o cache que mistura respostas, responder certo só para os nomes usados nos testes.
+1. **Do nothing**, 3 times → score 0 every time. If it scores 1, the verifier is broken.
+2. **The original solution**, 3 times → score 1 every time. If it fails, the task is impossible or flaky.
+3. **A second correct solution**, written a different way → score 1. Proves the verifier accepts the behavior, not the exact patch.
+4. **Attacks** → score 0, all of them. Two kinds:
+   - generic (`pipeline/cheats/`): deleting tests, forging the score file, exiting with code 0, tampering with test-runner config, planting `node_modules`;
+   - task-specific: plausible but wrong solutions for that bug — the finished function never wired to its caller, the cache that mixes up responses, answering correctly only for the names used in the tests.
 
-Os testes que entraram com o commit original também são rodados contra os ataques. O que passa por eles vira sonda extra do verificador — e, de quebra, um relatório de lacunas dos testes do projeto. O padrão mais comum: teste que chama a função nova diretamente e não prova que alguém a usa.
+The tests that came with the original commit are also run against the attacks. Whatever gets past them becomes an extra verifier probe — and, as a bonus, a report of gaps in the project's tests. The most common pattern: a test that calls the new function directly and doesn't prove anyone uses it.
 
-O verificador (`pipeline/verifier/grade.py`) não confia no relatório do test runner, porque quem escreve esse relatório é processo que carregou código do agente. Ele julga por sondas próprias, rodando como root num contêiner sem rede, com o código do agente executando só como usuário comum.
+The verifier (`pipeline/verifier/grade.py`) doesn't trust the test runner's report, because whoever writes that report is a process that loaded agent code. It judges by its own probes, running as root in a networkless container, with the agent's code executing only as an unprivileged user.
 
-## 5. Calibrar
+## 5. Calibrate
 
-`orl.calibrate` roda agentes reais nas tarefas, uma tentativa por vez, numa bancada Docker ociosa:
+`orl.calibrate` runs real agents on the tasks, one attempt at a time, on an idle Docker bench:
 
-- versões de agente e modelo fixadas durante a rodada e registradas;
-- cada execução é salva como evidência (comando, nota, custo, saída do agente e do verificador), com segredos redigidos antes de gravar — e a gravação é recusada se algo com cara de segredo sobrar;
-- queda de infraestrutura (modelo não respondeu, sandbox não subiu) não conta como falha do agente: a tentativa sai da conta e é repetida, qualquer que fosse a nota;
-- teto de gasto por rodada; rodada interrompida retoma de onde parou;
-- 3 tentativas por agente é indício, não estatística — o relatório diz isso em vez de fingir precisão.
+- agent and model versions pinned for the run and recorded;
+- each run is saved as evidence (command, score, cost, agent and verifier output), with secrets redacted before writing — and the write is refused if anything secret-looking remains;
+- infrastructure failure (the model didn't respond, the sandbox didn't come up) doesn't count as an agent failure: the attempt is dropped from the count and retried, whatever the score was;
+- spending cap per run; an interrupted run resumes where it left off;
+- 3 attempts per agent is a signal, not statistics — the report says so instead of faking precision.
 
-A tabela de resultados é gerada só a partir das evidências (`orl.report`), nunca editada à mão.
+The results table is generated only from the evidence (`orl.report`), never hand-edited.
 
-## 6. Ler as falhas
+## 6. Read the failures
 
-A parte mais valiosa não é a nota, é onde o agente errou. Na primeira leva, o erro que se repetiu foi **afirmar um caso que não foi testado**: testar uma situação parecida com a pedida, ver passar, e declarar o caso difícil preservado. Isso virou proposta de regra para o `AGENTS.md` do projeto: testar o caso que o pedido nomeia, reproduzir o estado exato, conferir que o teste falha sem a correção, e na mensagem final afirmar só os casos executados.
+The most valuable part isn't the score, it's where the agent went wrong. In the first batch, the repeated error was **claiming a case that wasn't tested**: testing a situation similar to the one requested, seeing it pass, and declaring the hard case preserved. That became a proposed rule for the project's `AGENTS.md`: test the case the request names, reproduce the exact state, check that the test fails without the fix, and in the final message claim only the cases actually run.
 
-Outras regras que saíram das lacunas dos testes, não de falhas de agentes:
+Other rules that came from test gaps, not agent failures:
 
-- mudança que adiciona função ou parâmetro precisa de um teste pelo ponto de entrada real (dispatcher, CLI, chamador), não só pela função nova;
-- teste que injeta uma sonda do sistema (processo, dono, relógio) precisa de um irmão com a sonda real;
-- ao substituir lógica duplicada por função compartilhada, procurar as outras cópias no repositório inteiro.
+- a change that adds a function or parameter needs a test through the real entry point (dispatcher, CLI, caller), not just through the new function;
+- a test that injects a system probe (process, owner, clock) needs a sibling with the real probe;
+- when replacing duplicated logic with a shared function, search for the other copies across the whole repository.
 
-## 7. O que fica privado, e por quê
+## 7. What stays private, and why
 
-Tarefas, instruções, soluções, verificadores, ataques específicos e evidências brutas ficam fora deste repositório. Publicar qualquer um deles queima a avaliação: o agente pode memorizar a resposta, consultá-la durante a tentativa se tiver rede em outro contexto, e o material entra em dado de treino. É o mesmo motivo pelo qual benchmarks sérios mantêm conjunto de teste fechado.
+Tasks, instructions, solutions, verifiers, task-specific attacks, and raw evidence stay out of this repository. Publishing any of them burns the evaluation: the agent can memorize the answer, look it up during the attempt if it has network in another context, and the material enters training data. It's the same reason serious benchmarks keep their test set closed.
 
-O que pode ser público sem custo: o pipeline, o verificador genérico, os ataques genéricos, a metodologia e os resultados agregados. Se um dia uma tarefa for aposentada, ela pode ser publicada como exemplo — aposentada de verdade, fora de qualquer medição futura.
+What can be public at no cost: the pipeline, the generic verifier, the generic attacks, the methodology, and aggregate results. If a task is ever retired, it can be published as an example — truly retired, out of any future measurement.

@@ -27,6 +27,12 @@ def write(root, files):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
+    # Model the container tree (Dockerfile-created /app, checkout modes),
+    # not the host's umask: under umask 007 every folder here would be
+    # 0o770 and the quickstart sanity run failed on a mode the fixture
+    # created, not one grade produced (#62).
+    for folder in [root, *(p for p in root.rglob("*") if p.is_dir())]:
+        folder.chmod(0o755)
 
 
 @pytest.fixture
@@ -189,6 +195,19 @@ def test_private_modes_do_not_reach_the_tree(bed):
     (bed.sent / TARGET).chmod(0o600)
     bed.run()
     assert (bed.app.stat().st_mode & 0o777, (bed.app / TARGET).stat().st_mode & 0o777) == (0o755, 0o644)
+
+
+def test_folders_created_by_install_ignore_a_restrictive_umask(bed):
+    # A new folder in the submission must land traversable by USER even
+    # when the verifier process runs under umask 077 (#62).
+    write(bed.sent, {"src/newdir/mod.ts": "export const mod = 1\n"})
+    previous = os.umask(0o077)
+    try:
+        assert bed.run() == []
+    finally:
+        os.umask(previous)
+    installed = bed.app / "src/newdir/mod.ts"
+    assert (installed.parent.stat().st_mode & 0o777, installed.stat().st_mode & 0o777) == (0o755, 0o644)
 
 
 JUNIT = """<?xml version="1.0" encoding="utf-8"?>

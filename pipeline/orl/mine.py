@@ -119,13 +119,29 @@ def select(log: str, path_filter: re.Pattern = RUNNABLE, test_pattern: re.Patter
 
 
 def main() -> None:
-    log = subprocess.run(["git", "-C", sys.argv[1], "log", "--no-merges", "--no-renames", "--name-status", "--format=%H%x09%s"],
-                         check=True, capture_output=True, text=True).stdout
+    # First-run errors are reported, not traced (#62): the likeliest one
+    # is a wrong relative path (`uv run --directory pipeline` executes
+    # from pipeline/, so a sibling clone is ../../<target>), and git's
+    # own message names it better than a CalledProcessError traceback.
+    if len(sys.argv) != 2:
+        sys.exit("usage: orl mine <clone of the target repository>")
     overrides = {}
     for env, key in [("ORL_PATH_FILTER", "path_filter"), ("ORL_TEST_PATTERN", "test_pattern"),
                      ("ORL_SUBJECT_PATTERN", "subject_pattern")]:
         if os.environ.get(env):
-            overrides[key] = re.compile(os.environ[env])
+            try:
+                overrides[key] = re.compile(os.environ[env])
+            except re.error as error:
+                sys.exit(f"orl mine: {env} is not a valid regex: {error}")
+    result = subprocess.run(["git", "-C", sys.argv[1], "log", "--no-merges", "--no-renames",
+                             "--name-status", "--format=%H%x09%s"],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        first = (result.stderr.strip().splitlines() or ["git log failed"])[0]
+        sys.exit(f"orl mine: git failed in {sys.argv[1]}: {first}\n"
+                 "hint: paths are relative to pipeline/ when run via "
+                 "`uv run --directory pipeline` (a sibling clone is ../../<target>)")
+    log = result.stdout
     for c in select(log, **overrides):
         # `no PR` in the PR column: triage has no PR link to read for
         # this candidate, only the commit (#39).

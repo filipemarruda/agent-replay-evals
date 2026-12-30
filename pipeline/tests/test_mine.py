@@ -206,3 +206,25 @@ def test_root_config_and_build_files_are_not_candidates_by_default(name):
     # never scaffold. They still mine under a configured filter.
     log = "d" * 40 + f"\tfix(config): keep it (#13)\nM\t{name}\nM\tsrc/a.test.ts\n"
     assert mine.select(log) == []
+
+
+# First-run errors are reported, not traced (#62): a clean-environment
+# quickstart run showed a wrong relative path surfacing as a raw
+# CalledProcessError traceback with git's own message swallowed.
+def test_mine_without_a_clone_prints_usage(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["orl mine"])
+    with pytest.raises(SystemExit, match="usage: orl mine"):
+        mine.main()
+
+
+def test_mine_with_a_wrong_path_reports_gits_message(monkeypatch, tmp_path):
+    monkeypatch.setattr("sys.argv", ["orl mine", str(tmp_path / "nope")])
+    with pytest.raises(SystemExit, match="orl mine: git failed"):
+        mine.main()
+
+
+def test_mine_with_an_invalid_filter_regex_names_the_variable(monkeypatch, tmp_path):
+    monkeypatch.setattr("sys.argv", ["orl mine", str(tmp_path)])
+    monkeypatch.setenv("ORL_PATH_FILTER", "([")
+    with pytest.raises(SystemExit, match="ORL_PATH_FILTER is not a valid regex"):
+        mine.main()

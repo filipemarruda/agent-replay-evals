@@ -39,7 +39,7 @@ from PIL import Image, ImageDraw, ImageFont
 EXPORTS = [
     "export ORL_TARGET_REPO=https://github.com/encode/httpx",
     "export ORL_TASK_NAMESPACE=httpx",
-    "export ORL_BASE_IMAGE=python:3.12-slim",
+    "export ORL_BASE_IMAGE=python:3.12",
     "export ORL_APP_USER=root",
     "export ORL_INSTALL_COMMAND='pip install -r requirements.txt'",
     "export ORL_RUNNER=pytest",

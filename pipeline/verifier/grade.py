@@ -418,8 +418,20 @@ def _install(source: Path, target: Path, root: Path | None = None) -> None:
         shown = relative.as_posix()
         if folder := _symlinked_folder(root, relative):
             raise Rejected(f"symlinked folder in the tree: {folder}")
+    # Folders created here get an explicit mode, like the file's 0o644
+    # below: under a restrictive umask (077 is common on shared hosts)
+    # mkdir would leave them 0o700 and USER could not traverse into the
+    # tree it is meant to test. Folders that already exist in the clean
+    # tree keep their modes.
+    missing = []
+    folder = target.parent
+    while not folder.exists():
+        missing.append(folder)
+        folder = folder.parent
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
+        for folder in missing:
+            folder.chmod(0o755)
     except OSError as error:
         raise Rejected(f"cannot create the folder for {shown}: {error.strerror or error}") from None
     if target.is_symlink() or (target.exists() and not target.is_dir()):

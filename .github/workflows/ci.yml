@@ -14,6 +14,60 @@ jobs:
         run: uv run --directory pipeline pytest -q --cov=orl --cov-report=term --cov-fail-under=85
       - name: Console entry point works from a clean install
         run: uv run --directory pipeline orl --help
+      # The wheel bundles the verifier (hatch force-include), so scaffold
+      # must work installed, with no checkout and no ORL_REPO (#36).
+      - name: Installed wheel scaffolds standalone (bundled verifier)
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          uv build --directory pipeline --wheel --out-dir "$work/dist"
+          python3 - "$work" <<'PY'
+          import sys, zipfile
+          from pathlib import Path
+          wheel = next((Path(sys.argv[1]) / "dist").glob("*.whl"))
+          names = zipfile.ZipFile(wheel).namelist()
+          for expected in ("orl/verifier/grade.py", "orl/verifier/test.sh"):
+              assert expected in names, f"{expected} missing from {wheel.name}: {names}"
+          PY
+          uv venv "$work/venv"
+          uv pip install --python "$work/venv/bin/python" "$work"/dist/*.whl
+          fixture="$work/fixture"
+          mkdir -p "$fixture/pkg" "$fixture/tests"
+          printf 'old\n' > "$fixture/pkg/a.py"
+          printf 'old test\n' > "$fixture/tests/test_a.py"
+          git -C "$fixture" init -q
+          git -C "$fixture" config user.name ci
+          git -C "$fixture" config user.email ci@example.com
+          git -C "$fixture" add -A
+          git -C "$fixture" commit -qm parent
+          printf 'new\n' > "$fixture/pkg/a.py"
+          printf 'new test\n' > "$fixture/tests/test_a.py"
+          git -C "$fixture" add -A
+          git -C "$fixture" commit -qm fix
+          cd "$work"
+          env -u ORL_REPO "$work/venv/bin/orl" scaffold HEAD --name demo \
+            --sources 'pkg/*.py' --repo "$fixture" --tasks "$work/tasks"
+          python3 - "$work" "$GITHUB_WORKSPACE" <<'PY'
+          import json, sys
+          from pathlib import Path
+          work, workspace = map(Path, sys.argv[1:])
+          task = work / "tasks" / "demo"
+          for name in ("task.toml", "environment/Dockerfile", "tests/Dockerfile",
+                       "tests/expected.json", "tests/suites/tests/test_a.py",
+                       "solution/golden.patch", "solution/solve.sh"):
+              assert (task / name).is_file(), f"missing {name}"
+          for name in ("grade.py", "test.sh"):
+              bundled = (task / "tests" / name).read_bytes()
+              source = (workspace / "pipeline" / "verifier" / name).read_bytes()
+              assert bundled == source, f"scaffolded {name} differs from pipeline/verifier"
+          patch = (task / "solution/golden.patch").read_text()
+          assert "pkg/a.py" in patch and "test_a.py" not in patch
+          runner = json.loads((task / "tests/expected.json").read_text())["runner"]
+          assert runner["command"][:3] == ["python", "-m", "pytest"], runner
+          assert "--junitxml={report}" in runner["command"] and "{files}" in runner["command"]
+          assert runner["driver"] == "test_{id}.py"
+          print("installed-wheel scaffold smoke: skeleton, verifier, runner ok")
+          PY
       - name: Validate the synthetic example task
         run: python3 examples/synthetic-task/validate.py
       # Smoke only: the full reproduction clones zustand and installs its

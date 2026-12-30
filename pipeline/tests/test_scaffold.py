@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import tomllib
 
@@ -69,6 +70,93 @@ def test_a_commit_without_matching_sources_is_refused(repo, tmp_path):
 def test_every_task_uses_the_current_verifier(task):
     for name in ("grade.py", "test.sh"):
         assert (task / name).read_bytes() == (scaffold.VERIFIER / name).read_bytes()
+
+
+def _verifier_dir(path, grade="NOT_SOURCES = []\n"):
+    path.mkdir(parents=True)
+    (path / "grade.py").write_text(grade)
+    (path / "test.sh").write_text("#!/usr/bin/env bash\n")
+    return path
+
+
+def test_verifier_resolution_prefers_the_bundled_copy(tmp_path):
+    # Installed wheel layout: orl/verifier next to scaffold.py wins over
+    # any pipeline/verifier beside the package, and ORL_REPO plays no part.
+    package = tmp_path / "site-packages" / "orl"
+    bundled = _verifier_dir(package / "verifier")
+    _verifier_dir(package.parent / "verifier")
+    assert scaffold._resolve_verifier(package) == bundled
+
+
+def test_verifier_resolution_falls_back_to_the_checkout(tmp_path):
+    # Source checkout layout: no bundled copy (force-include only adds it
+    # to the wheel), so pipeline/verifier next to the package is used. A
+    # partial bundled copy does not shadow a complete checkout one.
+    package = tmp_path / "pipeline" / "orl"
+    checkout = _verifier_dir(package.parent / "verifier")
+    assert scaffold._resolve_verifier(package) == checkout
+    (package / "verifier").mkdir(parents=True)
+    (package / "verifier" / "grade.py").write_text("NOT_SOURCES = []\n")
+    assert scaffold._resolve_verifier(package) == checkout
+
+
+def test_verifier_resolution_names_the_bundled_dir_when_missing(tmp_path):
+    package = tmp_path / "site-packages" / "orl"
+    package.mkdir(parents=True)
+    assert scaffold._resolve_verifier(package) == package / "verifier"
+
+
+def test_is_source_and_sync_use_the_resolved_verifier(tmp_path, monkeypatch):
+    # The patterns and the copied files come from the same grade.py, so a
+    # bundled verifier cannot drift from the one tasks are graded with.
+    verifier = _verifier_dir(tmp_path / "verifier",
+                             grade="NOT_SOURCES = ['src/secret.py']\n")
+    monkeypatch.setattr(scaffold, "VERIFIER", verifier)
+    assert scaffold.is_source("src/a.py", ["src/*"])
+    assert not scaffold.is_source("src/secret.py", ["src/*"])
+    task = tmp_path / "task"
+    (task / "tests").mkdir(parents=True)
+    scaffold.sync_verifier(task)
+    assert (task / "tests/grade.py").read_text() == "NOT_SOURCES = ['src/secret.py']\n"
+    assert (task / "tests/test.sh").exists()
+
+
+def test_create_refuses_before_writing_without_a_verifier(repo, tmp_path, monkeypatch):
+    root, commit, parent = repo
+    monkeypatch.setattr(scaffold, "VERIFIER", tmp_path / "no-verifier")
+    with pytest.raises(ImportError, match="verifier files not found"):
+        scaffold.create("demo", commit, parent, ["src/*"], root, tmp_path / "tasks")
+    assert not (tmp_path / "tasks" / "demo").exists()
+
+
+def test_same_size_grade_edit_with_preserved_mtime_is_not_stale(tmp_path, monkeypatch):
+    # Bot review of #46: timestamp-based .pyc reuse and mtime/size cache
+    # keys both serve old patterns after a same-size edit in the same
+    # second, while sync_verifier copies the new grade.py.
+    verifier = _verifier_dir(tmp_path / "verifier",
+                             grade="NOT_SOURCES = ['src/old.py']\n")
+    monkeypatch.setattr(scaffold, "VERIFIER", verifier)
+    assert not scaffold.is_source("src/old.py", ["src/*"])
+    grade_py = verifier / "grade.py"
+    stat = grade_py.stat()
+    grade_py.write_text("NOT_SOURCES = ['src/new.py']\n")  # same size
+    os.utime(grade_py, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert not scaffold.is_source("src/new.py", ["src/*"])
+    assert scaffold.is_source("src/old.py", ["src/*"])
+
+
+def test_sync_verifier_writes_the_snapshot_not_a_later_edit(tmp_path, monkeypatch):
+    # create() filters and copies from one snapshot, so a verifier
+    # edited mid-scaffold cannot split the golden patch from the grader.
+    verifier = _verifier_dir(tmp_path / "verifier",
+                             grade="NOT_SOURCES = ['src/old.py']\n")
+    monkeypatch.setattr(scaffold, "VERIFIER", verifier)
+    snapshot = scaffold._verifier_snapshot()
+    (verifier / "grade.py").write_text("NOT_SOURCES = ['src/new.py']\n")
+    task = tmp_path / "task"
+    (task / "tests").mkdir(parents=True)
+    scaffold.sync_verifier(task, snapshot)
+    assert (task / "tests/grade.py").read_text() == "NOT_SOURCES = ['src/old.py']\n"
 
 
 def test_common_cheats_point_at_the_task(tmp_path):

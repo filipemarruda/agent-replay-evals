@@ -6,6 +6,20 @@ Each task starts from the commit before a change that landed in the project, ask
 
 > **The tasks themselves are not here.** Solutions, verifiers, and raw evidence live in a private repository: published, they stop measuring anything — the agent could memorize or look up the answer, and the tasks would also become training data. This repository contains what can be public without burning the evaluation: the pipeline that mines, builds, validates, and calibrates tasks, and the methodology.
 
+## How it fits together
+
+```mermaid
+flowchart LR
+    A["Real commit<br/>(fix + tests landed)"] --> B["Candidate mining<br/>small, tested, PR-linked"]
+    B --> C["Scoring / triage<br/>difficulty from selection"]
+    C --> D["Symptom-only task<br/>parent commit + issue-style prompt"]
+    D --> E["Hidden verifier<br/>+ anti-cheat alternatives"]
+    E --> F{"Validation battery<br/>0 / 1 / 1 / 0"}
+    F -->|pass| G["Calibration<br/>agents in offline Docker"]
+    F -->|fail| C
+    G --> H["Aggregate findings<br/>(tasks stay private)"]
+```
+
 ## Why tasks drawn from history
 
 Public benchmarks suffer from contamination and don't always look like your code. A task drawn from a real commit in your project has three advantages:

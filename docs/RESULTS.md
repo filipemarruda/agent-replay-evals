@@ -1,4 +1,4 @@
-# First-batch results
+# Batch results
 
 Aggregate calibration findings from the first batch of replay-eval tasks,
 mined from the commit history of [Orca](https://github.com/stablyai/orca)
@@ -155,11 +155,14 @@ batch, took about 50 minutes of wall time.
 Two steps remain before any discrimination claim can be made:
 
 1. Container validation on the Docker bench (the full battery:
-   do-nothing and oracle repeated, lint, generic attacks), including
-   re-checking the three excluded tests and adding behavioural probes.
+   do-nothing and oracle repeated, alternative, lint, generic and
+   task-specific attacks), including re-checking the three excluded
+   tests and adding behavioural probes.
 2. Calibration with more than one agent setup, which spends prepaid
-   model quota (the pipeline caps itself at US$5) and runs on the same
-   bench over SSH.
+   model quota and runs on the same bench over SSH. The pipeline
+   stops starting new runs once recorded spend reaches US$5, but a
+   run already started can take the total past that, so US$5 is a
+   stopping threshold, not a hard cap.
 
 Both were deliberately not run without the owner's explicit go-ahead
 for the quota spend and the bench use. Until calibration runs, the

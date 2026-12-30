@@ -109,7 +109,10 @@ def run_command(command: list[str], cwd: Path | None = None,
         done = subprocess.run(command, cwd=cwd, env=env, capture_output=True,
                               text=True, timeout=timeout)
     except subprocess.TimeoutExpired as error:
-        output = (error.stdout or "") + (error.stderr or "")
+        # TimeoutExpired carries bytes even with text=True.
+        def text(part: str | bytes | None) -> str:
+            return part.decode(errors="replace") if isinstance(part, bytes) else (part or "")
+        output = text(error.stdout) + text(error.stderr)
         return Result(124, output + f"\ntimed out after {timeout:.0f} s: "
                       + " ".join(command), time.monotonic() - started)
     return Result(done.returncode, done.stdout + done.stderr, time.monotonic() - started)

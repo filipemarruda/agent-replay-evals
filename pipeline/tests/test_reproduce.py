@@ -396,8 +396,16 @@ def test_default_workdir_inside_repository_is_refused(monkeypatch):
 def test_run_command_timeout_is_a_reported_failure(monkeypatch):
     def stall(*args, **kwargs):
         raise subprocess.TimeoutExpired(args[0], kwargs["timeout"],
-                                        output="partial")
+                                        output=b"partial")
     monkeypatch.setattr(reproduce.subprocess, "run", stall)
     result = reproduce.run_command(["git", "fetch"], timeout=5)
     assert result.returncode == 124
     assert "timed out after 5 s" in result.output
+
+
+def test_run_command_real_timeout():
+    result = reproduce.run_command(
+        [sys.executable, "-c", "import time; print('started', flush=True); "
+                               "time.sleep(30)"], timeout=1)
+    assert result.returncode == 124
+    assert "started" in result.output

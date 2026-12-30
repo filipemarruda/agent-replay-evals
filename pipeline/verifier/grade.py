@@ -1493,6 +1493,94 @@ def _collect_gradle(app: Path) -> dict | None:
     return _collect_junit_dirs(app, _gradle_report_dirs(app))
 
 
+def _quota_cpus(quota: int, period: int) -> int | None:
+    """Whole CPUs a cgroup quota allows, floored: a 1.5-CPU container
+    capped at 2 workers is still oversubscribed, so never round up."""
+    if quota <= 0 or period <= 0:
+        return None
+    return max(1, quota // period)
+
+
+def _container_cpus() -> int:
+    """CPUs this container may actually use: cgroup quota, else affinity.
+
+    Test runners size their worker pools from the host's core count, not
+    the container's limit, so a 4-CPU verifier on a 12-core bench spawns
+    12 workers; two such containers oversubscribe the host (load far past
+    its cores), every run slows down, and timeouts/flake start
+    invalidating measurements (#75). The verifier therefore caps runner
+    workers at the container's own CPUs.
+    """
+    try:  # cgroup v2
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if quota != "max" and (cpus := _quota_cpus(int(quota), int(period))):
+            return cpus
+    except (OSError, ValueError):
+        pass
+    try:  # cgroup v1
+        quota = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read_text())
+        period = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text())
+        if cpus := _quota_cpus(quota, period):
+            return cpus
+    except (OSError, ValueError):
+        pass
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        return max(1, os.cpu_count() or 1)
+
+
+def _worker_limit(runner_env: dict, env: dict) -> int:
+    """ORL_RUNNER_WORKERS (runner env or call env) overrides the CPU count."""
+    raw = env.get("ORL_RUNNER_WORKERS") or runner_env.get("ORL_RUNNER_WORKERS")
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass  # a bad value must not break grading; fall back to CPUs
+    return _container_cpus()
+
+
+def _limit_workers(command: list[str], workers: int) -> list[str]:
+    """Cap a recognized runner's worker pool at `workers`, in argv.
+
+    Only flags the runner itself documents, only when the task's command
+    does not already set them, and never changing which tests run or how
+    they are isolated — just how many run at once. pytest and Surefire
+    are single-fork by default and need nothing; Go, Cargo, and Gradle
+    also get env caps in _worker_env.
+    """
+    def is_runner(name: str) -> bool:
+        return any(Path(arg).name in (name, f"{name}.mjs") for arg in command)
+
+    if is_runner("vitest") and not any("maxWorkers" in arg for arg in command):
+        at = command.index("run") + 1 if "run" in command else len(command)
+        return [*command[:at], f"--maxWorkers={workers}", *command[at:]]
+    if command and Path(command[0]).name in ("gradle", "gradlew") and not any(
+            arg.startswith("--max-workers") for arg in command):
+        return [command[0], f"--max-workers={workers}", *command[1:]]
+    if is_runner("pytest") and "-n" in command:
+        # pytest-xdist only parallelizes when asked; `-n auto` asks for the
+        # host's cores, so cap that ask at the container's.
+        at = command.index("-n")
+        if at + 1 < len(command) and command[at + 1] in ("auto", "logical"):
+            return [*command[:at + 1], str(workers), *command[at + 2:]]
+        return command
+    if command[:2] == ["go", "test"] and not any(
+            arg == "-p" or arg.startswith("-p=") for arg in command):
+        return [*command[:2], f"-p={workers}", *command[2:]]
+    return command
+
+
+def _worker_env(workers: int) -> dict[str, str]:
+    """Env caps for runners that read them. A task's own runner env and the
+    call env are layered over these in run_runner, so an explicit value in
+    expected.json still wins."""
+    return {"GOMAXPROCS": str(workers), "CARGO_BUILD_JOBS": str(workers),
+            "RUST_TEST_THREADS": str(workers)}
+
+
+
 def run_runner(files: list[str], env: dict[str, str],
                runner: dict | None = None) -> tuple[int, dict | None, str]:
     runner = runner or {}
@@ -1513,8 +1601,11 @@ def run_runner(files: list[str], env: dict[str, str],
         _prepare_surefire(APP)
     if report_mode == "gradle":
         _prepare_gradle(APP, runner.get("env", {}))
+    workers = _worker_limit(runner.get("env", {}), env)
+    command = _limit_workers(command, workers)
     try:
-        code, stdout, stderr = _as_user(command, APP, runner.get("env", {}) | env)
+        code, stdout, stderr = _as_user(
+            command, APP, _worker_env(workers) | runner.get("env", {}) | env)
     except (OSError, IndexError, ValueError) as error:
         # The runner could not even start (missing binary, empty command):
         # a clean "did not run", not a crashed grade.

@@ -11,7 +11,7 @@ import sys
 COMMANDS = {
     "mine": "List candidate commits in a target clone: orl mine <clone>",
     "scaffold": "Scaffold a task from a commit: orl scaffold <commit> --name <task> --sources <glob> --repo <clone>",
-    "validate": "Run the validation battery on a task: orl validate <task> [checks...]",
+    "validate": "Run the validation battery on a task: orl validate <task> [checks...] [--repeat N] [--parallel N] [--force]",
     "calibrate": "Calibrate a task against agents: orl calibrate <task>... [--attempts N]",
     "report": "Regenerate or check the results table: orl report --write | --check",
     "leaderboard": "Render the aggregate leaderboard table: orl leaderboard <aggregate.json>",

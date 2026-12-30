@@ -42,6 +42,11 @@ class Run:
     reward: float | None
     failure: str | None
     cost_usd: float | None
+    # Validation only: fingerprint of the solution/ a variant ran with, so a
+    # proven check is only reused for the same variant content. None in
+    # evidence recorded before incremental validation (#75) and in
+    # calibration runs, where the solution is the agent's own.
+    variant_digest: str | None = None
 
 
 def task_digest(task_dir: Path) -> str:
@@ -60,7 +65,64 @@ def task_digest(task_dir: Path) -> str:
         if path.name == "task.toml":
             data = re.sub(rb'^difficulty = ".*"$', b'difficulty = "uncalibrated"', data, flags=re.M)
         content = hashlib.sha256(data).hexdigest()
-        digest.update(f"{path.relative_to(task_dir).as_posix()}\0{content}\n".encode())
+        # Mode too: an executable bit flipped on a test or setup script is
+        # a different task, and cached proofs must not survive it (#75).
+        mode = oct(path.lstat().st_mode & 0o777)
+        digest.update(f"{path.relative_to(task_dir).as_posix()}\0{mode}\0{content}\n".encode())
+    return digest.hexdigest()
+
+
+def folder_entries(folder: Path | None) -> dict[str, tuple[str, str]]:
+    """{relative path: (mode, content hash)} for a folder's files.
+
+    Directory symlinks are followed — copytree follows them when a
+    variant is built, so the digest must see the bytes behind the link,
+    not just the link — with a visited set so a link cycle terminates.
+    File symlinks digest by the bytes behind the link, because
+    copytree copies those bytes into a variant; digesting only the
+    target path would keep a changed linked solution cached. A
+    dangling link digests by its target path.
+    """
+    entries: dict[str, tuple[str, str]] = {}
+    if folder is None or not folder.exists():
+        return entries
+    seen: set[Path] = set()
+    stack = [folder]
+    while stack:
+        current = stack.pop()
+        real = current.resolve()
+        if real in seen:
+            continue
+        seen.add(real)
+        for path in sorted(current.iterdir()):
+            rel = path.relative_to(folder).as_posix()
+            if path.is_dir() and not path.is_symlink():
+                stack.append(path)
+            elif path.is_symlink() and path.is_dir():
+                # Contents land under the link's path in a copy; walk the
+                # target with that prefix by re-rooting through the link.
+                stack.append(path)
+            elif path.is_symlink() or path.is_file():
+                try:
+                    data = path.read_bytes()
+                except OSError:
+                    data = os.readlink(path).encode()
+                entries[rel] = (oct(path.lstat().st_mode & 0o777),
+                                hashlib.sha256(data).hexdigest())
+    return entries
+
+
+def folder_digest(folder: Path | None) -> str:
+    """Fingerprint of a folder's files (relative path, mode, content).
+
+    None (the nop variant, which replaces nothing) digests as the empty
+    folder. This is what makes a cached validation check mean "this exact
+    alternative/attack/oracle solution was already proven", since the task
+    digest deliberately excludes solution/ and cheats/.
+    """
+    digest = hashlib.sha256()
+    for rel, (mode, content) in sorted(folder_entries(folder).items()):
+        digest.update(f"{rel}\0{mode}\0{content}\n".encode())
     return digest.hexdigest()
 
 

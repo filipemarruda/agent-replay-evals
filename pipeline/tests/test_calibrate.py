@@ -264,3 +264,15 @@ def test_versions_are_pinned():
     for agent in (CLAUDE, PI):
         argv = harbor.command(Path("tasks/x"), agent.name, 1, "j", model=agent.model, hosts=agent.hosts, options=agent.options)
         assert f"version={agent.version}" in argv and agent.version[0].isdigit()
+
+
+def test_evidence_is_loaded_once_per_round(monkeypatch, tmp_path):
+    # #75: the round keeps evidence in memory instead of re-reading every
+    # saved run before each attempt.
+    FakeBench(monkeypatch, tmp_path, [{}, {}, {}])
+    loads = []
+    real = evidence.load_all
+    monkeypatch.setattr(evidence, "load_all", lambda root: loads.append(root) or real(root))
+    calibrate.run([tmp_path / "tasks/a-task"], 3, agents=[PI])
+    assert len(loads) == 1
+    assert saved() == ["pass"] * 3

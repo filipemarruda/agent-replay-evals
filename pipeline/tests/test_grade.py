@@ -365,7 +365,8 @@ def test_run_runner_reads_a_junit_report(monkeypatch, tmp_path):
     code, report, log = grade.run_runner(["tests/test_demo.py"], {}, runner)
     assert (code, log) == (0, "runner log")
     assert seen["argv"][-2:] == ["{not-a-placeholder}", "tests/test_demo.py"]
-    assert seen["env"] == {"PYTHONDONTWRITEBYTECODE": "1"}
+    # The runner env rides over the verifier's worker caps (#75).
+    assert seen["env"] == grade._worker_env(grade._container_cpus()) | {"PYTHONDONTWRITEBYTECODE": "1"}
     names = {c["fullName"] for c in report["testResults"][0]["assertionResults"]}
     assert "TestThing::test_method" in names
 
@@ -773,8 +774,9 @@ def test_run_runner_stdout_mode_translates_and_parses_stdout(monkeypatch, tmp_pa
     runner = {"command": ["go", "test", "-json", "{files}"],
               "env": {"GOPROXY": "off"}, "files": "go-packages", "report": "stdout"}
     code, report, log = grade.run_runner(["calc/calc_test.go"], {}, runner)
-    assert code == 0 and seen["argv"] == ["go", "test", "-json", "./calc"]
-    assert seen["env"] == {"GOPROXY": "off"}
+    workers = grade._container_cpus()
+    assert code == 0 and seen["argv"] == ["go", "test", f"-p={workers}", "-json", "./calc"]
+    assert seen["env"] == grade._worker_env(workers) | {"GOPROXY": "off"}
     assert _cases(report) == {(str(tmp_path / "calc/calc_test.go"), "TestAdd"): "passed"}
     assert "build noise" in log
 
@@ -1153,3 +1155,47 @@ def test_junit_python_module_with_dollar_in_filename(tmp_path):
     report = grade._parse_report(xml, tmp_path)
     assert report is not None
     assert report["testResults"][0]["name"].endswith("test_money$usd.py")
+
+
+# --- runner worker caps (#75): workers follow the container, not the host ---
+
+def test_vitest_workers_are_capped_at_container_cpus():
+    command = grade._limit_workers(
+        ["node", "node_modules/vitest/vitest.mjs", "run", "--reporter=json", "a.test.ts"], 4)
+    assert "--maxWorkers=4" in command
+    assert command.index("--maxWorkers=4") < command.index("a.test.ts")
+
+
+def test_a_tasks_own_worker_setting_wins():
+    command = ["node", "vitest.mjs", "run", "--maxWorkers=2", "a.test.ts"]
+    assert grade._limit_workers(command, 4) == command
+    assert grade._limit_workers(["gradle", "--max-workers=1", "test"], 4) == \
+        ["gradle", "--max-workers=1", "test"]
+
+
+def test_gradle_go_and_pytest_xdist_workers_are_capped():
+    assert grade._limit_workers(["gradle", "--offline", "test"], 4)[1] == "--max-workers=4"
+    assert grade._limit_workers(["./gradlew", "--offline", "test"], 4)[1] == "--max-workers=4"
+    assert grade._limit_workers(["go", "test", "-json", "./..."], 4)[2] == "-p=4"
+    assert grade._limit_workers(["python", "-m", "pytest", "-n", "auto", "t.py"], 4) == \
+        ["python", "-m", "pytest", "-n", "4", "t.py"]
+    # Single-fork by default: nothing to cap, command untouched.
+    assert grade._limit_workers(["python", "-m", "pytest", "t.py"], 4) == \
+        ["python", "-m", "pytest", "t.py"]
+    assert grade._limit_workers(["mvn", "-B", "test"], 4) == ["mvn", "-B", "test"]
+
+
+def test_worker_env_caps_and_override(monkeypatch):
+    assert grade._worker_env(4) == {"GOMAXPROCS": "4", "CARGO_BUILD_JOBS": "4",
+                                     "RUST_TEST_THREADS": "4"}
+    assert grade._worker_limit({"ORL_RUNNER_WORKERS": "2"}, {}) == 2
+    assert grade._worker_limit({}, {"ORL_RUNNER_WORKERS": "3"}) == 3
+    # An unusable override falls back to the container's CPUs — pinned
+    # here so a regression to 1 worker cannot pass unnoticed.
+    monkeypatch.setattr(grade, "_container_cpus", lambda: 4)
+    assert grade._worker_limit({"ORL_RUNNER_WORKERS": "lots"}, {}) == 4
+    assert grade._worker_limit({}, {}) == 4
+    # Quota math floors, never rounds up into oversubscription.
+    assert grade._quota_cpus(150000, 100000) == 1
+    assert grade._quota_cpus(400000, 100000) == 4
+    assert grade._quota_cpus(-1, 100000) is None

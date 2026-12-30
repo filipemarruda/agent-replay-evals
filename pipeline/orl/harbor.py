@@ -14,6 +14,12 @@ def command(task: Path, agent: str, attempts: int, job: str,
     """Trials land in jobs/<job>/harbor, inside the folder the bench keeps for the job."""
     argv = ["uvx", "--from", f"harbor=={VERSION}", "harbor", "run",
             "-p", str(task), "-a", agent, "-k", str(attempts), "-n", "1", "--max-retries", "0",
+            # Images are content-addressed by Harbor (tag = hash of the
+            # environment/ or tests/ folder), so variants of a task, which
+            # share those folders byte for byte, reuse the built image and
+            # its layer cache instead of paying the install again. Pin that
+            # down: never force a rebuild (#75).
+            "--no-force-build",
             "--jobs-dir", f"jobs/{job}", "--job-name", "harbor", "--yes"]
     if model:
         argv += ["-m", model]
@@ -39,7 +45,8 @@ def _outage(trial_dir: Path, trial: dict) -> str | None:
     return "ModelUnavailable" if retries and not retries[-1]["success"] else None
 
 
-def read_trials(job_dir: Path, *, phase: str, task_digest: str, command: list[str]) -> list[Run]:
+def read_trials(job_dir: Path, *, phase: str, task_digest: str, command: list[str],
+                variant_digest: str | None = None) -> list[Run]:
     trials = [(d, json.loads((d / "result.json").read_text())) for d in trial_dirs(job_dir)]
     runs = []
     for attempt, (folder, trial) in enumerate(trials, 1):
@@ -57,5 +64,6 @@ def read_trials(job_dir: Path, *, phase: str, task_digest: str, command: list[st
             started_at=trial["started_at"], finished_at=trial["finished_at"],
             reward=None if failure else float(reward), failure=failure,
             cost_usd=(trial["agent_result"] or {}).get("cost_usd"),
+            variant_digest=variant_digest,
         ))
     return runs

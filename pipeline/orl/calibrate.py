@@ -116,7 +116,7 @@ def _check_idle() -> None:
         raise Stop(f"the host has too little memory available: {memory / 1024 / 1024:.1f} GB")
 
 
-def _attempt(task: Path, agent: Agent, phase: str, number: int) -> Run:
+def _attempt(task: Path, agent: Agent, phase: str, number: int, known: list[Run]) -> Run:
     digest = evidence.task_digest(task)
     prefix = f"{task.name}-{phase}-{agent.name}-{digest[:12]}-"
     left = bench.jobs(prefix)  # started by a round that was cut before it could collect the result
@@ -138,17 +138,22 @@ def _attempt(task: Path, agent: Agent, phase: str, number: int) -> Run:
             raise bench.BenchError(f"{job} left {len(runs)} trials:\n{Path(temp, 'output.log').read_text()[-3000:]}")
         run = replace(runs[0], attempt=number)
         # A round can be cut after saving the result and before discarding the job.
-        if not any((r.task, r.agent, r.started_at) == (run.task, run.agent, run.started_at) for r in evidence.load_all(evidence.EVIDENCE)):
+        if not any((r.task, r.agent, r.started_at) == (run.task, run.agent, run.started_at) for r in known):
             evidence.save(run, trials[0], evidence.EVIDENCE)
+            known.append(run)
     bench.discard(job)
     return run
 
 
-def _measure(task: Path, agent: Agent, phase: str, attempts: int, limit_usd: float) -> None:
+def _measure(task: Path, agent: Agent, phase: str, attempts: int, limit_usd: float,
+             every: list[Run]) -> None:
+    # `every` is the round's in-memory evidence: loaded once by run() and
+    # appended to as attempts land, instead of re-reading every saved run
+    # from disk before each attempt (#75). A restarted round reloads, which
+    # is what makes resume count what is actually on disk.
     infra = 0
     while True:
         digest = evidence.task_digest(task)
-        every = evidence.load_all(evidence.EVIDENCE)
         mine = [r for r in every if (r.task, r.phase, r.agent, r.task_digest) == (task.name, phase, agent.name, digest)]
         done = sum(classify(r) != "infra" for r in mine)
         if done >= attempts:
@@ -157,7 +162,7 @@ def _measure(task: Path, agent: Agent, phase: str, attempts: int, limit_usd: flo
             costs = _charged(every)
             if sum(costs) + max(costs, default=0) > limit_usd:
                 raise Stop(f"one more run could cross the limit of US$ {limit_usd}: {sum(costs):.2f} spent")
-        run = _attempt(task, agent, phase, len(mine) + 1)
+        run = _attempt(task, agent, phase, len(mine) + 1, every)
         result = classify(run)
         print(f"{task.name:28} {agent.name:12} {done + 1}/{attempts} {result:5} {run.failure or ''} US$ {run.cost_usd}", flush=True)
         spent([run])  # stops here when the cost is missing
@@ -169,9 +174,18 @@ def _measure(task: Path, agent: Agent, phase: str, attempts: int, limit_usd: flo
 
 
 def run(tasks: list[Path], attempts: int, limit_usd: float = LIMIT_USD, *, phase: str = "calibrate", agents: list[Agent] = AGENTS) -> None:
+    # One round at a time across processes: attempt and cost limits
+    # are counted from an evidence snapshot, and two rounds on stale
+    # snapshots would both spend past them.
+    with bench.local_lock(f"calibrate-{evidence.REPO.resolve()}"):
+        _run_round(tasks, attempts, limit_usd, phase=phase, agents=agents)
+
+
+def _run_round(tasks: list[Path], attempts: int, limit_usd: float = LIMIT_USD, *, phase: str = "calibrate", agents: list[Agent] = AGENTS) -> None:
+    every = evidence.load_all(evidence.EVIDENCE)
     for task in tasks:
         for agent in agents:
-            _measure(task, agent, phase, attempts, limit_usd)
+            _measure(task, agent, phase, attempts, limit_usd, every)
 
 
 def main() -> None:

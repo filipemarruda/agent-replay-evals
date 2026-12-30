@@ -101,10 +101,17 @@ For a full batch, batch 2 is the measured reference: about
 **20 minutes of suite runs across all gates for 6 tasks**
 ([results](RESULTS.md)) — derived, ~3.3 min of gate time per task,
 on a large TypeScript repository with 117 expected hidden tests
-across the batch. The full container validation battery (repeated
-do-nothing/oracle runs, alternative, lint, generic and task-specific
-attacks, in Docker) is **not measured** yet; it is part of what is
-pending for batch 2.
+across the batch. The full container validation battery (do-nothing/oracle, alternative,
+lint, generic and task-specific attacks, in Docker) is **not measured**
+yet; it is part of what is pending for batch 2. Its run count is
+arithmetic, though: `2 × repeat + 1 + attacks` container runs per task.
+Since [#75](https://github.com/filipemarruda/agent-replay-evals/issues/75)
+the default `repeat` is 1 (was 3), saving 4 runs per task per battery,
+checks already proven for the same task digest are not re-run at all,
+images are reused across variants (Harbor content-addressed tags), and
+runner workers are capped at container CPUs so parallel checks stop
+oversubscribing the bench. The battery prints runs/hour so the wall-time
+effect is measured on the next real run, not estimated here.
 
 As a floor for the battery shape itself: the public synthetic
 example's whole validation (nop, oracle, anti-cheat) ran in a median

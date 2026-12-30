@@ -1,0 +1,61 @@
+name: Publish to PyPI
+
+# Inert until the owner acts: this runs only when a GitHub release is
+# published or the owner dispatches it manually, and it can only upload
+# once the PyPI pending publisher and the GitHub environments exist
+# (docs/PUBLISHING.md). Trusted publishing (OIDC) — no API token is
+# stored anywhere.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Index to publish to"
+        type: choice
+        options: [testpypi, pypi]
+        default: testpypi
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # The environment name must match the PyPI pending publisher
+    # configuration exactly: `pypi` for a release, the chosen target
+    # for a manual dispatch.
+    environment: ${{ inputs.target || 'pypi' }}
+    permissions:
+      id-token: write # OIDC trusted publishing; nothing else
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Release tag must match the package version
+        if: github.event_name == 'release'
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("pipeline/pyproject.toml","rb"))["project"]["version"])')"
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$tag" != "$version" ]; then
+            echo "release tag $GITHUB_REF_NAME does not match package version $version" >&2
+            exit 1
+          fi
+          echo "publishing version $version"
+      - name: Build sdist and wheel
+        run: uv build --directory pipeline --out-dir dist
+      - name: Check distribution metadata
+        run: uvx twine check dist/*
+      - name: Publish to TestPyPI
+        if: inputs.target == 'testpypi'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist
+      - name: Publish to PyPI
+        if: inputs.target != 'testpypi'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist

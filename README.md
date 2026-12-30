@@ -115,6 +115,24 @@ reproduce: [`docs/REPRODUCE.md`](docs/REPRODUCE.md).
 | `docs/` | Methodology, aggregate batch results, and what a batch costs in minutes and dollars ([`docs/COSTS.md`](docs/COSTS.md)) |
 | `examples/synthetic-task/` | A complete fictional task: instruction, environment, oracle, hidden verifier, anti-cheat alternative |
 
+## Install
+
+The pipeline is a Python package (3.12+, no runtime dependencies) providing
+the `orl` command. It is **not yet published to PyPI** — publication is
+prepared (metadata, build, trusted-publishing workflow) and waits for the
+harder batch's calibration plus the owner's go-ahead; see
+[`docs/PUBLISHING.md`](docs/PUBLISHING.md). Until the first release, install
+from a clone:
+
+```bash
+git clone https://github.com/filipemarruda/agent-replay-evals
+uv tool install ./agent-replay-evals/pipeline   # or: pip install ./agent-replay-evals/pipeline
+orl --help
+```
+
+After the first publication this becomes `pip install agent-replay-evals`
+(same `orl` command).
+
 ## How to run
 
 New here? [`docs/QUICKSTART.md`](docs/QUICKSTART.md) walks from clone to

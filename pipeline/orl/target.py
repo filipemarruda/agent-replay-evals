@@ -60,18 +60,21 @@ PYTEST_RUNNER = Runner(
 RUNNERS = {"vitest": VITEST_RUNNER, "pytest": PYTEST_RUNNER}
 
 
-def _runner_from_env() -> Runner | None:
+def _runner_from_env(preset: str | None = None) -> Runner | None:
     """ORL_RUNNER picks a preset; ORL_RUNNER_COMMAND / ORL_RUNNER_ENV override it.
 
+    `preset` (the scaffold CLI's --runner) wins over ORL_RUNNER; the custom
+    command/env variables still layer on top of whichever preset was picked.
     Unset means no opinion: `Target.runner_for` then guesses from the suites.
     A custom command keeps the preset's env unless ORL_RUNNER_ENV replaces it;
     ORL_RUNNER_ENV on its own pairs with the Vitest command, so Python targets
     set ORL_RUNNER=pytest alongside it.
     """
     env = os.environ.get
-    name = (env("ORL_RUNNER") or "").lower()
+    name = (preset or env("ORL_RUNNER") or "").lower()
     if name and name not in RUNNERS:
-        raise ValueError(f"ORL_RUNNER must be one of {sorted(RUNNERS)}, not {name!r}")
+        source = "--runner" if preset else "ORL_RUNNER"
+        raise ValueError(f"{source} must be one of {sorted(RUNNERS)}, not {name!r}")
     runner = RUNNERS.get(name)
     if command := env("ORL_RUNNER_COMMAND"):
         try:
@@ -120,8 +123,12 @@ class Target:
         return VITEST_RUNNER
 
     @classmethod
-    def from_env(cls) -> "Target":
-        """Generic defaults, overridden by ORL_* environment variables."""
+    def from_env(cls, runner_preset: str | None = None) -> "Target":
+        """Generic defaults, overridden by ORL_* environment variables.
+
+        `runner_preset` is an explicit preset name (the scaffold CLI's
+        --runner) and wins over ORL_RUNNER; see `_runner_from_env`.
+        """
         env = os.environ.get
         return cls(
             repo_url=env("ORL_TARGET_REPO", cls.repo_url),
@@ -130,7 +137,7 @@ class Target:
             app_user=env("ORL_APP_USER", cls.app_user),
             install_command=env("ORL_INSTALL_COMMAND", cls.install_command),
             verifier_setup=env("ORL_VERIFIER_SETUP", cls.verifier_setup),
-            runner=_runner_from_env(),
+            runner=_runner_from_env(runner_preset),
         )
 
 

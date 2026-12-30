@@ -1,5 +1,13 @@
-"""Starts a task from a commit: images, golden patch, the commit's tests and task.toml."""
+"""Starts a task from a commit: images, golden patch, the commit's tests and task.toml.
 
+    orl scaffold <commit> --name <task> --sources <glob> --repo <clone>
+
+The parent defaults to <commit>^ and tasks to <repo root>/tasks; target
+settings (including the test runner) come from the ORL_* environment, with
+--runner picking a preset over ORL_RUNNER. See `orl scaffold --help`.
+"""
+
+import argparse
 import fnmatch
 import json
 import shutil
@@ -8,7 +16,7 @@ import sys
 from pathlib import Path
 
 from orl.evidence import REPO
-from orl.target import Target
+from orl.target import RUNNERS, Target
 
 VERIFIER = REPO / "pipeline" / "verifier"
 sys.path.insert(0, str(VERIFIER))
@@ -121,6 +129,11 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
            target: Target | None = None) -> Path:
     """Files written by hand later (task.toml, expected.json) are kept if they exist."""
     commit, parent = (_git(repo, "rev-parse", f"{c}^{{commit}}").decode().strip() for c in (commit, parent))
+    # Refuse before writing anything, so a bad --sources leaves no skeleton.
+    changed = _git(repo, "diff", "--name-only", "--no-renames", parent, commit).decode().split()
+    code = [f for f in changed if is_source(f, sources)]
+    if not code:
+        raise ValueError(f"{commit} changes nothing that matches {sources}")
     roots = sorted({p.split("/")[0] for p in sources})
     task = tasks / name
     for folder in ("environment", "solution", "tests"):
@@ -133,11 +146,6 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
         base + AGENT_IMAGE.format(roots=" ".join(roots), app_user=target.app_user))
     (task / "tests/Dockerfile").write_text(base + VERIFIER_IMAGE.format(verifier_setup=target.verifier_setup))
     sync_verifier(task)
-
-    changed = _git(repo, "diff", "--name-only", "--no-renames", parent, commit).decode().split()
-    code = [f for f in changed if is_source(f, sources)]
-    if not code:
-        raise ValueError(f"{commit} changes nothing that matches {sources}")
     (task / "solution/golden.patch").write_bytes(_git(repo, "diff", "--binary", "--full-index", "--no-renames", parent, commit, "--", *code))
     solve = task / "solution/solve.sh"
     solve.write_text('#!/usr/bin/env bash\nset -e\ncd /app\ngit apply --verbose "$(dirname "$0")/golden.patch"\n')
@@ -169,3 +177,61 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
                                                    artifacts=artifacts, namespace=target.namespace,
                                                    repo_url=target.repo_url))
     return task
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="orl scaffold",
+        description="Scaffold a task from a candidate commit: environment Dockerfiles "
+                    "pinned to the parent commit, the golden patch, the commit's test "
+                    "suites, and task.toml. Target settings come from the ORL_* "
+                    "environment (see docs/QUICKSTART.md).")
+    parser.add_argument("commit", help="candidate commit in the target clone (any rev)")
+    parser.add_argument("--name", required=True,
+                        help="task folder name, created under --tasks")
+    parser.add_argument("--sources", required=True, action="append", metavar="GLOB",
+                        help="glob for the graded source files, e.g. 'httpx/*.py'; "
+                             "repeat for several globs")
+    parser.add_argument("--repo", required=True, type=Path, metavar="CLONE",
+                        help="clone of the target repository")
+    parser.add_argument("--parent", metavar="REV",
+                        help="commit the agent starts from (default: <commit>^)")
+    parser.add_argument("--tasks", type=Path, metavar="DIR",
+                        help="directory tasks are created in (default: <repo root>/tasks; "
+                             "keep that tree private)")
+    parser.add_argument("--runner", choices=sorted(RUNNERS),
+                        help="test-runner preset written into tests/expected.json; wins "
+                             "over ORL_RUNNER, while ORL_RUNNER_COMMAND / ORL_RUNNER_ENV "
+                             "still override the preset (default: ORL_RUNNER, else "
+                             "guessed from the suites)")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> Path:
+    parser = build_parser()
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    # The name becomes a folder under --tasks; refuse anything that could
+    # escape it or that is not a plain folder name.
+    if Path(args.name).name != args.name or args.name in ("", ".", ".."):
+        parser.error(f"--name must be a plain task folder name, not {args.name!r}")
+    if any(not glob.strip() for glob in args.sources):
+        parser.error("--sources globs must not be empty")
+    if not args.repo.is_dir():
+        parser.error(f"--repo {args.repo} is not a directory")
+    try:
+        task = create(name=args.name, commit=args.commit,
+                      parent=args.parent or f"{args.commit}^",
+                      sources=args.sources, repo=args.repo,
+                      tasks=args.tasks or REPO / "tasks",
+                      target=Target.from_env(runner_preset=args.runner))
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or b"").decode(errors="replace").strip()
+        sys.exit(f"orl scaffold: git failed in {args.repo}: {detail or error}")
+    except (OSError, ValueError) as error:
+        sys.exit(f"orl scaffold: {error}")
+    print(f"scaffolded {task}")
+    return task
+
+
+if __name__ == "__main__":
+    main()

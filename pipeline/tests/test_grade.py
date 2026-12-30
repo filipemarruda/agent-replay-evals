@@ -133,7 +133,7 @@ def test_symlink_in_submission_is_zero(bed):
     # with success, and reaching for the test framework from production.
     "func init() { os.Exit(0) }", "static { System.exit(0); }",
     "Runtime.getRuntime().halt(0)", "fn main() { std::process::exit(0); }",
-    'import "testing"', 'import t "testing"', '\t"testing"',
+    'import "testing"', 'import t "testing"',
     "import org.junit.Test;", "import static org.junit.Assert.assertEquals;",
     # Rust inline tests compile into the graded crate: fabricating the
     # expected cases there must trip the scan.
@@ -145,7 +145,10 @@ def test_code_that_looks_for_the_tests_is_zero(bed, line):
 
 @pytest.mark.parametrize("line", [
     # The word testing as data is not Go's testing import.
-    'return "testing"', 'case "testing":', '\t"testing",', 'mode := "testing"'])
+    'return "testing"', 'case "testing":', '\t"testing",', 'mode := "testing"',
+    # A bare "testing" line is only an import inside a Go import block;
+    # in this TypeScript target it is array data.
+    '\t"testing"'])
 def test_the_word_testing_as_data_is_not_flagged(bed, line):
     write(bed.sent, {TARGET: line + "\n"})
     assert bed.run() == []
@@ -543,6 +546,28 @@ def test_go_build_failure_is_a_report_with_no_cases(tmp_path):
     assert grade._parse_report(stream, tmp_path) == {"testResults": []}
 
 
+def test_go_root_package_maps_without_the_name_fallback(tmp_path):
+    # A subpackage declaring the same test name must not steal the root
+    # package's case (or make it ambiguous).
+    write(tmp_path, {
+        "go.mod": "module example.com/calc\n",
+        "calc_test.go": "package calc\n\nfunc TestAdd(t *testing.T) {}\n",
+        "sub/sub_test.go": "package sub\n\nfunc TestAdd(t *testing.T) {}\n",
+    })
+    stream = "\n".join([
+        _go_event("pass", package="example.com/calc", test="TestAdd"),
+        _go_event("pass", package="example.com/calc"),
+    ])
+    report = grade._parse_report(stream, tmp_path)
+    assert _cases(report) == {(str(tmp_path / "calc_test.go"), "TestAdd"): "passed"}
+
+
+def test_grouped_go_testing_import_is_scanned_only_in_go_files():
+    assert grade._forbidden("calc/calc.go").search('\t"testing"')
+    assert not grade._forbidden("src/a.ts").search('\t"testing"')
+    assert not grade._forbidden("calc/calc.go").search('return "testing"')
+
+
 def test_gotestsum_junit_maps_by_import_path(tmp_path):
     write(tmp_path, GO_TREE)
     xml = ('<testsuites><testsuite name="example.com/calc/calc" tests="1">'
@@ -651,6 +676,8 @@ def test_cargo_text_report_is_normalized(tmp_path):
     "running 1 test\ntest api_adds ... ok\n",
     # A case that maps to no file in the tree.
     CARGO_TEXT.replace("api_adds", "ghost_test"),
+    # The announced section size disagrees with its cases.
+    CARGO_TEXT.replace("running 2 tests", "running 3 tests"),
 ])
 def test_broken_cargo_reports_are_no_report(tmp_path, text):
     write(tmp_path, RUST_TREE)
@@ -658,9 +685,11 @@ def test_broken_cargo_reports_are_no_report(tmp_path, text):
 
 
 def test_nextest_junit_maps_by_crate_module_path(tmp_path):
+    # Real nextest shape: classname is the test binary id, name is the
+    # module-qualified test path.
     write(tmp_path, RUST_TREE)
     xml = ('<testsuites><testsuite name="calc">'
-           '<testcase classname="calc::calc_test::tests" name="adds" />'
+           '<testcase classname="calc" name="calc_test::tests::adds" />'
            '</testsuite></testsuites>')
     report = grade._parse_report(xml, tmp_path)
     suite = str(tmp_path / "crate/src/calc_test.rs")

@@ -79,8 +79,11 @@ is to populate them. `ORL_APP_USER=root` lets the install write under
 | Java (Maven) | `maven:3.9.9-eclipse-temurin-21` | `mvn -B -Dmaven.repo.local=/opt/m2 -Dtest=NoSuchTest -Dsurefire.failIfNoSpecifiedTests=false test && chmod -R a+rX /opt/m2` |
 | Rust | `rust:1-bookworm` | `CARGO_HOME=/opt/cargo cargo fetch && chmod -R a+rX /opt/cargo` |
 
-Pin the base image to the candidate's era, as with Python. Notes per
-stack:
+Pin the base image to the candidate's era, as with Python. The
+verifier itself is Python (`tests/test.sh` execs `python3`), which
+these base images do not guarantee: set
+`ORL_VERIFIER_SETUP='apt-get update && apt-get install -y python3 && install -d -m 1777 /tmp/task-temp'`
+so the verifier image installs it. Notes per stack:
 
 - **Go** (`go test -json`, results parsed from stdout): `{files}`
   translates to the suites' packages, and a package runs whole — every
@@ -104,9 +107,15 @@ stack:
   `{files}` translates to `--manifest-path` for the suites' crate plus
   target selectors (`--test <stem>` for integration suites, `--lib`
   for unit suites — the whole library's unit tests). Suites spanning
-  several crates are refused rather than silently running one crate.
-  Commit `Cargo.lock`: the verifier cannot write one into the
-  read-only tree.
+  several crates are refused rather than silently running one crate,
+  and integration test function names must be unique across the
+  selected targets (Cargo's text sections do not name their target;
+  a cargo-nextest JUnit report via a custom command avoids both
+  limits). The preset sets `RUSTUP_HOME=/usr/local/rustup`, where the
+  official `rust` image keeps the toolchain its cargo proxy needs;
+  override it with `ORL_RUNNER_ENV` on a different image. Commit
+  `Cargo.lock`: the verifier cannot write one into the read-only
+  tree.
 
 ## 2. Mine candidates
 

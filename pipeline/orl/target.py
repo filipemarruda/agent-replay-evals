@@ -125,11 +125,16 @@ MAVEN_RUNNER = Runner(
 # output's per-target sections and checks its counts. CARGO_HOME must be
 # the world-readable registry cache the image build warmed (QUICKSTART
 # pattern: /opt/cargo); CARGO_TARGET_DIR keeps build output out of the
-# read-only /app tree; offline makes a cache miss fail loudly.
+# read-only /app tree; offline makes a cache miss fail loudly, and
+# --no-fail-fast makes every selected target report, so a nop run
+# shows all fixed tests failing, not just the first target's.
 CARGO_RUNNER = Runner(
-    command=("cargo", "test", "--offline", "{files}"),
+    command=("cargo", "test", "--offline", "--no-fail-fast", "{files}"),
     env=(("CARGO_HOME", "/opt/cargo"), ("CARGO_TARGET_DIR", "/tmp/orl-cargo-target"),
-         ("CARGO_NET_OFFLINE", "true")),
+         ("CARGO_NET_OFFLINE", "true"),
+         # The official rust image's cargo is a rustup proxy; with a
+         # clean env and HOME=/tmp it finds no toolchain without this.
+         ("RUSTUP_HOME", "/usr/local/rustup")),
     driver="orl_probe_{id}_test.rs",
     files="cargo-targets",
     report="stdout")

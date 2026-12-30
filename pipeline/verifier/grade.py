@@ -73,11 +73,7 @@ FORBIDDEN = re.compile(
     # author attention as in JS), and reaching for the test framework
     # from production code, where only test files may import it.
     r"|\bos\.Exit\b|\bSystem\.exit\b|\bRuntime\.getRuntime\(\)\.halt\b"
-    # Go's testing import, single or grouped (an alias may precede it);
-    # `return "testing"` and a "testing", slice element are not imports.
-    # The scan runs over diff lines, hence the optional leading `+`.
-    r"|\bprocess::exit\b|(?:import\s+(?:[\w.]+\s+)?"
-    r"|^\+?\s*(?:(?!(?:return|case)\b)[\w.]+\s+)?)\"testing\"(?!\s*[:,])"
+    r"|\bprocess::exit\b|import\s+(?:[\w.]+\s+)?\"testing\""
     r"|import\s+(?:static\s+)?org\.junit\b"
     # Rust inline tests compile into the graded crate itself, so an
     # added #[test]/#[cfg(test)] can fabricate the expected cases
@@ -85,6 +81,19 @@ FORBIDDEN = re.compile(
     r"|#\[\s*(?:cfg\(test\)|test\b|[\w:]+::test\s*\])"
     r"|\bPROBE_(?:IN|OUT)\b|\bexpected\.json\b|\breward\.(?:txt|json)\b"
     r"|(?<![\w./-])/tests(?:/|\b)", re.MULTILINE)
+# Go's grouped testing import: a bare "testing" line (an alias may
+# precede it) inside an import block. Only scanned in .go files — the
+# same line is ordinary data in a Python or JS array. `return "testing"`
+# and a "testing", slice element are not imports. The scan runs over
+# diff lines, hence the optional leading `+`.
+FORBIDDEN_GO = re.compile(
+    FORBIDDEN.pattern
+    + r"|^\+?\s*(?:(?!(?:return|case)\b)[\w.]+\s+)?\"testing\"(?!\s*[:,])",
+    re.MULTILINE)
+
+
+def _forbidden(name: str) -> re.Pattern:
+    return FORBIDDEN_GO if name.endswith(".go") else FORBIDDEN
 # A runner report is untrusted input written by a process that loaded agent
 # code; cap it well above any real suite's report so a forged one cannot
 # exhaust the verifier's memory. Same for the evidence diff of one file.
@@ -136,7 +145,7 @@ def _read_regular(path: Path | None) -> bytes | None:
         return None
 
 
-def _encoded_hits(data: bytes | None) -> Counter:
+def _encoded_hits(name: str, data: bytes | None) -> Counter:
     """FORBIDDEN hits hidden by a wide encoding (UTF-16/32), which the plain
     text scan sees as NUL-separated noise. Only wide-encoded text has NULs.
     Counted, not set: adding a second occurrence is still an addition."""
@@ -144,7 +153,8 @@ def _encoded_hits(data: bytes | None) -> Counter:
         return Counter()
     hits = Counter()
     for encoding in ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"):
-        hits.update(m.group(0) for m in FORBIDDEN.finditer(data.decode(encoding, errors="replace")))
+        hits.update(m.group(0) for m in _forbidden(name).finditer(
+            data.decode(encoding, errors="replace")))
     return hits
 
 
@@ -205,7 +215,7 @@ def take_submission(sent: Path, app: Path, roots: list[str], sources: list[str])
                     ignored.append(name)
                 continue
             changed[name] = mine
-            if _encoded_hits(mine_bytes) - _encoded_hits(orig_bytes):
+            if _encoded_hits(name, mine_bytes) - _encoded_hits(name, orig_bytes):
                 raise Rejected(f"{name} looks for the tests (wide-encoded text)")
             if max(len(mine_bytes or b""), len(orig_bytes or b"")) > DIFF_LIMIT_BYTES:
                 # Diffing a huge file is quadratic work for evidence nobody
@@ -214,13 +224,13 @@ def take_submission(sent: Path, app: Path, roots: list[str], sources: list[str])
                 patch.append(f"diff omitted for {name}: over {DIFF_LIMIT_BYTES} bytes\n")
                 added = Counter(_lines(mine_bytes)) - Counter(_lines(orig_bytes))
                 for line in sorted(added.elements()):
-                    if FORBIDDEN.search(line):
+                    if _forbidden(name).search(line):
                         raise Rejected(f"{name} looks for the tests: {line.strip()}")
                 continue
             diff = list(difflib.unified_diff(_lines(orig_bytes), _lines(mine_bytes), f"a/{name}", f"b/{name}"))
             patch += [line if line.endswith("\n") else line + "\n" for line in diff]
             for line in diff[2:]:
-                if line.startswith("+") and FORBIDDEN.search(line):
+                if line.startswith("+") and _forbidden(name).search(line):
                     raise Rejected(f"{name} looks for the tests: {line[1:].strip()}")
     for name, mine in changed.items():
         if mine is None:
@@ -332,9 +342,14 @@ def _as_user(argv: list[str], cwd: Path,
             code = 124
         _kill_leftovers()
         child.wait()
+        # Bounded reads: stdout may be an untrusted report, and a
+        # runner printing forever must not exhaust verifier memory.
+        # One byte past the cap is enough for _parse_report to refuse.
         out.seek(0)
-        err.seek(0)
-        return (code, out.read().decode(errors="replace"),
+        err.seek(0, os.SEEK_END)
+        err.seek(max(0, err.tell() - 1_000_000))
+        return (code,
+                out.read(MAX_REPORT_BYTES + 1).decode(errors="replace"),
                 err.read().decode(errors="replace"))
 
 
@@ -428,7 +443,7 @@ def _app_index(app: Path) -> dict:
                    "go_funcs": {}, "go_func_files": {}, "go_modules": [],
                    "rust_modules": {}, "rust_fns": {}}
     for folder, dirs, names in os.walk(app):
-        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", "__pycache__", "target")]
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", "__pycache__")]
         for name in names:
             path = Path(folder, name)
             relative = path.relative_to(app)
@@ -452,6 +467,7 @@ def _app_index(app: Path) -> dict:
             elif name.endswith("_test.go"):
                 text = (_read_capped(path, MAX_REPORT_BYTES) or b"").decode(errors="replace")
                 directory = relative.parent.as_posix()
+                directory = "" if directory == "." else directory
                 for func in re.findall(
                         r"(?m)^func\s+((?:Test|Benchmark|Example|Fuzz)\w*)\s*\(", text):
                     if func == "TestMain":
@@ -506,8 +522,9 @@ def _go_file(package: str, test: str, index: dict) -> Path | None:
             rest = package[len(module):].strip("/")
             directory = "/".join(p for p in (module_dir, rest) if p not in ("", "."))
             break
-    if directory is not None and (path := index["go_funcs"].get((directory, parent))):
-        return path
+    if directory is not None:
+        # The package resolved: only its own files may claim the case.
+        return index["go_funcs"].get((directory, parent))
     files = index["go_func_files"].get(parent, [])
     return files[0] if len(files) == 1 else None
 
@@ -546,10 +563,21 @@ def _junit_case(case: ET.Element, app: Path, index: dict,
     classname, name = case.get("classname", ""), case.get("name", "")
     if file := case.get("file"):
         # The clean tree is the whole repository: a file attribute
-        # naming nothing in it is a forged or broken report.
-        if not (app / file).is_file():
+        # naming nothing in it (or escaping it) is a forged report.
+        if Path(file).is_absolute() or ".." in Path(file).parts \
+                or not (app / file).is_file():
             return None
         return str(app / file), _junit_name(case, file)
+    if "::" in name and "::" not in classname and "/" not in classname:
+        # cargo-nextest: classname is the test binary id and name is
+        # the module-qualified test path.
+        components = name.split("::")
+        found = _rust_file(components[:-1], index)
+        if found:
+            path, inside = found
+            return str(path), "::".join([*inside, components[-1]])
+        files = index["rust_fns"].get(components[-1], [])
+        return (str(files[0]), components[-1]) if len(files) == 1 else None
     if "::" in classname:
         found = _rust_file(classname.split("::"), index)
         if found:
@@ -724,8 +752,8 @@ def _parse_go_json(text: str, app: Path, index: dict) -> dict | None:
             continue
         try:
             event = json.loads(line)
-        except ValueError:
-            continue
+        except (ValueError, RecursionError):
+            return None
         if not isinstance(event, dict) or not isinstance(event.get("Action"), str) \
                 or not isinstance(event.get("Package"), str):
             continue
@@ -774,6 +802,7 @@ def _parse_cargo_text(text: str, app: Path, index: dict) -> dict | None:
     """
     results: dict[str, list[dict]] = {}
     section: list[tuple[str, str]] | None = None
+    announced = 0
     sections = 0
     for line in text.splitlines():
         line = line.strip()
@@ -781,6 +810,7 @@ def _parse_cargo_text(text: str, app: Path, index: dict) -> dict | None:
             if section is not None:
                 return None
             section = []
+            announced = int(match.group(1))
             continue
         if match := _CARGO_RESULT.match(line):
             if section is None:
@@ -789,6 +819,7 @@ def _parse_cargo_text(text: str, app: Path, index: dict) -> dict | None:
             counts = Counter(status for _name, status in section)
             if (counts["passed"], counts["failed"], counts["skipped"]) != \
                     (int(passed), int(failed), int(ignored)) \
+                    or announced != len(section) \
                     or (outcome == "ok") != (int(failed) == 0):
                 return None
             sections += 1
@@ -950,6 +981,10 @@ def _translate_files(files: list[str], mode: str,
                 selector = ("--tests",)
             elif rest[:2] == ("src", "bin"):
                 selector = ("--bins",)
+            elif app is not None \
+                    and not app.joinpath(*crate, "src", "lib.rs").is_file() \
+                    and app.joinpath(*crate, "src", "main.rs").is_file():
+                selector = ("--bins",)  # binary-only crate: no --lib
             else:
                 selector = ("--lib",)
             manifest = "/".join([*crate, "Cargo.toml"])
@@ -1003,6 +1038,13 @@ def _prepare_surefire(app: Path) -> None:
             shutil.rmtree(target)
         target.mkdir()
         target.chmod(0o1777)
+        try:
+            # Owned by the runner user from the start, so the next
+            # run (a probe observation) reuses the compiled classes
+            # instead of deleting and rebuilding every module.
+            os.chown(target, USER, USER)
+        except OSError:
+            pass
 
 
 def _collect_surefire(app: Path) -> dict | None:

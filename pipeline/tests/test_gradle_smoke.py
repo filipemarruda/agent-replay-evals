@@ -53,6 +53,7 @@ CALC_FIXED = CALC_BUGGY.replace("a - b", "a + b")
 CALC_TEST = """\
 package com.example;
 
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -61,6 +62,14 @@ class CalcTest {
     @Test
     void adds() {
         assertEquals(5, Calc.add(2, 3));
+    }
+
+    @Nested
+    class Nested {
+        @Test
+        void nestedAdds() {
+            assertEquals(0, Calc.add(0, 0));
+        }
     }
 }
 """
@@ -126,7 +135,8 @@ TEMPLATE = {
 }
 
 SUITES = [
-    {"file": "app/src/test/java/com/example/CalcTest.java", "tests": ["adds"]},
+    {"file": "app/src/test/java/com/example/CalcTest.java",
+     "tests": ["adds", "Nested::nestedAdds"]},
     {"file": "app/src/test/java/com/example/ExtraTest.java",
      "tests": ["alwaysPasses"]},
 ]

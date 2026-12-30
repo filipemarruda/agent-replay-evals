@@ -277,3 +277,17 @@ def test_custom_command_keeps_the_gradle_modes(monkeypatch):
     assert (runner.files, runner.report, runner.driver) == \
         ("gradle-classes", "gradle", "OrlProbeDriverTest.java")
     assert runner.env == GRADLE_RUNNER.env
+
+
+def test_an_embedded_files_placeholder_is_refused_for_multi_arg_modes():
+    # --tests={files} would comma-join the --tests pairs into a filter
+    # Gradle does not understand; refuse it where the runner is built.
+    with pytest.raises(ValueError, match="standalone"):
+        Runner(command=("gradle", "test", "--tests={files}"),
+               files="gradle-classes", report="gradle")
+    with pytest.raises(ValueError, match="standalone"):
+        Runner(command=("go", "test", "-json", "./{files}"),
+               files="go-packages", report="stdout")
+    # java-classes is one comma-joined value, so embedding is its shape.
+    assert Runner(command=("mvn", "test", "-Dtest={files}"),
+                  files="java-classes", report="surefire")

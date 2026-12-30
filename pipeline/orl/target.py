@@ -50,6 +50,15 @@ class Runner:
         if not any("{files}" in arg for arg in self.command):
             raise ValueError("runner command needs a {files} placeholder: "
                              f"{' '.join(self.command)!r}")
+        if self.files != "paths" and self.files != "java-classes" \
+                and "{files}" not in self.command:
+            # These translations expand to several argv entries
+            # (--tests pairs, packages, selectors); embedded in one
+            # argument they would comma-join into a filter the runner
+            # does not understand, instead of failing at scaffold time.
+            raise ValueError(
+                f"runner command needs a standalone {{files}} argument "
+                f"for the {self.files} translation: {' '.join(self.command)!r}")
         if self.report == "file" and not any("{report}" in arg for arg in self.command):
             raise ValueError("runner command needs a {report} placeholder "
                              "(or a stdout/surefire/gradle report mode): "
@@ -128,7 +137,7 @@ MAVEN_RUNNER = Runner(
 # the --tests filter to every project's test task, and a project with
 # no matching test fails the build; there is no CLI flag for that, so
 # the preset passes an init script the verifier writes before each run
-# (grade.py's GRADLE_INIT, failIfNoMatchingTests=false — the equivalent
+# (grade.py's GRADLE_INIT, failOnNoMatchingTests=false — the equivalent
 # of Maven's -Dsurefire.failIfNoSpecifiedTests=false; a class found in
 # no project still yields no report cases, which fails grading). A
 # custom command layered on this preset must keep the -I flag, and the

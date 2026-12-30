@@ -53,6 +53,7 @@ _NOT_SOURCES = ["*.test.*", "*.test-*", "*.spec.*", "*_test.go", "*_test.rs", "*
                 # catalog, and buildSrc build logic (compiled and run
                 # at configuration time) steer the build the same way.
                 "*.gradle", "*.gradle.kts", "*/gradle/*.toml", "*/buildSrc/*",
+                "*/build-logic/*",
                 "*/.mvn/*", "*/mvnw", "*/gradlew", "*/gradle/wrapper/*",
                 "*/Cargo.toml", "*/Cargo.lock", "*/build.rs", "*/.cargo/*",
                 # The same for the generic build tools a root-level
@@ -1167,7 +1168,12 @@ def _prepare_output_dir(path: Path, reports: tuple[str, ...] = (),
         path.unlink()
     if path.is_dir() and path.stat().st_uid == USER:
         folder = path.joinpath(*reports) if reports else None
-        if folder is not None and folder.is_dir() and not folder.is_symlink():
+        # A symlinked component (build/test-results -> elsewhere) must
+        # not let the stale-report clearing delete files outside the
+        # build tree as root.
+        if folder is not None and folder.is_dir() and not any(
+                path.joinpath(*reports[:i]).is_symlink()
+                for i in range(1, len(reports) + 1)):
             for stale in folder.glob("TEST-*.xml"):
                 if not stale.is_symlink():
                     stale.unlink()
@@ -1263,7 +1269,7 @@ _GRADLE_INIT_SCRIPT = """// Written by the verifier before each Gradle run: let 
 // contain none of the named test classes pass their test task.
 allprojects {
     tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
-        it.filter.failIfNoMatchingTests = false
+        it.filter.failOnNoMatchingTests = false
     }
 }
 """
@@ -1321,10 +1327,76 @@ def _gradle_report_dirs(app: Path) -> list[tuple[Path, Path]]:
                    and not os.path.islink(os.path.join(folder, d))]
         if Path(folder).name == "build":
             reports = Path(folder) / "test-results" / "test"
-            if reports.is_dir() and not reports.is_symlink():
+            if reports.is_dir() and not (Path(folder) / "test-results").is_symlink() \
+                    and not reports.is_symlink():
                 found.append((reports, Path(folder).parent))
             dirs[:] = []  # build output holds no nested projects
     return found
+
+
+def _gradle_included_projects(app: Path) -> list[Path]:
+    """Subproject folders a settings file includes, build file or not.
+
+    A subproject configured entirely from the root build file has no
+    build.gradle of its own, so _gradle_projects misses it and its
+    build/ would stay unwritable. The settings file's include lines
+    name it (`include 'app', ':lib:core'`, `include(":app")`); a
+    custom projectDir assignment is not parsed. Included builds
+    (`includeBuild 'build-logic'`) are roots of their own and are
+    returned too, with their own settings parsed in turn.
+    """
+    found: list[Path] = []
+    seen: set[Path] = set()
+    queue = _gradle_projects(app)
+    while queue:
+        project = queue.pop()
+        for name in ("settings.gradle", "settings.gradle.kts"):
+            settings = project / name
+            if not settings.is_file() or settings.is_symlink():
+                continue
+            text = (_read_capped(settings, MAX_REPORT_BYTES) or b"").decode(
+                errors="replace")
+            for line in text.splitlines():
+                for kind, rest in re.findall(
+                        r"\b(includeBuild|include)\b(.*)", line):
+                    for quoted in re.findall(r"['\"]([^'\"]+)['\"]", rest):
+                        if kind == "include":
+                            folder = project.joinpath(
+                                *quoted.strip(":").split(":"))
+                        else:
+                            folder = project / quoted
+                        if folder.is_dir() and not folder.is_symlink() \
+                                and folder not in seen:
+                            seen.add(folder)
+                            found.append(folder)
+                            queue.append(folder)
+    return found
+
+
+# Init scripts Gradle loads automatically from a user home or project
+# .gradle folder, beside the verifier's own -I script.
+_GRADLE_INIT_FILES = ("init.d", "init.gradle", "init.gradle.kts")
+
+
+def _clear_gradle_init_scripts(home: Path) -> None:
+    """Planted init scripts out of a custom Gradle user home.
+
+    Only when the runner user could have planted them (it owns the
+    home or the home is world-writable): a read-only warmed cache
+    keeps whatever its author put there, and the rest of the home is
+    never touched.
+    """
+    if not home.is_dir() or home.is_symlink():
+        return
+    info = home.stat()
+    if info.st_uid != USER and not info.st_mode & 0o002:
+        return
+    for name in _GRADLE_INIT_FILES:
+        planted = home / name
+        if planted.is_symlink() or planted.is_file():
+            planted.unlink()
+        elif planted.is_dir():
+            shutil.rmtree(planted)
 
 
 def _prepare_gradle(app: Path, env: dict[str, str] | None = None) -> None:
@@ -1332,15 +1404,18 @@ def _prepare_gradle(app: Path, env: dict[str, str] | None = None) -> None:
 
     Gradle writes build output and JUnit XML under each project's
     build/, and project state under the root project's .gradle/ — both
-    in a tree read-only for the nobody user. The root project is where
-    the runner starts (/app) or where a settings file sits, so those
-    .gradle/ folders are prepared too. A build/ holding stale reports
-    under a folder with no build file is prepared as well. Kept
-    .gradle/ and preset-home folders lose any init.d/: an init script
-    agent code planted there during one run would execute at
-    configuration time in the next, before the verifier's own. A
-    custom GRADLE_USER_HOME is the author's warmed cache and is left
-    alone.
+    in a tree read-only for the nobody user. Every project folder (a
+    build/settings file, or a settings include with neither) gets a
+    writable build/ and .gradle/: the root project is where the runner
+    starts (/app), a custom command may root it in a subfolder with
+    -p, and an included build is a root of its own. A build/ holding
+    stale reports under a folder with no build file is prepared as
+    well. Kept .gradle/ and preset-home folders lose any planted init
+    scripts (init.d/, init.gradle[.kts]): one agent code planted
+    during a run would execute at configuration time in the next,
+    before the verifier's own. A custom GRADLE_USER_HOME keeps its
+    cache; only init scripts the runner user could have planted are
+    cleared from it.
     """
     _write_gradle_init()
     prepared: set[Path] = set()
@@ -1351,16 +1426,18 @@ def _prepare_gradle(app: Path, env: dict[str, str] | None = None) -> None:
             prepared.add(path)
             _prepare_output_dir(path, reports, clear)
 
-    for project in _gradle_projects(app):
+    projects = _gradle_projects(app) + _gradle_included_projects(app)
+    for project in projects:
         prepare(project / "build", ("test-results", "test"))
-        if (project / "settings.gradle").is_file() or \
-                (project / "settings.gradle.kts").is_file():
-            prepare(project / ".gradle", clear=("init.d",))
-    prepare(app / ".gradle", clear=("init.d",))
+        prepare(project / ".gradle", clear=_GRADLE_INIT_FILES)
+    prepare(app / ".gradle", clear=_GRADLE_INIT_FILES)
     for reports, project in _gradle_report_dirs(app):
         prepare(project / "build", ("test-results", "test"))
-    if (env or {}).get("GRADLE_USER_HOME", str(GRADLE_HOME)) == str(GRADLE_HOME):
-        prepare(GRADLE_HOME, clear=("init.d",))
+    home = (env or {}).get("GRADLE_USER_HOME", str(GRADLE_HOME))
+    if home == str(GRADLE_HOME):
+        prepare(GRADLE_HOME, clear=_GRADLE_INIT_FILES)
+    else:
+        _clear_gradle_init_scripts(Path(home))
 
 
 def _collect_gradle(app: Path) -> dict | None:

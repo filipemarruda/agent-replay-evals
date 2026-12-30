@@ -78,7 +78,7 @@ is to populate them. `ORL_APP_USER=root` lets the install write under
 |---|---|---|
 | Go | `golang:1.27-bookworm` | `GOMODCACHE=/opt/gomodcache go mod download && chmod -R a+rX /opt/gomodcache` |
 | Java (Maven) | `maven:3.9.9-eclipse-temurin-21` | `mvn -B -Dmaven.repo.local=/opt/m2 -Dtest=NoSuchTest -Dsurefire.failIfNoSpecifiedTests=false test && chmod -R a+rX /opt/m2` |
-| Java (Gradle) | `gradle:8.14.3-jdk21` | `printf 'allprojects { tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { it.filter.failIfNoMatchingTests = false } }\n' > /tmp/orl-init.gradle && GRADLE_USER_HOME=/tmp/gradle-warm gradle --no-daemon -I /tmp/orl-init.gradle test --tests NoSuchTest && mkdir -p /opt/gradle-ro-cache && cp -r /tmp/gradle-warm/caches/modules-2 /opt/gradle-ro-cache/ && find /opt/gradle-ro-cache \( -name '*.lock' -o -name gc.properties \) -delete && chmod -R a+rX /opt/gradle-ro-cache` |
+| Java (Gradle) | `gradle:8.14.3-jdk21` | `printf 'allprojects { tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { it.filter.failOnNoMatchingTests = false } }\n' > /tmp/orl-init.gradle && GRADLE_USER_HOME=/tmp/gradle-warm gradle --no-daemon -I /tmp/orl-init.gradle test --tests NoSuchTest && mkdir -p /opt/gradle-ro-cache && cp -r /tmp/gradle-warm/caches/modules-2 /opt/gradle-ro-cache/ && find /opt/gradle-ro-cache \( -name '*.lock' -o -name gc.properties \) -delete && chmod -R a+rX /opt/gradle-ro-cache` |
 | Rust | `rust:1-bookworm` | `CARGO_HOME=/opt/cargo cargo fetch && chmod -R a+rX /opt/cargo` |
 
 Pin the base image to the candidate's era, as with Python. The
@@ -119,7 +119,7 @@ so the verifier image installs it. Notes per stack:
   (`ORL_RUNNER=gradle` or `orl scaffold --runner gradle`). Gradle runs
   from `/app`, so the build needs its settings/build files there (a
   multi-project build is fine: the verifier writes an init script
-  setting `failIfNoMatchingTests=false` and the preset passes it with
+  setting `failOnNoMatchingTests=false` and the preset passes it with
   `-I`, so projects containing none of the named classes pass their
   `test` task, while a class found in no project still fails grading;
   a build rooted in a subfolder needs `ORL_RUNNER_COMMAND` with
@@ -137,7 +137,13 @@ so the verifier image installs it. Notes per stack:
   preset runs the base image's `gradle`, pinned to the candidate's
   era, not `./gradlew`: the wrapper would need its distribution
   already in the image to run offline. Warm the whole build, not just
-  the graded project, for the same reason as Maven.
+  the graded project, for the same reason as Maven. The conventional
+  layout is assumed: a custom build directory or JUnit XML output
+  location is not collected, and build logic (included builds,
+  `buildSrc`, version catalogs wherever the settings file points)
+  must stay out of `--sources` — the verifier refuses the conventional
+  locations, but a catalog inside the graded sources would be taken
+  as source.
 - **Rust** (`cargo test`, text output parsed and count-checked):
   `{files}` translates to `--manifest-path` for the suites' crate plus
   target selectors (`--test <stem>` for integration suites, `--lib`

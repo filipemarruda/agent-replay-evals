@@ -921,7 +921,7 @@ def test_run_runner_gradle_mode_collects_and_clears_stale(monkeypatch, tmp_path)
         # and the preset user home prepared writable.
         reports = tmp_path / "app/build/test-results/test"
         assert not list(reports.glob("TEST-*.xml"))
-        assert "failIfNoMatchingTests = false" in \
+        assert "failOnNoMatchingTests = false" in \
             (tmp_path / "orl-init.gradle").read_text()
         for folder in ("app/build", "lib/build", ".gradle", "gradle-home"):
             assert (tmp_path / folder).is_dir(), folder
@@ -953,16 +953,20 @@ def test_prepare_gradle_clears_planted_init_scripts(monkeypatch, tmp_path):
     # preset-home folders lose init.d/, while their caches stay.
     write(tmp_path, GRADLE_TREE | {
         ".gradle/init.d/evil.gradle": "tasks.withType(Test) { enabled = false }\n",
+        ".gradle/init.gradle": "evil\n",
         ".gradle/caches/keep.txt": "cache\n",
         "home/init.d/evil.gradle": "evil\n",
+        "home/init.gradle.kts": "evil\n",
         "home/caches/keep.txt": "cache\n"})
     monkeypatch.setattr(grade, "USER", os.getuid())
     monkeypatch.setattr(grade, "GRADLE_INIT", tmp_path / "orl-init.gradle")
     monkeypatch.setattr(grade, "GRADLE_HOME", tmp_path / "home")
     grade._prepare_gradle(tmp_path, {"GRADLE_USER_HOME": str(tmp_path / "home")})
     assert not (tmp_path / ".gradle/init.d").exists()
+    assert not (tmp_path / ".gradle/init.gradle").exists()
     assert (tmp_path / ".gradle/caches/keep.txt").exists()
     assert not (tmp_path / "home/init.d").exists()
+    assert not (tmp_path / "home/init.gradle.kts").exists()
     assert (tmp_path / "home/caches/keep.txt").exists()
 
 
@@ -976,7 +980,7 @@ def test_prepare_gradle_replaces_a_planted_init_symlink(monkeypatch, tmp_path):
     monkeypatch.setattr(grade, "GRADLE_HOME", tmp_path / "home")
     grade._prepare_gradle(tmp_path, {})
     assert not init.is_symlink()
-    assert "failIfNoMatchingTests" in init.read_text()
+    assert "failOnNoMatchingTests" in init.read_text()
     assert (tmp_path / "elsewhere.gradle").read_text() == "evil\n"
 
 
@@ -1021,4 +1025,60 @@ def test_collect_gradle_refuses_a_symlinked_report(tmp_path):
     reports = tmp_path / "app/build/test-results/test"
     reports.mkdir(parents=True)
     (reports / "TEST-com.example.CalcTest.xml").symlink_to(tmp_path / "elsewhere.xml")
+    assert grade._collect_gradle(tmp_path) is None
+
+
+def test_prepare_gradle_covers_included_projects_without_build_files(
+        monkeypatch, tmp_path):
+    # A subproject configured from the root build file has no
+    # build.gradle of its own; the settings include still names it,
+    # and its build/ (and an included build's) must be writable.
+    write(tmp_path, {
+        "settings.gradle": "include 'app', ':lib:core'\nincludeBuild 'build-logic'\n",
+        "build.gradle": "subprojects { apply plugin: 'java' }\n",
+        "app/src/test/java/com/example/CalcTest.java":
+            "package com.example;\nclass CalcTest {}\n",
+        "lib/core/src/test/java/com/example/CoreTest.java":
+            "package com.example;\nclass CoreTest {}\n",
+        "build-logic/settings.gradle": "include 'plugins'\n",
+        "build-logic/plugins/build.gradle": "plugins { id 'java' }\n",
+    })
+    monkeypatch.setattr(grade, "GRADLE_INIT", tmp_path / "orl-init.gradle")
+    monkeypatch.setattr(grade, "GRADLE_HOME", tmp_path / "home")
+    grade._prepare_gradle(tmp_path, {})
+    for folder in ("app/build", "lib/core/build", "build-logic/build",
+                   "build-logic/.gradle", "build-logic/plugins/build"):
+        assert (tmp_path / folder).is_dir(), folder
+
+
+def test_prepare_gradle_clears_init_scripts_from_a_writable_custom_home(
+        monkeypatch, tmp_path):
+    # A custom GRADLE_USER_HOME the runner user can write to gets the
+    # same planted-init-script clearing as the preset home; its cache
+    # is left alone.
+    write(tmp_path, GRADLE_TREE | {
+        "custom-home/init.gradle": "evil\n",
+        "custom-home/init.d/evil.gradle": "evil\n",
+        "custom-home/caches/keep.txt": "cache\n"})
+    (tmp_path / "custom-home").chmod(0o777)
+    monkeypatch.setattr(grade, "GRADLE_INIT", tmp_path / "orl-init.gradle")
+    monkeypatch.setattr(grade, "GRADLE_HOME", tmp_path / "home")
+    grade._prepare_gradle(
+        tmp_path, {"GRADLE_USER_HOME": str(tmp_path / "custom-home")})
+    assert not (tmp_path / "custom-home/init.gradle").exists()
+    assert not (tmp_path / "custom-home/init.d").exists()
+    assert (tmp_path / "custom-home/caches/keep.txt").exists()
+
+
+def test_gradle_reports_behind_a_symlinked_folder_are_refused(tmp_path):
+    # build/test-results as a symlink out of the tree: collecting
+    # through it would read reports the runner planted elsewhere, and
+    # clearing stale reports through it would delete outside files.
+    write(tmp_path, GRADLE_TREE | {
+        "elsewhere/test/TEST-com.example.CalcTest.xml":
+            '<testsuite><testcase classname="com.example.CalcTest" '
+            'name="adds" /></testsuite>'})
+    build = tmp_path / "app/build"
+    build.mkdir(parents=True)
+    (build / "test-results").symlink_to(tmp_path / "elsewhere")
     assert grade._collect_gradle(tmp_path) is None

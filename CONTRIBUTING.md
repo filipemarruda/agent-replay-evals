@@ -15,6 +15,20 @@ issues or PRs that try to reconstruct them.
 - Small, focused PRs merge faster. Link the issue you are addressing
   (`Closes #N`).
 
+## Code review bots
+
+Greptile, Sourcery, and Copilot review pull requests automatically.
+CodeRabbit is **on-demand only** (`reviews.auto_review.enabled: false`
+in [`.coderabbit.yaml`](.coderabbit.yaml)) so its free OSS review rate
+window isn't spent on every PR and push. To get a CodeRabbit review on
+a specific PR, comment:
+
+```
+@coderabbitai review
+```
+
+Use `@coderabbitai full review` to re-review every file from scratch.
+
 ## Development setup
 
 Requires [`uv`](https://docs.astral.sh/uv/) and git.

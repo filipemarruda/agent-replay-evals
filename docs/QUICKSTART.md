@@ -32,6 +32,9 @@ Target-specific settings are environment variables, not code edits:
 | `ORL_BASE_IMAGE` | Docker base image for task environments | `python:3.13-slim` |
 | `ORL_APP_USER` | User inside the task image | `root` |
 | `ORL_INSTALL_COMMAND` | Dependency install inside the image | `pip install -e .[test]` |
+| `ORL_RUNNER` | Test-runner preset written into `expected.json` (`vitest` or `pytest`) | `pytest` |
+| `ORL_RUNNER_COMMAND` | Custom runner command, shell-split; needs `{report}` and `{files}` | (preset) |
+| `ORL_RUNNER_ENV` | Runner env as a JSON object of strings, replacing the preset's | (preset) |
 | `ORL_PATH_FILTER` | Regex: which paths count as runnable source | `^httpx/.*\.py$` |
 | `ORL_TEST_PATTERN` | Regex: which files count as tests | (default covers `test_*.py`) |
 | `ORL_SUBJECT_PATTERN` | Regex for commit subjects; last group = PR number | `^.*\(#([0-9]+)\)$` |
@@ -46,7 +49,8 @@ export ORL_TARGET_REPO=https://github.com/encode/httpx
 export ORL_TASK_NAMESPACE=httpx
 export ORL_BASE_IMAGE=python:3.13-slim
 export ORL_APP_USER=root
-export ORL_INSTALL_COMMAND='pip install -e .'
+export ORL_INSTALL_COMMAND='pip install -e .[test]'
+export ORL_RUNNER=pytest
 export ORL_PATH_FILTER='^httpx/.*\.py$'
 export ORL_SUBJECT_PATTERN='^.*\(#([0-9]+)\)$'
 ```
@@ -107,9 +111,17 @@ the actual task-authoring work, and the part that must stay private:
 
 - `instruction.md` — the symptom-only prompt, in the tone of an issue.
   No cause, no solution.
-- `tests/expected.json` — which tests must flip from fail to pass, the
-  test-runner command for your stack, and extra probes for shortcuts the
-  original tests let through.
+- `tests/expected.json` — which tests must flip from fail to pass, and
+  extra probes for shortcuts the original tests let through. The
+  test-runner command is scaffolded from the target configuration
+  (`ORL_RUNNER` / `ORL_RUNNER_COMMAND` / `ORL_RUNNER_ENV`, or
+  `Target(runner=...)` in code); with none set, all-Python suites get the
+  pytest preset and everything else the Vitest one, so check it matches
+  your stack. Name the tests the way your runner reports them: Vitest
+  full names (`describe > test`), or for pytest the nodeid without its
+  file part (`test_plain`, `test_param[1]`, `TestThing::test_method`).
+  The pytest preset writes a JUnit XML report, which the verifier reads
+  alongside Vitest JSON.
 - `alternative/solve.sh` — a second correct solution, written a different
   way than the golden patch. Validation refuses to run without it: it
   proves the verifier accepts correct answers it has never seen.

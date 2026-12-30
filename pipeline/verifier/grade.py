@@ -1,8 +1,8 @@
 """Grades a submission: 1 or 0. Runs as root in the verifier container, without network.
 
-The agent's code never runs in this process, only as USER. The vitest report is written by
-processes that load the agent's code, so it alone proves nothing: the probes judge, from here,
-what the code did.
+The agent's code never runs in this process, only as USER. The test-runner report is written
+by processes that load the agent's code, so it alone proves nothing: the probes judge, from
+here, what the code did.
 """
 
 import difflib
@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 SENT, APP, TESTS, OUT = Path("/submission"), Path("/app"), Path("/tests"), Path("/logs/verifier")
@@ -132,10 +133,81 @@ def scratch() -> Path:
 # "runner" key of expected.json, e.g. Orca's tasks add
 #   "command": [..., "--config", "config/vitest.config.ts", ...],
 #   "env": {"ORCA_VITEST_ISOLATE_EVERY_FILE": "1"}
-# "{report}" expands to the JSON report path, "{files}" to the suite files.
+# and Python tasks use the pytest preset from orl.target (JUnit XML report).
+# "{report}" expands to the report path, "{files}" to the suite files.
 DEFAULT_RUNNER = ["node", "node_modules/vitest/vitest.mjs", "run",
                   "--reporter=default", "--reporter=json",
                   "--outputFile.json={report}", "{files}"]
+
+
+def _junit_name(case: ET.Element, file: str | None) -> str:
+    """A testcase as expected.json names it: `test_x`, `test_x[1]`, `Class::test_x`.
+
+    That is the pytest nodeid without its file part, so the author copies it
+    from pytest's own output. JUnit only carries the dotted classname, so the
+    class part is whatever follows the module part of `file` in it.
+    """
+    classname = case.get("classname", "")
+    parts = classname.split(".") if classname else []
+    if file:
+        module = Path(file).with_suffix("").parts
+        if module and module[-1] == "__init__":
+            module = module[:-1]
+        # The module may be a suffix of the classname (src layout, or a tests/
+        # tree that is not a package); take the longest overlap.
+        for overlap in range(min(len(module), len(parts)), 0, -1):
+            if parts[:overlap] == list(module[-overlap:]):
+                parts = parts[overlap:]
+                break
+    return "::".join([*parts, case.get("name", "")])
+
+
+def _junit_file(case: ET.Element, app: Path) -> str | None:
+    """The suite file a testcase came from, as an absolute path under `app`."""
+    if file := case.get("file"):
+        return str(app / file)
+    # No file attribute (junit_family=xunit2, the pytest default): the longest
+    # classname prefix that is a real module under app is the file.
+    parts = case.get("classname", "").split(".")
+    for end in range(len(parts), 0, -1):
+        for candidate in (app.joinpath(*parts[:end]).with_suffix(".py"),
+                          app.joinpath(*parts[:end], "__init__.py")):
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+def _parse_report(text: str, app: Path = APP) -> dict | None:
+    """A runner report, normalized to the Vitest JSON shape _check_suites reads.
+
+    Accepts that shape directly, or pytest's JUnit XML. The report is written
+    by a process that loaded agent code, so it is untrusted: a DOCTYPE (which
+    pytest never emits) is refused rather than handed to the XML parser.
+    """
+    try:
+        parsed = json.loads(text)
+        return parsed if isinstance(parsed, dict) else None
+    except ValueError:
+        pass
+    if "<!DOCTYPE" in text:
+        return None
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return None
+    results: dict[str, list[dict]] = {}
+    for case in root.iter("testcase"):
+        file = _junit_file(case, app)
+        if file is None:
+            continue
+        status = next((tag for tag in ("error", "failure", "skipped")
+                       if case.find(tag) is not None), "passed")
+        status = {"failure": "failed"}.get(status, status)
+        relative = str(Path(file).relative_to(app)) if Path(file).is_relative_to(app) else None
+        results.setdefault(file, []).append(
+            {"fullName": _junit_name(case, relative), "status": status})
+    return {"testResults": [{"name": name, "assertionResults": cases}
+                            for name, cases in results.items()]}
 
 
 def run_runner(files: list[str], env: dict[str, str],
@@ -150,8 +222,8 @@ def run_runner(files: list[str], env: dict[str, str],
             command.append(arg.format(report=report))
     code, log = as_user(command, APP, runner.get("env", {}) | env)
     try:
-        return code, json.loads(report.read_text()), log
-    except (OSError, ValueError):
+        return code, _parse_report(report.read_text()), log
+    except OSError:
         return code, None, log
 
 
@@ -177,15 +249,15 @@ def observe(driver: Path, folder: str, data: object, runner: dict | None = None)
         sys.exit(f"the driver wrote no answer\n{log[-4000:]}")
 
 
-def _check_suites(app: Path, tests: Path, suites: list[dict], vitest) -> tuple[list[str], str]:
+def _check_suites(app: Path, tests: Path, suites: list[dict], run) -> tuple[list[str], str]:
     if not suites:
         return [], ""
     for name, path in _files(tests, "suites").items():
         _install(path, app / Path(name).relative_to("suites"))
-    code, report, log = vitest([s["file"] for s in suites], {})
-    problems = [f"vitest exited with {code}"] if code else []
+    code, report, log = run([s["file"] for s in suites], {})
+    problems = [f"runner exited with {code}"] if code else []
     if report is None:
-        return [*problems, "no vitest report"], log
+        return [*problems, "no runner report"], log
     seen: dict[tuple[str, str], list[str]] = {}
     for result in report["testResults"]:
         for case in result["assertionResults"]:
@@ -198,14 +270,14 @@ def _check_suites(app: Path, tests: Path, suites: list[dict], vitest) -> tuple[l
     return problems, log
 
 
-def grade(sent: Path, app: Path, tests: Path, out: Path, vitest=None) -> list[str]:
+def grade(sent: Path, app: Path, tests: Path, out: Path, run=None) -> list[str]:
     """The problems found; none means the task is solved. Everything is checked, to explain a 0."""
     expected = json.loads((tests / "expected.json").read_text())
     global _RUNNER
     _RUNNER = expected.get("runner")
-    if vitest is None:
+    if run is None:
         runner = _RUNNER
-        vitest = lambda files, env: run_runner(files, env, runner)  # noqa: E731
+        run = lambda files, env: run_runner(files, env, runner)  # noqa: E731
     missing = [root for root in expected["roots"] if not (sent / root).is_dir()]
     if missing:
         raise NoSubmission(missing)
@@ -213,7 +285,8 @@ def grade(sent: Path, app: Path, tests: Path, out: Path, vitest=None) -> list[st
     try:
         patch, ignored = take_submission(sent, app, expected["roots"], expected["sources"])
         (out / "submission.patch").write_text(patch)
-        problems, log = _check_suites(app, tests, expected["suites"], vitest)
+        problems, log = _check_suites(app, tests, expected["suites"], run)
+        # The log keeps its historical name: saved evidence tooling reads it.
         (out / "vitest.log").write_text(log)
         for script in expected["probes"] + expected["structure"]:
             done = subprocess.run([sys.executable, tests / script], capture_output=True, text=True,

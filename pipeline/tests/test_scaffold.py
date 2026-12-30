@@ -89,3 +89,56 @@ def test_target_configuration_reaches_the_images_and_toml(repo, tmp_path):
     assert config["metadata"]["repo"] == "https://github.com/stablyai/orca"
     expected = json.loads((task / "tests/expected.json").read_text())
     assert "{files}" in expected["runner"]["command"]
+    assert "config/vitest.config.ts" in expected["runner"]["command"]
+    assert expected["runner"]["env"] == {"ORCA_VITEST_ISOLATE_EVERY_FILE": "1"}
+
+
+def _expected_runner(task):
+    return json.loads((task / "tests/expected.json").read_text())["runner"]
+
+
+def test_typescript_suites_scaffold_the_vitest_runner(repo, tmp_path, monkeypatch):
+    for var in ("ORL_RUNNER", "ORL_RUNNER_COMMAND", "ORL_RUNNER_ENV"):
+        monkeypatch.delenv(var, raising=False)
+    root, commit, parent = repo
+    task = scaffold.create("demo", commit, parent, ["src/*"], root, tmp_path / "tasks")
+    runner = _expected_runner(task)
+    assert runner["command"][:2] == ["node", "node_modules/vitest/vitest.mjs"]
+    assert runner["env"] == {}
+
+
+def test_python_suites_scaffold_the_pytest_runner(tmp_path, monkeypatch):
+    # The #27 regression: a Python target must not get a Node/Vitest runner.
+    for var in ("ORL_RUNNER", "ORL_RUNNER_COMMAND", "ORL_RUNNER_ENV"):
+        monkeypatch.delenv(var, raising=False)
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", root], check=True)
+
+    def commit(files):
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        for argv in (["add", "-A"], ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", root, *argv], check=True)
+        return subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+
+    parent = commit({"pkg/a.py": "old\n", "tests/test_a.py": "old test\n"})
+    fixed = commit({"pkg/a.py": "new\n", "tests/test_a.py": "new test\n"})
+    task = scaffold.create("demo", fixed, parent, ["pkg/*"], root, tmp_path / "tasks")
+    runner = _expected_runner(task)
+    assert runner["command"][:3] == ["python", "-m", "pytest"]
+    assert "--junitxml={report}" in runner["command"] and "{files}" in runner["command"]
+    assert runner["env"] == {"PYTHONDONTWRITEBYTECODE": "1"}
+
+
+def test_configured_runner_reaches_expected_json(repo, tmp_path, monkeypatch):
+    from orl.target import PYTEST_RUNNER, Target
+    root, commit, parent = repo
+    task = scaffold.create("demo", commit, parent, ["src/*"], root, tmp_path / "tasks",
+                           target=Target(runner=PYTEST_RUNNER))
+    assert "pytest" in _expected_runner(task)["command"]
+
+    monkeypatch.setenv("ORL_RUNNER", "pytest")
+    task = scaffold.create("demo-env", commit, parent, ["src/*"], root, tmp_path / "tasks")
+    assert "pytest" in _expected_runner(task)["command"]

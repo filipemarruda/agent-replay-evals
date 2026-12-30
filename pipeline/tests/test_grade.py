@@ -146,3 +146,91 @@ def test_private_modes_do_not_reach_the_tree(bed):
     (bed.sent / TARGET).chmod(0o600)
     bed.run()
     assert (bed.app.stat().st_mode & 0o777, (bed.app / TARGET).stat().st_mode & 0o777) == (0o755, 0o644)
+
+
+JUNIT = """<?xml version="1.0" encoding="utf-8"?>
+<testsuites><testsuite name="pytest" tests="6">
+<testcase classname="tests.test_demo" name="test_plain" file="tests/test_demo.py" />
+<testcase classname="tests.test_demo" name="test_param[1]" file="tests/test_demo.py" />
+<testcase classname="tests.test_demo.TestThing" name="test_method" file="tests/test_demo.py" />
+<testcase classname="tests.test_demo.TestThing" name="test_skip" file="tests/test_demo.py">
+  <skipped type="pytest.skip" message="no" /></testcase>
+<testcase classname="tests.test_demo" name="test_fail" file="tests/test_demo.py">
+  <failure message="assert False" /></testcase>
+<testcase classname="tests.test_demo" name="test_error" file="tests/test_demo.py">
+  <error message="fixture missing" /></testcase>
+</testsuite></testsuites>"""
+
+
+def test_pytest_junit_report_is_normalized(tmp_path):
+    report = grade._parse_report(JUNIT, tmp_path)
+    assert report["testResults"][0]["name"] == str(tmp_path / "tests/test_demo.py")
+    cases = {c["fullName"]: c["status"] for c in report["testResults"][0]["assertionResults"]}
+    assert cases == {
+        "test_plain": "passed",
+        "test_param[1]": "passed",
+        "TestThing::test_method": "passed",
+        "TestThing::test_skip": "skipped",
+        "test_fail": "failed",
+        # An error is not a failure: the nop gate must not count it as the
+        # fixed test failing for the right reason.
+        "test_error": "error",
+    }
+
+
+def test_junit_without_file_attributes_finds_the_module(tmp_path):
+    # junit_family=xunit2 (the pytest default) omits `file`; the preset asks
+    # for xunit1, but a hand-written runner command may not.
+    write(tmp_path, {"tests/test_demo.py": "", "pkg/test_a.py": ""})
+    xml = ('<testsuites><testsuite>'
+           '<testcase classname="tests.test_demo.TestThing" name="test_method" />'
+           '<testcase classname="pkg.test_a" name="test_plain" />'
+           '<testcase classname="nowhere.test_ghost" name="test_ghost" />'
+           '</testsuite></testsuites>')
+    report = grade._parse_report(xml, tmp_path)
+    seen = {(r["name"], c["fullName"]) for r in report["testResults"] for c in r["assertionResults"]}
+    assert seen == {(str(tmp_path / "tests/test_demo.py"), "TestThing::test_method"),
+                    (str(tmp_path / "pkg/test_a.py"), "test_plain")}
+
+
+@pytest.mark.parametrize("text", [
+    "not a report",
+    '["not", "a", "report"]',
+    '<!DOCTYPE testsuites [<!ENTITY x "y">]><testsuites />',
+    "<testsuites><testsuite>",
+])
+def test_unusable_reports_are_no_report(text, tmp_path):
+    assert grade._parse_report(text, tmp_path) is None
+
+
+def test_vitest_json_report_still_parses(tmp_path):
+    report = {"testResults": [{"name": "/app/src/a.test.ts", "assertionResults": []}]}
+    assert grade._parse_report(json.dumps(report), tmp_path) == report
+
+
+def test_python_suites_grade_through_the_junit_report(tmp_path):
+    # End to end in miniature: expected.json names tests the pytest way and
+    # the runner hands back JUnit XML, as the pytest preset produces.
+    app, sent, tests, out = (tmp_path / d for d in ("app", "submission", "tests", "out"))
+    write(app, {"pkg/a.py": "old\n", "tests/test_a.py": "original\n"})
+    write(sent, {"pkg/a.py": "new\n"})
+    write(tests, {
+        "suites/tests/test_a.py": "hidden\n",
+        "expected.json": json.dumps({
+            "roots": ["pkg"], "sources": ["pkg/*"],
+            "suites": [{"file": "tests/test_a.py",
+                        "tests": ["test_plain", "TestThing::test_method"], "fixed": []}],
+            "probes": [], "structure": []}),
+    })
+    out.mkdir()
+    xml = ('<testsuites><testsuite>'
+           '<testcase classname="tests.test_a" name="test_plain" file="tests/test_a.py" />'
+           '<testcase classname="tests.test_a.TestThing" name="test_method" file="tests/test_a.py" />'
+           '</testsuite></testsuites>')
+
+    def pytest_runner(files, _env):
+        assert files == ["tests/test_a.py"]
+        assert (app / files[0]).read_text() == "hidden\n"
+        return 0, grade._parse_report(xml, app), "pytest output"
+
+    assert grade.grade(sent, app, tests, out, pytest_runner) == []

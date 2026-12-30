@@ -5,7 +5,7 @@ import pytest
 from orl import bench, evidence, harbor, validate
 
 TEST = {"file": "src/a.test.ts", "tests": ["works"], "fixed": ["works"]}
-FAILED = ["vitest exited with 1", "src/a.test.ts > works: ['failed']", "probes/a.py: got refused"]
+FAILED = ["runner exited with 1", "src/a.test.ts > works: ['failed']", "probes/a.py: got refused"]
 
 
 @pytest.fixture
@@ -57,7 +57,8 @@ def test_a_sound_task_passes_every_check(lab):
 @pytest.mark.parametrize("name,result", [
     ("nop", (1, None, [])),
     ("nop", (0, "EnvironmentBuildError", FAILED)),
-    ("nop", (0, None, ["no vitest report"])),
+    ("nop", (0, None, ["no runner report"])),
+    ("nop", (0, None, ["no vitest report"])),  # pre-preset wording, old evidence
     ("nop", (0, None, [*FAILED, "src/a.test.ts > other: ['failed']"])),
     ("nop", (0, None, FAILED[:2] + ["probes/a.py: the driver wrote no answer"])),
     ("oracle", (0, None, ["x"])),

@@ -38,7 +38,8 @@ The first batch was mined from Orca's history: six tasks (bug, feature, refactor
 - Across all versions, there were 60 scored attempts and 3 failures. Two are the same real error, and it's the most useful finding of the batch: **claiming a case that wasn't tested** — the agent tested a situation similar to the one requested, the test passed, and the final message claimed the hard case was preserved.
 - Running the original tests against the attacks also exposed gaps in the project's tests and three real problems in the upstream code, found along the way.
 
-Details in [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md).
+Details in [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md); aggregate
+calibration findings in [`docs/RESULTS.md`](docs/RESULTS.md).
 
 ## Quickstart: the synthetic example
 
@@ -61,7 +62,7 @@ See [`examples/synthetic-task/`](examples/synthetic-task/).
 | `pipeline/verifier/` | The grader shared across tasks: runs with no network, accepts only source code, judges by probes beyond the test report |
 | `pipeline/cheats/` | Generic attacks every verifier must block |
 | `pipeline/tests/` | Pipeline tests |
-| `docs/` | Methodology |
+| `docs/` | Methodology and aggregate first-batch results |
 | `examples/synthetic-task/` | A complete fictional task: instruction, environment, oracle, hidden verifier, anti-cheat alternative |
 
 ## How to run

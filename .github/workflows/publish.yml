@@ -1,10 +1,11 @@
 name: Publish to PyPI
 
-# Inert until the owner acts: this runs only when a GitHub release is
-# published or the owner dispatches it manually, and it can only upload
-# once the PyPI pending publisher and the GitHub environments exist
-# (docs/PUBLISHING.md). Trusted publishing (OIDC) — no API token is
-# stored anywhere.
+# Inert until the owner acts: PyPI uploads happen only when a GitHub
+# release is published (tag checked against the package version); a
+# manual dispatch can only rehearse on TestPyPI, never reach PyPI from
+# an arbitrary ref. It can only upload once the pending publisher and
+# the GitHub environments exist (docs/PUBLISHING.md). Trusted
+# publishing (OIDC) — no API token is stored anywhere.
 
 on:
   release:
@@ -12,9 +13,9 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: "Index to publish to"
+        description: "Index to publish to (manual runs rehearse only)"
         type: choice
-        options: [testpypi, pypi]
+        options: [testpypi]
         default: testpypi
         required: true
 
@@ -29,7 +30,8 @@ jobs:
     # for a manual dispatch.
     environment: ${{ inputs.target || 'pypi' }}
     permissions:
-      id-token: write # OIDC trusted publishing; nothing else
+      contents: read # checkout; job permissions replace the workflow-level ones
+      id-token: write # OIDC trusted publishing
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.2

@@ -68,7 +68,9 @@ def test_publish_workflow_is_inert_and_tokenless() -> None:
     assert set(triggers) == {"release", "workflow_dispatch"}
     assert triggers["release"] == {"types": ["published"]}
     target = triggers["workflow_dispatch"]["inputs"]["target"]
-    assert target["options"] == ["testpypi", "pypi"]
+    # A manual dispatch can only rehearse on TestPyPI; PyPI is reachable
+    # solely through a published, version-checked release.
+    assert target["options"] == ["testpypi"]
     assert target["default"] == "testpypi"
 
     job = workflow["jobs"]["publish"]
@@ -77,8 +79,8 @@ def test_publish_workflow_is_inert_and_tokenless() -> None:
     assert job["environment"] == "${{ inputs.target || 'pypi' }}"
     # Trusted publishing only: OIDC permission and nothing else, no
     # credential of any kind anywhere in the workflow.
-    assert job["permissions"] == {"id-token": "write"}
-    for forbidden in ("password", "secrets.", "TWINE_", "api-token"):
+    assert job["permissions"] == {"contents": "read", "id-token": "write"}
+    for forbidden in ("password", "secrets", "TWINE_", "api-token"):
         assert forbidden not in raw, forbidden
 
     steps = job["steps"]

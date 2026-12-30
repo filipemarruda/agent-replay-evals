@@ -38,6 +38,10 @@ jobs:
           names = zipfile.ZipFile(wheel).namelist()
           for expected in ("orl/verifier/grade.py", "orl/verifier/test.sh"):
               assert expected in names, f"{expected} missing from {wheel.name}: {names}"
+          # The cheat templates are bundled too (#54), so an installed
+          # common_cheats() finds the same attack cases as a checkout.
+          cheats = [n for n in names if n.startswith("orl/cheats/") and n.endswith(".sh")]
+          assert len(cheats) >= 10, f"cheat templates missing from {wheel.name}: {names}"
           PY
           uv venv "$work/venv"
           uv pip install --python "$work/venv/bin/python" "$work"/dist/*.whl

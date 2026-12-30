@@ -36,7 +36,7 @@ additionally need a Docker bench reachable over SSH.
 
 ```bash
 orl mine <clone of the target project>
-orl scaffold <commit> --name <task> --sources <glob> --repo <clone>
+orl scaffold <commit> --name <task> --sources <glob> --repo <clone> --tasks ./tasks
 ```
 
 The full walkthrough, with real commands and output, is the

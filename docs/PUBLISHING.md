@@ -37,8 +37,9 @@ so GitHub proves its identity to PyPI per run and nothing secret is stored.
    required reviewer is recommended: every publish then needs your explicit
    approval in the Actions UI, on top of the release itself.
 
-The workflow (`.github/workflows/publish.yml`) runs only on a published
-GitHub release or a manual dispatch, builds the sdist and wheel with
+The workflow (`.github/workflows/publish.yml`) uploads to PyPI only on a
+published GitHub release; a manual dispatch can only rehearse on TestPyPI,
+never reach PyPI from an arbitrary ref. It builds the sdist and wheel with
 `uv build`, validates them with `twine check`, refuses a release whose tag
 does not match `version` in `pipeline/pyproject.toml`, and uploads via
 `pypa/gh-action-pypi-publish`.

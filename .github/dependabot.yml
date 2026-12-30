@@ -1,0 +1,21 @@
+# Weekly update PRs for the locked Python dependencies and for the
+# GitHub Actions pinned in the workflows (#59). Security-update PRs and
+# vulnerability alerts are controlled by the repository's Dependabot
+# settings; this file enables the scheduled version updates.
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/pipeline"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5

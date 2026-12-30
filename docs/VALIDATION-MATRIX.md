@@ -204,7 +204,28 @@ suites instead of reporting plain success.
   commit directly without the `(#N)` suffix, so the subject filter,
   not the history, is the constraint. zap yielded 1 subpackage
   candidate: its recent history is mostly root-package and
-  dependency-bump commits.
+  dependency-bump commits. *Update:* #39 has landed — the PR reference
+  is optional. The default pattern mines conventional-commit subjects
+  without the suffix (the kind is the filter; zustand's row above is
+  unchanged at 31 candidates, 29 fixes, re-mined on the same clone),
+  a configured pattern may capture the number optionally
+  (`^.*?(?:\(#(\d+)\))?$`) or have no capture group at all (the
+  explicit no-PR mode), and `Candidate.pull_request` is `int | None`.
+  Re-mining the same jsoup/testify clones and 800-commit window with
+  the same path/test filters and only the subject pattern changed:
+  jsoup 9 → 49 candidates (40 with no PR) and testify 20 → 196 (176
+  with no PR); the no-group pattern yields the same counts with every
+  PR recorded as absent. Mining stayed in the same order of magnitude
+  (`git log` ~0.05–0.06 s, selection ~8–12 ms median, single machine).
+  `orl mine` prints `no PR` in the PR column, scaffolded `task.toml`
+  omits `pull_request` with a comment recording the absence, and the
+  results report links the commit instead of a PR. The cost is triage
+  context: no PR link to read, every plain-subject candidate's kind is
+  `change`, and the commit itself is the ground truth. Noise stayed
+  low in these two histories (1 of testify's 196 and 0 of jsoup's 49
+  have a docs/CI/release-like subject; the small, tested, source-only
+  filters still do that work), but 196 candidates is a longer hand
+  triage than 20.
 
 ## Limitations of this validation
 
@@ -245,7 +266,7 @@ empty suites → free 1, hidden tests in the golden patch) that neither
 the Orca batch nor the HTTPX validation could have surfaced. Runner
 presets and report parsing for Go/Java (and Rust) have since landed
 (#37), as has root-package grading (#38); what remains stack-specific
-work, now filed: a Gradle preset (#47) and mining histories without PR
-references. Budget authoring and calibration, as before —
-and, for a new stack, one matrix row like this before promising a
-batch.
+work, now filed: a Gradle preset (#47). Mining histories without PR
+references has also landed (#39, see the update under Gaps). Budget
+authoring and calibration, as before — and, for a new stack, one
+matrix row like this before promising a batch.

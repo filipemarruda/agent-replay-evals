@@ -6,10 +6,19 @@ task environment can run.
 Which paths count as runnable code, and which files count as tests, is
 target-specific: override with ORL_PATH_FILTER / ORL_TEST_PATTERN (regexes),
 or pass them to select(). Commit-subject conventions differ per project too:
-override with ORL_SUBJECT_PATTERN (a regex whose last group captures the PR
-number; an earlier group may capture the change kind). The defaults are
-generic; the Orca case study used
-ORL_PATH_FILTER='^(src/(main|shared|cli|relay)|config/scripts)/.*[.][cm]?[jt]s$|^[.]github/workflows/'.
+override with ORL_SUBJECT_PATTERN. The PR reference is optional (#39):
+projects that commit directly, or squash without the `(#N)` suffix, mine
+too, with `Candidate.pull_request` None. A subject pattern's capture
+groups are read as: the last group, when it captures digits, is the PR
+number (make it optional — `(?:\\(#(\\d+)\\))?$` — to capture it when
+present and mine without it when absent); the first group, when it
+captures non-digits, is the change kind. A pattern with no capture
+group at all (e.g. `^.*$` for plain-sentence subjects) is the explicit
+no-PR mode: every match is a candidate with kind "change" and no PR.
+Triage then loses the PR link for reading context; the commit itself
+remains the ground truth, and `orl mine` prints `no PR` so the absence
+is visible in the ranking. The defaults are generic; the Orca case
+study used ORL_PATH_FILTER='^(src/(main|shared|cli|relay)|config/scripts)/.*[.][cm]?[jt]s$|^[.]github/workflows/'.
 A root-package project (gin, echo, cobra: the core package at the
 repository root, #38) mines its root sources by default; its
 subpackages still need a filter, e.g.
@@ -24,7 +33,11 @@ import sys
 from dataclasses import dataclass
 
 KINDS = "fix|feat|refactor|ci|perf"
-SUBJECT = re.compile(rf"^({KINDS})(\([^)]*\))?!?: .*\(#(\d+)\)$")
+# The PR suffix is optional in the default pattern too: the
+# conventional-commit kind already filters, so requiring `(#N)` on top
+# only excluded direct-commit histories (#39). Existing patterns that
+# require and capture the suffix keep working unchanged.
+SUBJECT = re.compile(rf"^({KINDS})(?:\([^)]*\))?!?: .*?(?:\(#(\d+)\))?$")
 TEST = re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$|(^|/)test_[^/]*\.py$|_test\.(py|go|rs)$|(^|/)tests/[^/]*\.rs$|(^|/)Test[^/]*\.java$|(Test|Tests|TestCase)\.java$")
 # Generic runnable-code paths; narrow this per target (see module docstring).
 # Besides the conventional folders, a root-level source file counts
@@ -53,10 +66,27 @@ MAX_SOURCES = 5
 class Candidate:
     commit: str
     kind: str
-    pull_request: int
+    pull_request: int | None  # None: no PR reference in the subject (#39)
     subject: str
     sources: list[str]
     tests: list[str]
+
+
+def _kind_and_pull_request(match: re.Match) -> tuple[str, int | None]:
+    """Read kind and PR number out of a subject match (see module docstring).
+
+    No groups, an optional PR group that did not participate, or a
+    last group capturing non-digits all mean no PR reference; a first
+    group capturing digits is the PR, not a kind, so the kind falls
+    back to "change". Make a scope group non-capturing
+    (`(?:\\([^)]*\\))?`): the first capturing group is the kind.
+    """
+    groups = match.groups()
+    first = groups[0] if groups else None
+    last = groups[-1] if groups else None
+    pull_request = int(last) if last and last.isascii() and last.isdigit() else None
+    kind = first if first and not (first.isascii() and first.isdigit()) else "change"
+    return kind, pull_request
 
 
 def select(log: str, path_filter: re.Pattern = RUNNABLE, test_pattern: re.Pattern = TEST,
@@ -76,9 +106,8 @@ def select(log: str, path_filter: re.Pattern = RUNNABLE, test_pattern: re.Patter
         # The path filter constrains sources; tests only need to look like
         # tests (many projects keep them in a separate tests/ tree).
         if match and tests and 0 < len(sources) <= MAX_SOURCES and all(path_filter.match(f) for f in sources):
-            groups = [g for g in match.groups() if g is not None]
-            kind = groups[0] if len(groups) > 1 else "change"
-            found.append(Candidate(commit, kind, int(groups[-1]), subject, sources, tests))
+            kind, pull_request = _kind_and_pull_request(match)
+            found.append(Candidate(commit, kind, pull_request, subject, sources, tests))
     return found
 
 
@@ -91,7 +120,10 @@ def main() -> None:
         if os.environ.get(env):
             overrides[key] = re.compile(os.environ[env])
     for c in select(log, **overrides):
-        print(f"{c.commit[:10]}  {c.kind:8} #{c.pull_request:<6} {len(c.sources)} sources, {len(c.tests)} tests  {c.subject}")
+        # `no PR` in the PR column: triage has no PR link to read for
+        # this candidate, only the commit (#39).
+        pull_request = f"#{c.pull_request}" if c.pull_request is not None else "no PR"
+        print(f"{c.commit[:10]}  {c.kind:8} {pull_request:<7} {len(c.sources)} sources, {len(c.tests)} tests  {c.subject}")
 
 
 if __name__ == "__main__":

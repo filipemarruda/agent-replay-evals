@@ -13,18 +13,19 @@ from orl.evidence import REPO
 def repo(tmp_path):
     root = tmp_path / "repo"
 
-    def commit(files):
+    def commit(files, message="x"):
         for name, text in files.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(text)
-        for argv in (["add", "-A"], ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "x"]):
+        for argv in (["add", "-A"], ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", message]):
             subprocess.run(["git", "-C", root, *argv], check=True)
         return subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
 
     root.mkdir()
     subprocess.run(["git", "init", "-q", root], check=True)
     parent = commit({"src/a.ts": "old\n", "src/a.test.ts": "old test\n", "docs/a.md": "old\n"})
-    fixed = commit({"src/a.ts": "new\n", "src/a.test.ts": "new test\n", "docs/a.md": "new\n"})
+    fixed = commit({"src/a.ts": "new\n", "src/a.test.ts": "new test\n", "docs/a.md": "new\n"},
+                   message="fix: keep it (#7)")
     return root, fixed, parent
 
 
@@ -37,7 +38,38 @@ def test_create_separates_the_fix_from_its_tests(repo, tmp_path):
     assert json.loads((task / "tests/expected.json").read_text())["suites"][0]["file"] == "src/a.test.ts"
     config = tomllib.loads((task / "task.toml").read_text())
     assert config["metadata"]["commit"] == commit
+    # The subject's trailing (#7) is recorded as an integer, not a TODO.
+    assert config["metadata"]["pull_request"] == 7
     assert config["agent"]["network_mode"] == config["verifier"]["environment"]["network_mode"] == "no-network"
+
+
+def test_create_without_a_pr_reference_records_the_absence(tmp_path):
+    # #39: a direct commit has no PR to record. TOML has no null, so
+    # task.toml omits the key and a comment says why — absence is a
+    # fact about the subject, not a TODO the author forgot, and the
+    # commit is the ground truth.
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", root], check=True)
+
+    def commit(files, message):
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        for argv in (["add", "-A"], ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", message]):
+            subprocess.run(["git", "-C", root, *argv], check=True)
+        return subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+
+    parent = commit({"src/a.ts": "old\n", "src/a.test.ts": "old test\n"}, "x")
+    fixed = commit({"src/a.ts": "new\n", "src/a.test.ts": "new test\n"},
+                   "Detach nested form controls")
+    task = scaffold.create("demo", fixed, parent, ["src/*"], root, tmp_path / "tasks")
+    text = (task / "task.toml").read_text()
+    config = tomllib.loads(text)
+    assert "pull_request" not in config["metadata"]
+    assert config["metadata"]["commit"] == fixed
+    assert "No trailing (#N) PR reference" in text
+    assert 'pull_request = "TODO"' not in text
 
 
 def test_images_share_their_first_layers_and_never_name_the_fix(repo, tmp_path):

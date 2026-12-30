@@ -55,9 +55,19 @@ def _row(task: Path, every: list[Run]) -> str:
     time = re.search(r"^- \*\*Time, short:\*\* (.+)$", (task / "AUTHORING.md").read_text(), re.M)
     if not time:
         raise Missing(f"{task.name}: AUTHORING.md has no `Time, short`")
-    number = meta["pull_request"]
+    # pull_request is absent for a direct commit with no PR reference
+    # (#39): link the commit itself, the ground truth, and say so.
+    # Anything present but not an integer (a leftover TODO) is an
+    # unfinished task.toml, not a number to render.
+    number = meta.get("pull_request")
+    if number is None:
+        origin = f"[`{meta['commit'][:10]}`]({meta['repo']}/commit/{meta['commit']}) (no PR)"
+    elif isinstance(number, int) and not isinstance(number, bool):
+        origin = f"[#{number}]({meta['repo']}/pull/{number}), `{meta['commit'][:10]}`"
+    else:
+        raise Missing(f"{task.name}: pull_request must be an integer or absent, found {number!r}")
     cells = [f"[`{task.name}`](tasks/{task.name}/instruction.md)", meta["type"],
-             f"[#{number}]({meta['repo']}/pull/{number}), `{meta['commit'][:10]}`",
+             origin,
              *(_passes(runs, a.name) for a in AGENTS), _attacks(task, runs), time[1]]
     return f"| {' | '.join(cells)} |"
 

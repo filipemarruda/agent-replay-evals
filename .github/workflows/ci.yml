@@ -8,7 +8,7 @@ jobs:
   pipeline-tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Run pipeline tests
         run: uv run --directory pipeline pytest -q

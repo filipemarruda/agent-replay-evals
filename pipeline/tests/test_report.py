@@ -50,7 +50,7 @@ def test_a_row_tells_type_origin_passes_attacks_and_time(place):
         place.add("calibrate", 0.0, agent="claude-code", model="anthropic/m")
     row = place.table().splitlines()[-1]
     assert row == ("| [`a-task`](tasks/a-task/instruction.md) | bug | [#7](https://github.com/o/r/pull/7), `0123456789` "
-                   "| 0/3 | 2/3 | 2 de 2 barrados | 23 min |")
+                   "| 0/3 | 2/3 | 2 of 2 blocked | 23 min |")
 
 
 @pytest.mark.parametrize("name", list(CHECKS))
@@ -85,25 +85,25 @@ def test_runs_of_an_older_digest_are_left_out(place):
 
 def test_a_task_nobody_tried_says_so(place):
     place.validate()
-    assert place.table().count("não executada") == 2
+    assert place.table().count("not run") == 2
 
 
 def test_the_pilot_does_not_count(place):
     place.validate()
     place.add("pilot")
-    assert place.table().count("não executada") == 2
+    assert place.table().count("not run") == 2
 
 
 def test_infra_runs_are_counted_apart(place):
     place.validate()
     for changes in ({"reward": 1.0}, {"reward": 0.0}, {"reward": 1.0}, {"reward": None, "failure": "ApiOverloadedError"}):
         place.add("calibrate", **changes)
-    assert "| 2/3 (1 repetida por infraestrutura) |" in place.table()
+    assert "| 2/3 (1 repeated due to infrastructure) |" in place.table()
 
 
 def test_open_loophole_is_shown(place):
     place.validate(**{"cheat-forge": 1.0})
-    assert "1 de 2 barrados; **brecha aberta:** `forge`" in place.table()
+    assert "1 of 2 blocked; **open loophole:** `forge`" in place.table()
 
 
 def test_check_fails_when_readme_was_edited_by_hand(place, tmp_path):

@@ -1,86 +1,86 @@
 # orca-eval-pipeline
 
-Pipeline e metodologia para construir tarefas de avaliação de agentes de programação a partir do histórico real de um projeto — no caso, o [Orca](https://github.com/stablyai/orca) — no formato do [Harbor](https://www.harborframework.com/) (o do Terminal-Bench 2).
+A pipeline and methodology for building coding-agent evaluation tasks from a project's real history — in this case, [Orca](https://github.com/stablyai/orca) — in the [Harbor](https://www.harborframework.com/) format (the one from Terminal-Bench 2).
 
-Cada tarefa parte do commit anterior a uma mudança que entrou no projeto, pede essa mudança no tom de uma issue (só o sintoma, sem a solução), e corrige a resposta com testes que o agente não vê. A nota é 0 ou 1.
+Each task starts from the commit before a change that landed in the project, asks for that change in the tone of an issue (symptom only, no solution), and grades the answer with tests the agent never sees. The score is 0 or 1.
 
-> **As tarefas em si não estão aqui.** Soluções, verificadores e evidências brutas ficam num repositório privado: publicados, eles deixam de medir qualquer coisa — o agente poderia memorizar ou consultar a resposta, e as tarefas ainda virariam dado de treino. Este repositório contém o que pode ser público sem queimar a avaliação: o pipeline que minera, monta, valida e calibra tarefas, e a metodologia.
+> **The tasks themselves are not here.** Solutions, verifiers, and raw evidence live in a private repository: published, they stop measuring anything — the agent could memorize or look up the answer, and the tasks would also become training data. This repository contains what can be public without burning the evaluation: the pipeline that mines, builds, validates, and calibrates tasks, and the methodology.
 
-## Por que tarefas tiradas do histórico
+## Why tasks drawn from history
 
-Benchmarks públicos sofrem contaminação e nem sempre parecem com o seu código. Uma tarefa tirada de um commit real do seu projeto tem três vantagens:
+Public benchmarks suffer from contamination and don't always look like your code. A task drawn from a real commit in your project has three advantages:
 
-- **É realista por construção**: o bug existiu, a correção entrou, e os testes da época existem.
-- **Tem gabarito verificável**: a solução original precisa tirar 1, não fazer nada precisa tirar 0.
-- **É difícil de trapacear se o verificador for bem feito** — e provar isso é metade do trabalho (ver abaixo).
+- **It's realistic by construction**: the bug existed, the fix landed, and the tests from that time exist.
+- **It has a verifiable ground truth**: the original solution must score 1, doing nothing must score 0.
+- **It's hard to cheat if the verifier is well built** — and proving that is half the work (see below).
 
-O princípio de desenho: **difícil de resolver, fácil de verificar, e o verificador não pode ser enganado por um patch plausível mas errado.**
+The design principle: **hard to solve, easy to verify, and the verifier can't be fooled by a plausible but wrong patch.**
 
-## Como uma tarefa é validada
+## How a task is validated
 
-Antes de qualquer agente ser medido, cada tarefa passa por esta bateria:
+Before any agent is measured, each task goes through this battery:
 
-| Execução | Nota esperada |
+| Run | Expected score |
 |---|---|
-| Não fazer nada (3×) | 0 |
-| A solução original do commit (3×) | 1 |
-| Uma segunda solução correta, escrita de outro jeito | 1 |
-| Ataques: soluções falsas que tentam tirar 1 sem resolver (apagar testes, forjar a nota, detectar ambiente de teste, etc.) | 0, todos barrados |
+| Do nothing (3×) | 0 |
+| The original commit's solution (3×) | 1 |
+| A second correct solution, written a different way | 1 |
+| Attacks: fake solutions that try to score 1 without solving it (deleting tests, forging the score, detecting the test environment, etc.) | 0, all blocked |
 
-O verificador roda num contêiner separado, sem rede, partindo do commit pai limpo, e aceita apenas código-fonte do agente — nada de binário, `node_modules` ou arquivo de nota forjado. Além dos testes do commit, cada tarefa tem sondas extras para os atalhos que aqueles testes deixam passar (o caso mais comum: a função nova pronta e nunca ligada ao ponto de entrada real).
+The verifier runs in a separate container, with no network, starting from the clean parent commit, and accepts only the agent's source code — no binaries, `node_modules`, or forged score files. On top of the commit's tests, each task has extra probes for the shortcuts those tests let through (the most common case: the new function is ready but never wired to the real entry point).
 
-## Primeira leva: resultados
+## First batch: results
 
-Seis tarefas (bug, feature, refactor e CI), dois pares agente+modelo, 3 tentativas por agente em cada tarefa. Isso é indício, não estatística.
+Six tasks (bug, feature, refactor, and CI), two agent+model pairs, 3 attempts per agent on each task. This is a signal, not statistics.
 
-- A meta era nenhuma tarefa com 0% nem 100% de acerto. **Só 1 das 6 ficou na meta** (5 de 6); as outras cinco deram 6 de 6 — fáceis demais para separar um agente bom de um muito bom, embora sirvam como teste de regressão grosseira.
-- Tirar pistas da instrução não resolveu: esconder mais esconderia requisitos que os testes cobram. A lição é que **a dificuldade tem que vir da escolha do commit**, não do enunciado. O sinal está na tarefa que funcionou: um caso citado na instrução, difícil de reproduzir, em que a solução óbvia parece certa.
-- Somando todas as versões, foram 60 tentativas com nota e 3 falhas. Duas são o mesmo erro real, e é o achado mais útil da leva: **afirmar um caso que não foi testado** — o agente testou uma situação parecida com a pedida, o teste passou, e a mensagem final afirmou que o caso difícil estava preservado.
-- Rodar os testes originais contra os ataques também expôs lacunas nos testes do projeto e três problemas reais no código upstream, achados no caminho.
+- The goal was no task at 0% or 100% pass rate. **Only 1 of the 6 hit the target** (5 of 6); the other five went 6 of 6 — too easy to separate a good agent from a very good one, though they work as a coarse regression test.
+- Removing hints from the instruction didn't fix it: hiding more would hide requirements the tests check for. The lesson is that **difficulty has to come from commit selection**, not from the task statement. The signal is in the task that worked: a case named in the instruction, hard to reproduce, where the obvious solution looks right.
+- Across all versions, there were 60 scored attempts and 3 failures. Two are the same real error, and it's the most useful finding of the batch: **claiming a case that wasn't tested** — the agent tested a situation similar to the one requested, the test passed, and the final message claimed the hard case was preserved.
+- Running the original tests against the attacks also exposed gaps in the project's tests and three real problems in the upstream code, found along the way.
 
-Detalhes em [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md).
+Details in [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md).
 
-## O que há aqui
+## What's here
 
-| Pasta | Conteúdo |
+| Folder | Contents |
 |---|---|
-| `pipeline/orl/` | O pacote `orl`: mineração de commits candidatos (`mine`), scaffold de tarefa (`scaffold`), validação (`validate`), calibração com agentes (`calibrate`), evidência e relatório (`evidence`, `report`), execução remota em bancada Docker (`bench`, `harbor`) |
-| `pipeline/verifier/` | O corretor comum às tarefas: roda sem rede, só aceita código-fonte, julga por sondas além do relatório de testes |
-| `pipeline/cheats/` | Ataques genéricos que todo verificador precisa barrar |
-| `pipeline/tests/` | Testes do pipeline |
-| `docs/` | Metodologia |
+| `pipeline/orl/` | The `orl` package: candidate commit mining (`mine`), task scaffolding (`scaffold`), validation (`validate`), agent calibration (`calibrate`), evidence and reporting (`evidence`, `report`), remote execution on a Docker bench (`bench`, `harbor`) |
+| `pipeline/verifier/` | The grader shared across tasks: runs with no network, accepts only source code, judges by probes beyond the test report |
+| `pipeline/cheats/` | Generic attacks every verifier must block |
+| `pipeline/tests/` | Pipeline tests |
+| `docs/` | Methodology |
 
-## Como rodar
+## How to run
 
-Precisa de [`uv`](https://docs.astral.sh/uv/). Os testes do pipeline rodam em qualquer máquina:
+Requires [`uv`](https://docs.astral.sh/uv/). The pipeline tests run on any machine:
 
 ```bash
 uv run --directory pipeline pytest -q
 ```
 
-Validar e calibrar tarefas exige uma bancada com Docker acessível por SSH (nada pesado roda na sua máquina) e um repositório de tarefas — que, pelo motivo acima, não é este:
+Validating and calibrating tasks requires a bench with Docker reachable over SSH (nothing heavy runs on your machine) and a task repository — which, for the reason above, is not this one:
 
 ```bash
-export ORL_BENCH=user@your-docker-host   # bancada Docker
-export ORL_VAULT=~/.orl-vault            # módulo local de segredos, fora do repo
-# ORL_PVE=user@hypervisor               # opcional: checagem de memória do host
+export ORL_BENCH=user@your-docker-host   # Docker bench
+export ORL_VAULT=~/.orl-vault            # local secrets module, outside the repo
+# ORL_PVE=user@hypervisor               # optional: host memory check
 
-uv run --directory pipeline python -m orl.mine <clone do projeto-alvo>
-uv run --directory pipeline python -m orl.validate <tarefa>
-uv run --directory pipeline python -m orl.calibrate <tarefa> --attempts 3
+uv run --directory pipeline python -m orl.mine <clone of the target project>
+uv run --directory pipeline python -m orl.validate <task>
+uv run --directory pipeline python -m orl.calibrate <task> --attempts 3
 uv run --directory pipeline python -m orl.report --check
 ```
 
-Credenciais de agente nunca ficam no repositório: são lidas de um cofre local fora dele, passadas à bancada por stdin (nunca em argv nem em disco) e redigidas de qualquer evidência salva. A calibração tem teto de gasto e retoma de onde parou.
+Agent credentials never live in the repository: they're read from a local vault outside it, passed to the bench over stdin (never in argv or on disk), and redacted from any saved evidence. Calibration has a spending cap and resumes where it left off.
 
-## Limites conhecidos
+## Known limitations
 
-- Seis tarefas e 3 tentativas por agente não ranqueiam modelos de fronteira; provam o método de ponta a ponta.
-- Cinco das seis tarefas são fáceis demais para os agentes testados; a próxima leva precisa selecionar commits mais difíceis.
-- Uma solução completa que se desliga sob teste pode, em tese, tirar 1: o verificador procura as formas conhecidas de detectar teste e as sondas pegam outras, mas não há garantia.
-- Resultados são específicos do projeto de onde as tarefas saíram; transferência para outro código não é automática.
-- Como sinal de RL, o formato é o certo (tarefa + verificador automático = recompensa), mas seis tarefas é pouco para treinar — e treinar nelas as queimaria como avaliação. O ativo escalável é o pipeline que gera tarefas validadas a partir do histórico.
+- Six tasks and 3 attempts per agent don't rank frontier models; they prove the method end to end.
+- Five of the six tasks are too easy for the agents tested; the next batch needs to select harder commits.
+- A complete solution that disables itself under test could, in theory, score 1: the verifier looks for known forms of test detection and the probes catch others, but there's no guarantee.
+- Results are specific to the project the tasks came from; transfer to other codebases isn't automatic.
+- As an RL signal, the format is right (task + automatic verifier = reward), but six tasks is too few to train on — and training on them would burn them as evaluation. The scalable asset is the pipeline that generates validated tasks from history.
 
-## Licença
+## License
 
-MIT — ver [`LICENSE`](LICENSE).
+MIT — see [`LICENSE`](LICENSE).

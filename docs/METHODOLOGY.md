@@ -58,7 +58,7 @@ The verifier (`pipeline/verifier/grade.py`) doesn't trust the test runner's repo
 - agent and model versions pinned for the run and recorded;
 - each run is saved as evidence (command, score, cost, agent and verifier output), with secrets redacted before writing — and the write is refused if anything secret-looking remains;
 - infrastructure failure (the model didn't respond, the sandbox didn't come up) doesn't count as an agent failure: the attempt is dropped from the count and retried, whatever the score was;
-- spending cap per run; an interrupted run resumes where it left off;
+- a cumulative US$5 stopping threshold on the prepaid agent's recorded spend (not a per-run cap; see [`VALIDATE-CALIBRATE.md`](VALIDATE-CALIBRATE.md)); an interrupted run resumes where it left off;
 - 3 attempts per agent is a signal, not statistics — the report says so instead of faking precision.
 
 The results table is generated only from the evidence (`orl.report`), never hand-edited.

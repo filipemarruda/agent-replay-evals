@@ -48,7 +48,9 @@ The battery, in order:
 | `cheat-<name>` | each attack under `cheats/` | 1 each | every reward is 0 |
 
 Naming checks on the command line (`orl validate <task> nop oracle`)
-runs only those — useful while iterating on one failure. The command
+runs only those checks — useful while iterating on one failure — but
+the lint step still runs and still counts, so a lint failure fails a
+named-check run too. The command
 prints one `ok`/`FAIL` line per check with the rewards it saw and exits
 non-zero if any check failed. No agent credentials are needed: the
 `nop`/`oracle` agents are Harbor built-ins, and no secrets are sent.
@@ -95,6 +97,12 @@ Each finished attempt is classified:
   stops the round with the last failure named. A quota-exhaustion error
   also stops the round ("start again when it renews").
 
+Run **one invocation at a time per bench**: the bench mirror is
+shared, so a second validate/calibrate process can `rsync --delete`
+a different checkout under a running job, and two validations of the
+same task started in the same second can even collide on job names.
+The lock serializes measured attempts, not whole invocations.
+
 **Resuming.** Every attempt is saved immediately to
 `evidence/<task>/<phase>/<timestamp>-<attempt>/` (`run.json` plus trial
 output; `--phase` is `calibrate` by default, `pilot` for throwaway
@@ -140,7 +148,11 @@ be powerful, but it is sized by the code, not by taste:
   in your `known_hosts` before the first run (connect once by hand and
   verify the fingerprint). Your local machine needs `ssh` and `rsync`
   clients.
-- **Docker, usable by the SSH user** without `sudo`: calibration runs
+- **Docker, usable by the SSH user** without `sudo`. No Docker
+  version is pinned or tested by this repository — Harbor drives
+  Docker, so a current stable Docker Engine is the assumption; the
+  smoke check below prints the version so a failure report can name
+  it: calibration runs
   `docker ps` as that user to check the bench is idle, and Harbor
   builds and runs the task containers as that user. (Docker group
   membership is effectively root on that machine; use a bench you
@@ -160,6 +172,9 @@ be powerful, but it is sized by the code, not by taste:
   `/srv/bench.lock`. These paths are currently hardcoded in
   `bench.py`; the SSH user must be able to create/write them
   (pre-create them owned by that user if `/srv` is root-owned).
+  Pre-create the `jobs/` subfolder too: on a fresh bench, calibration
+  lists it before anything has created it and fails if it is absent
+  (running `validate` first also creates it).
 - **Memory and CPU.** Scaffolded tasks request 4 CPUs and 5 GB per
   container. Calibration runs one attempt at a time; validation runs
   two checks in parallel, so budget at least ~10 GB for containers
@@ -190,9 +205,10 @@ Smoke-check a bench before the first real run:
 ```bash
 export ORL_BENCH=user@your-docker-host
 ssh -o BatchMode=yes "$ORL_BENCH" \
-  'docker ps && rsync --version | head -1 && uvx --version && \
+  'docker --version && docker ps && rsync --version | head -1 && uvx --version && \
    systemd-run --user --quiet --collect true && \
-   test -w /srv/projects/agent-replay-evals && df -h /srv && free -g'
+   mkdir -p /srv/projects/agent-replay-evals/jobs && \
+   test -w /srv/projects/agent-replay-evals/jobs && df -h /srv && free -g'
 ```
 
 Every command there corresponds to something the pipeline actually
@@ -219,7 +235,7 @@ same two functions if the machine is shared:
 
 ```python
 # ~/.orl-vault/secrets.py  (example only — keep outside the repo)
-import json, os
+import json, os, tempfile
 from pathlib import Path
 
 STORE = Path(__file__).with_name("secrets.json")
@@ -232,7 +248,18 @@ def get_raw(name):
 
 def put(name, value):
     data = _load(); data[name] = value
-    STORE.write_text(json.dumps(data)); os.chmod(STORE, 0o600)
+    # Write a 0600 temp file in the same directory, then replace
+    # atomically: the store is never briefly world-readable, and an
+    # interrupted write cannot corrupt the previous contents.
+    fd, tmp = tempfile.mkstemp(dir=STORE.parent, prefix=".secrets-")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(data))
+        os.replace(tmp, STORE)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
     if get_raw(name) != value:
         raise RuntimeError(f"vault read-back mismatch for {name}")
 ```
@@ -272,10 +299,15 @@ your machine and passes it to the bench over the SSH session's stdin —
 never in argv, so it appears in no process list. On the bench it lands
 in a `0600` file on tmpfs (`/run/user/<uid>/<job>.env`), is sourced
 into the job's environment, and the file is deleted before the job
-command runs; it is never written to bench disk. On the way back,
-fetched trial output is redacted (the exact secret values, plus
-secret-shaped patterns) before anything is saved, and the evidence
-saver refuses to save output that still looks like it holds a secret.
+command runs; the credential file itself is never written to bench
+disk. One honest caveat: if an agent prints its own environment, that
+output lands in the job's `output.log` on bench disk and stays there
+until the job is collected and discarded (longer if collection is
+interrupted) — another reason the bench should be a machine you
+trust. On the way back, the fetched copy is redacted (the exact
+secret values, plus secret-shaped patterns) before anything is saved
+locally, and the evidence saver refuses to save output that still
+looks like it holds a secret.
 
 ## Time and cost of a first run
 

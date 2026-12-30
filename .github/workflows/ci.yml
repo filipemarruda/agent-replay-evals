@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.2
       - name: Run pipeline tests
-        run: uv run --directory pipeline pytest -q
+        run: uv run --directory pipeline pytest -q --cov=orl --cov-report=term --cov-fail-under=85
       - name: Console entry point works from a clean install
         run: uv run --directory pipeline orl --help
       - name: Validate the synthetic example task

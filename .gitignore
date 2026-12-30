@@ -11,3 +11,4 @@ evidence/
 tasks/
 .variants/
 .superpowers/
+.coverage

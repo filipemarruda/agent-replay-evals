@@ -39,7 +39,8 @@ _NOT_SOURCES = ["*.test.*", "*.test-*", "*.spec.*", "*_test.go", "*_test.rs", "*
                 "*/package.json", "*/tsconfig*.json", "*/jsconfig*.json", "*/vitest*", "*/vite.config.*",
                 "*/jest.config.*", "*/babel.config.*", "*/.babelrc*", "*/webpack.config.*", "*/rollup.config.*",
                 "*/.mocharc*", "*/karma.conf.*", "*/.env", "*/.env.*",
-                "*/conftest.py", "*/pytest.ini", "*/pytest.toml", "*/pyproject.toml", "*/setup.cfg", "*/tox.ini",
+                "*/conftest.py", "*/pytest.ini", "*/pytest.toml", "*/.pytest.ini", "*/.pytest.toml",
+                "*/pyproject.toml", "*/setup.cfg", "*/tox.ini", "*/setup.py", "*/noxfile.py",
                 "*/sitecustomize.py", "*/usercustomize.py", "*/pytest.py",
                 # Build files of the compiled stacks: whoever controls these
                 # controls what gets compiled and run (test exclusions,
@@ -111,6 +112,12 @@ DIFF_LIMIT_BYTES = 2_000_000
 # A changed source file larger than this is refused before it is read into
 # memory; unchanged or ignored files of any size are compared by streaming.
 MAX_SOURCE_BYTES = 32_000_000
+# Total bytes streamed comparing non-graded files to decide the ignored
+# list. A root artifact can carry a huge unrelated tree (vendored or
+# generated output); past this budget a same-size non-graded file is
+# assumed unchanged. It is never installed either way, so the only
+# cost is a possibly incomplete ignored list, not a grading hole.
+MAX_IGNORED_COMPARE_BYTES = 256_000_000
 
 
 class Rejected(Exception):
@@ -286,7 +293,15 @@ def take_submission(sent: Path, app: Path, roots: list[str], sources: list[str])
     # The root artifact already covers every subfolder; processing a
     # second root would double-count its files in the patch/ignored.
     roots = ["."] if "." in roots else list(dict.fromkeys(roots))
+    ignored_compare_budget = MAX_IGNORED_COMPARE_BYTES
     for root in roots:
+        # A symlinked artifact root would make os.walk read outside the
+        # submission (os.walk follows its starting root even though it
+        # does not descend into symlinked folders below it). Harbor
+        # delivers real folders; a link here is the agent's doing.
+        root_path = sent if root == "." else sent / root
+        if root_path.is_symlink():
+            raise Rejected(f"symlink in the submission: {root}")
         theirs, ours = _files(sent, root), _files(app, root)
         for name in sorted(theirs.keys() | ours.keys()):
             mine, original = theirs.get(name), ours.get(name)
@@ -307,8 +322,15 @@ def take_submission(sent: Path, app: Path, roots: list[str], sources: list[str])
                     raise Rejected(f"{kind} in the submission: {name}")
                 ignored.append(name)
                 continue
-            if mine and original and _same_content(mine, original):
-                continue
+            if mine and original:
+                if not graded:
+                    sizes = [_readable_size(p) for p in (mine, original)]
+                    if sizes[0] is not None and sizes[0] == sizes[1]:
+                        if sizes[0] > ignored_compare_budget:
+                            continue  # assumed unchanged; see budget above
+                        ignored_compare_budget -= sizes[0]
+                if _same_content(mine, original):
+                    continue
             if not graded:
                 if mine:
                     ignored.append(name)

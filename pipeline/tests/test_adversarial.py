@@ -248,7 +248,9 @@ def test_root_oracle_passes_and_scopes_to_the_top_level(tmp_path):
 
 @pytest.mark.parametrize("name", ["go.mod", "go.sum", "package.json", "pom.xml",
                                   "Cargo.toml", "Cargo.lock", "Makefile",
-                                  "Dockerfile", "build.rs", "context_test.go"])
+                                  "Dockerfile", "build.rs", "context_test.go",
+                                  "setup.py", "noxfile.py", ".pytest.ini",
+                                  ".pytest.toml"])
 def test_root_build_files_cannot_be_smuggled_past_not_sources(tmp_path, name):
     # Even under a bare '*' sources glob — the widest an author can
     # write — NOT_SOURCES refuses the build/test files at the root.
@@ -393,3 +395,29 @@ def test_root_git_internals_are_pruned_not_installed(tmp_path):
     assert problems == []
     assert (app / ".git/config").read_text() == "clean\n"
     assert ".git/config" not in ignored  # pruned from the walk entirely
+
+
+def test_symlinked_artifact_root_is_refused(tmp_path):
+    # os.walk follows its starting root: a submission whose src/ is a
+    # link out of the tree must not pull outside files in as sources.
+    outside = tmp_path / "outside"
+    write(outside, {"a.ts": "export const a = 'outside'\n"})
+    app, sent = tmp_path / "app", tmp_path / "submission"
+    write(app, {"src/a.ts": "export const a = 'clean'\n"})
+    sent.mkdir()
+    os.symlink(outside, sent / "src")
+    with pytest.raises(grade.Rejected, match="symlink"):
+        grade.take_submission(sent, app, ["src"], ["src/*"])
+    assert (app / "src/a.ts").read_text() == "export const a = 'clean'\n"
+
+
+def test_huge_ignored_tree_does_not_block_grading(tmp_path, monkeypatch):
+    # Past the compare budget a same-size non-graded file is assumed
+    # unchanged (never installed either way); graded files still grade.
+    monkeypatch.setattr(grade, "MAX_IGNORED_COMPARE_BYTES", 10)
+    sent = dict(ROOT_CLEAN) | ROOT_FIX | {"vendor/blob.bin": "x" * 100}
+    app_files = dict(ROOT_CLEAN) | {"vendor/blob.bin": "y" * 100}
+    problems, app, ignored = grade_root(tmp_path, sent, app_files=app_files)
+    assert problems == []
+    assert (app / "vendor/blob.bin").read_text() == "y" * 100
+    assert "vendor/blob.bin" not in ignored

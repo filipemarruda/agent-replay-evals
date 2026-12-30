@@ -14,6 +14,16 @@ jobs:
         run: uv run --directory pipeline pytest -q --cov=orl --cov-report=term --cov-fail-under=85
       - name: Console entry point works from a clean install
         run: uv run --directory pipeline orl --help
+      # Packaging stays publishable (#54): metadata, readme, and license
+      # must build into an sdist + wheel that pass twine check. This
+      # never uploads anything; publishing is docs/PUBLISHING.md.
+      - name: Distribution builds and passes twine check
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          uv build --directory pipeline --out-dir "$work/dist"
+          ls "$work/dist"
+          uvx twine check "$work"/dist/*
       # The wheel bundles the verifier (hatch force-include), so scaffold
       # must work installed, with no checkout and no ORL_REPO (#36).
       - name: Installed wheel scaffolds standalone (bundled verifier)
@@ -28,6 +38,10 @@ jobs:
           names = zipfile.ZipFile(wheel).namelist()
           for expected in ("orl/verifier/grade.py", "orl/verifier/test.sh"):
               assert expected in names, f"{expected} missing from {wheel.name}: {names}"
+          # The cheat templates are bundled too (#54), so an installed
+          # common_cheats() finds the same attack cases as a checkout.
+          cheats = [n for n in names if n.startswith("orl/cheats/") and n.endswith(".sh")]
+          assert len(cheats) >= 10, f"cheat templates missing from {wheel.name}: {names}"
           PY
           uv venv "$work/venv"
           uv pip install --python "$work/venv/bin/python" "$work"/dist/*.whl

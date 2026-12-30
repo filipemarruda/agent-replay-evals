@@ -1,0 +1,300 @@
+# What a batch costs: minutes and dollars
+
+Aggregate cost and time for building and calibrating replay-eval tasks,
+so a batch can be budgeted before it is run. Every figure below is
+traceable to a published report in this repository or to a measurement
+cited with its date and method. Derived figures are labelled as
+derived, with the arithmetic shown; quantities nobody has measured are
+marked **not measured** rather than estimated silently.
+
+As everywhere in this repository, this is aggregate-only: no task
+names, instructions, solutions, verifiers, or per-task results. The
+second batch's calibration is still pending
+([#31](https://github.com/filipemarruda/agent-replay-evals/issues/31));
+its already-published machine times are included, and its calibration
+row is left explicitly open to be filled in from the aggregate results
+when they exist. Nothing here guesses those numbers.
+
+## The short version
+
+| Cost | Per task | Per batch of 6 | Basis |
+|---|---:|---:|---|
+| Mining + scaffolding (machine) | seconds | seconds to ~6 min | measured, see below |
+| Environment setup + gates (machine) | ~1 min typical; minutes on JVM/cold caches | ~20 min of suite runs (batch 2) | measured |
+| Human authoring + calibration, end to end | order of 1 hour (batch 1) | order of 6 hours (derived: 6 × ~1 h) | reported for batch 1 |
+| Calibration attempts | 6 scored (2 agents × 3) | 36 scored (18 prepaid-quota + 18 subscription) | by design |
+| Calibration dollars | **not measured** in public sources | **not measured**; prepaid side guarded at US$5 cumulative | see guard section |
+
+The machinery is cheap. The budget is human judgment — candidate
+triage, the symptom-only instruction, the second correct solution,
+task-specific anti-cheat alternatives, probes — plus agent time and
+quota during calibration. Anyone budgeting a batch should budget
+those, not mining. That sentence is the finding of both the
+[second-repository validation](VALIDATION-SECOND-REPO.md) and the
+[validation matrix](VALIDATION-MATRIX.md); this report puts the
+numbers behind it in one place.
+
+## Machine time per stage
+
+Single-machine, mostly single-run timings from the published reports:
+orders of magnitude for budgeting, not benchmarks. Cold means empty
+dependency caches; warm means a rerun with caches populated.
+
+### Mining and scaffolding: seconds
+
+| Stage | Measured | Source |
+|---|---|---|
+| Mine 800 commits | ~0.1 s (zustand, gin, gson) to ~0.2 s (HTTPX) | [matrix](VALIDATION-MATRIX.md), [second repo](VALIDATION-SECOND-REPO.md) |
+| Candidates from those 800 | 31 (zustand), 21→73 (gin, before/after root-package support), 113 (gson, configured), 132 (HTTPX, configured) | matrix, second repo |
+| Scaffold one candidate | ~0.2 s (HTTPX, gin root package), ~0.3 s (zustand, gin), ~0.4 s (gson); 0.2–0.8 s on reproduction | matrix, second repo, [reproduce](REPRODUCE.md) |
+| Mine + score a harder batch funnel | ~6 min for 3,000 commits → 384 candidates → 74 after a harder filter → 6 selected (batch 2) | [results](RESULTS.md) |
+
+Mining is a batch-level cost, not a per-task one: one pass over a
+commit window produces the candidate pool the whole batch is triaged
+from. The batch-2 funnel is the expensive version — a wider window
+(3,000 commits) plus scoring — and it is still minutes.
+
+### Environment setup: the ecosystem's install time
+
+| Stack | Cold setup | Warm | Source |
+|---|---:|---:|---|
+| Python (venv + editable install + test deps) | ~7–27 s | not measured | second repo |
+| TypeScript (pnpm install) | 48 s (47.7 s reproduced) | 3.0 s | matrix, reproduce |
+| Go (`go mod download`) | 34 s | not measured | matrix |
+| Java (Maven) | not measured on a normal network — the matrix run needed an ~11 min offline prefetch because the sandbox could not reach Maven Central; that says nothing about the pipeline | — | matrix |
+
+Setup is paid once per environment/stack and then amortized across
+gates and tasks that reuse it (batch 2: about 3.5 minutes to install
+dependencies once for the whole batch, per [results](RESULTS.md) —
+derived, that is ~0.6 min per task). Per-task container image builds
+on the Docker bench are **not measured** in any published report.
+
+### Gates: seconds, except cold compiled stacks
+
+One gate is one run of the hidden suites against one variant
+(do-nothing must fail, oracle must pass, plausible-but-wrong must be
+rejected):
+
+| Stack | nop | oracle | plausible-but-wrong | Source |
+|---|---:|---:|---:|---|
+| Python (HTTPX) | ~0.7–0.9 s each gate | | | second repo |
+| TypeScript (zustand) | 4.1 s (3.0–3.1 s reproduced, whole suite file) | 1.9 s (1.6–1.8 s reproduced) | 1.6 s | matrix, reproduce |
+| Go (gin) | 96 s first build; 3.4 s warm root package | 2.8 s; 2.7 s warm | 1.4 s (2.6 s warm cheat check) | matrix |
+| Java (gson) | 56 s | 73 s (~72 s per gate through the preset) | 68 s | matrix |
+
+The Java and cold-Go numbers are build-tool lifecycle time around
+tests that themselves run in ~0.1 s, not pipeline overhead.
+
+Derived totals for one candidate, mine → gates green, summing the
+published stage times above:
+
+- HTTPX: **under 1 minute** (published as such, not derived).
+- zustand: **about 1 minute cold, about 15 s warm** wall time
+  (published by the reproduction report; measured warm wall 16 s).
+- gin: ~0.1 + 0.3 + 34 + 96 + 2.8 + 1.4 ≈ **2.2 min cold**, dominated
+  by the first build; the warm root-package gates alone sum to
+  3.4 + 2.7 + 2.6 ≈ 8.7 s.
+- gson: gates alone sum to 56 + 73 + 68 = 197 s ≈ **3.3 min**,
+  excluding the sandbox-only prefetch artifact above.
+
+For a full batch, batch 2 is the measured reference: about
+**20 minutes of suite runs across all gates for 6 tasks**
+([results](RESULTS.md)) — derived, ~3.3 min of gate time per task,
+on a large TypeScript repository with 117 expected hidden tests
+across the batch. The full container validation battery (repeated
+do-nothing/oracle runs, alternative, lint, generic and task-specific
+attacks, in Docker) is **not measured** yet; it is part of what is
+pending for batch 2.
+
+As a floor for the battery shape itself: the public synthetic
+example's whole validation (nop, oracle, anti-cheat) ran in a median
+**0.31 s** over 5 runs (min 0.23 s, max 0.40 s), measured 2026-12-30
+on the authoring VM with Python 3.12.3,
+`python3 examples/synthetic-task/validate.py`. That is a toy task
+with 11 verifier cases; it prices the harness, not a real task.
+
+## Human time: the dominant cost
+
+Authoring judgment is where the hours go: triaging candidates for
+difficulty (a case named in the instruction, hard to reproduce, where
+the obvious solution looks right), writing the symptom-only
+instruction, writing a second correct solution a different way,
+writing task-specific anti-cheat alternatives, and adding probes for
+the shortcuts the commit's tests let through.
+
+What is actually on record:
+
+- **Batch 1: on the order of an hour per task, end to end** —
+  authoring plus calibration attempts, almost none of it machine time
+  ([second repo](VALIDATION-SECOND-REPO.md)). Derived for a batch of
+  six: on the order of **6 hours**. The split between authoring alone
+  and calibration supervision inside that hour was not recorded, so
+  authoring-only time is **not measured**.
+- **Batch 2: about 50 minutes of wall time** from mining to the
+  merged private batch of six ([results](RESULTS.md)), of which the
+  listed machine stages (mine/score ~6 min, install ~3.5 min, suite
+  runs ~20 min) sum to ~29.5 min. Derived average: ~8.3 min of wall
+  time per task. This is **not** comparable to batch 1's hour: batch
+  2's alternative solution is weaker (restructured oracle behaviour,
+  not from-scratch), it has no behavioural probes yet, and container
+  validation and calibration have not run. It prices a faster,
+  shallower pass, and the remaining steps will add time that is
+  currently **not measured**.
+
+Budgeting guidance, stated plainly: plan on the batch-1 order of
+magnitude (~1 h/task end to end) for a fully authored, probed,
+calibrated task, and treat anything faster as buying less validation
+until the batch-2 remainder is measured.
+
+## Calibration: attempts, dollars, and the US$5 guard
+
+### Attempts
+
+Calibration runs two agent setups, 3 attempts per agent per task, one
+attempt at a time on an idle Docker bench
+([methodology](METHODOLOGY.md)):
+
+| | Per task | Per batch of 6 |
+|---|---:|---:|
+| Scored attempts | 6 | 36 |
+| …on the prepaid-quota agent | 3 | 18 |
+| …on the subscription agent | 3 | 18 |
+
+Infrastructure failures (the model never answered, the sandbox never
+came up) are dropped and retried, so started runs can exceed scored
+attempts; within one calibrator invocation, the round stops after
+more than 2 infrastructure failures on one task/agent pair — but that
+counter is per invocation, so restarting the round resets it and
+retries across restarts are not bounded by it. Iterating also multiplies attempts:
+batch 1 recorded **60 scored attempts across all task versions**
+(README), against the 36 a single final pass needs — derived ratio
+~1.7×, the price of hardening tasks that calibrated too easy. Budget
+for more than one pass if the first pass misses the discriminating
+band.
+
+### Dollars: not measured, and what the guard does
+
+No published report records the observed dollar cost per attempt or
+per batch, for either agent. That number is **not measured** in
+public sources, and this report does not invent it. What exists is
+the spend guard, whose semantics are in the code
+(`pipeline/orl/calibrate.py`, `LIMIT_USD = 5.0`) and summarized in
+[results](RESULTS.md):
+
+- The guard covers **only the prepaid-quota agent**. The subscription
+  agent reports a cost too, but a subscription pays for it, so it is
+  not charged against the guard — its marginal dollar cost is the
+  flat subscription, and its real cost is quota/time, also **not
+  measured** here.
+- The guard is **cumulative over all recorded evidence**, not per
+  task or per batch: before starting each prepaid run, if recorded
+  spend plus the largest previous charged run would cross US$5, it
+  stops instead of starting. A second batch therefore starts from
+  wherever the first batch's recorded spend left off, unless the
+  limit is raised.
+- US$5 is a **stopping threshold, not a hard cap**: a run already
+  started can take the total past it. Runs that never reached the
+  model are not charged; a charged run with no recorded cost stops
+  the round rather than being guessed at.
+- The guard assumes **one calibrator process at a time** (the
+  sequential, idle-bench design above). It reads recorded spend
+  before each run and reserves nothing, so two concurrent calibrator
+  processes could both pass the check before either run is recorded
+  and overshoot by more than one run.
+
+What US$5 covers depends entirely on the per-run charge, which is
+the unmeasured quantity. Labelled illustrative arithmetic — if every
+prepaid run charged a uniform `c`, the guard lets a run start only
+while `spent + c ≤ US$5`, so at most `5 / c` prepaid runs start:
+
+| Hypothetical charge per prepaid run | Prepaid runs the guard would start | Against one batch's 18 prepaid runs |
+|---:|---:|---|
+| US$0.10 | 50 | ~2.8 batches |
+| US$0.25 | 20 | ~1.1 batches |
+| US$0.50 | 10 | ~0.6 of a batch |
+| US$1.00 | 5 | ~0.3 of a batch |
+
+Equivalently, under that same uniform-charge assumption, one
+batch's 18 prepaid runs all start only if
+`c ≤ US$5 / 18 ≈ US$0.28 per run`. That is an illustration, not a
+bound the guard enforces on real charges: with varying charges the
+last run can overshoot, so all 18 can complete with an actual
+average above US$0.28 (17 runs at US$0.25 pass the check for an 18th,
+which could then charge US$1 and finish at US$5.25), and the
+largest-previous-run term can also stop a batch whose average is
+below US$0.28 if one early run was expensive. Per task, the prepaid
+side is 3 runs, i.e. `3c` dollars under the uniform-charge
+assumption.
+Which row of that table reality sits in is exactly what batch 2's
+calibration will measure; until then, treat US$5 as "a guardrail
+that stops a runaway round", not as a priced batch.
+
+### Calibration wall time: not measured; timeout ceiling
+
+Observed calibration wall time per attempt is likewise **not
+measured** in public sources. Attempts run sequentially, so batch
+wall time is the sum of attempt times. The only hard numbers are the
+scaffolded timeouts (`pipeline/orl/scaffold.py`): 1,800 s (30 min)
+for the agent and 1,500 s (25 min) for the verifier per attempt,
+plus environment builds (1,800 s build timeout). Derived ceiling,
+if every attempt timed out on both agent and verifier: 55 min per
+attempt, 5.5 hours per task (6 attempts), 33 hours per batch of six
+(36 attempts), excluding builds and infrastructure retries. That is
+a worst-case bound for scheduling, not an expectation — real
+attempts that solve or fail normally end far sooner, by an amount
+nobody has published yet.
+
+## How it scales: marginal cost of one more task
+
+| Stage | Marginal cost of task N+1 | Why |
+|---|---|---|
+| Mining | ~0 | One pass over the window yields the pool (0.1–0.2 s per 800 commits; ~6 min for batch 2's 3,000-commit scored funnel) |
+| Candidate triage | Human minutes, unmeasured separately | The pool is finite: 384 → 74 → 6 in batch 2; a bigger batch needs a wider window or a looser filter, which costs triage quality or time |
+| Scaffold | ~0.2–0.4 s machine | Measured across stacks |
+| Environment setup | ~0 once the stack's install is warm; cold install 7–48 s by stack | Amortized; batch 2 paid ~3.5 min once for six tasks |
+| Gates | ~3.3 min/task derived from batch 2 (20 min / 6); seconds on small repos | Linear in tasks and in hidden-suite size; JVM/cold builds dominate where they apply |
+| Human authoring | The dominant term: batch-1 order ~1 h/task end to end including calibration | Linear, and not compressible by the pipeline; weaker alternatives/probes buy speed at validation depth (batch 2) |
+| Calibration attempts | 6 scored attempts (3 prepaid + 3 subscription), plus retries and hardening passes (~1.7× observed in batch 1) | Linear in tasks × agents × attempts |
+| Calibration dollars | `3c` prepaid per task, `c` unmeasured; guard is cumulative, so later batches share the same US$5 pool | Raising the limit or measuring `c` is a prerequisite for pricing scale |
+
+In one line: the pipeline's marginal machine cost per task is
+minutes at most and usually seconds; the marginal human and quota
+cost is the batch budget, and it scales linearly with tasks, agents,
+and attempts. Doubling attempts per agent for tighter statistics
+doubles calibration cost and buys nothing on authoring; doubling
+tasks doubles authoring too.
+
+## Not measured / pending
+
+Explicitly open, so nobody budgets on a guess:
+
+- Observed dollars per calibration attempt and per batch, both
+  agents (batch 2 calibration, [#31](https://github.com/filipemarruda/agent-replay-evals/issues/31),
+  will produce the first publishable aggregate; this report's
+  calibration row gets filled in then).
+- Observed calibration wall time per attempt.
+- Container validation battery wall time (batch 2, pending) and
+  per-task image build time on the bench.
+- Authoring-only human time, split from calibration supervision and
+  triage.
+- Subscription-agent quota consumption per attempt (its dollar cost
+  is a flat subscription; the scarce resource is quota/time).
+- Bench hardware/electricity cost — treated as sunk; no figure
+  exists.
+
+## Sources
+
+- [`RESULTS.md`](RESULTS.md) — batch 1 aggregate findings; batch 2
+  funnel, machine times, wall time, guard summary.
+- [`VALIDATION-SECOND-REPO.md`](VALIDATION-SECOND-REPO.md) — HTTPX
+  stage timings; batch 1's ~1 h/task end to end.
+- [`VALIDATION-MATRIX.md`](VALIDATION-MATRIX.md) — zustand/gin/gson
+  stage timings, cold/warm and preset re-gates.
+- [`REPRODUCE.md`](REPRODUCE.md) — reproduced zustand timings,
+  cold/warm wall time.
+- [`METHODOLOGY.md`](METHODOLOGY.md) — calibration design (attempts,
+  sequential bench, infrastructure-failure handling).
+- `pipeline/orl/calibrate.py` — `LIMIT_USD`, guard condition, charged
+  runs; `pipeline/orl/scaffold.py` — agent/verifier/build timeouts.
+- Synthetic battery timing: measured 2026-12-30 for this report,
+  method and figures in the gates section above.

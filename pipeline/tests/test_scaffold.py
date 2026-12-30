@@ -256,6 +256,43 @@ def test_common_cheats_point_at_the_task(tmp_path):
     assert not any("@TARGET@" in text or "@TEST@" in text for text in scripts.values())
 
 
+def test_cheats_resolution_prefers_the_bundled_copy(tmp_path):
+    # Installed wheel layout (#54): orl/cheats next to scaffold.py wins,
+    # so an installed scaffold carries the attack cases; a checkout
+    # falls back to pipeline/cheats beside the package.
+    package = tmp_path / "site-packages" / "orl"
+    (package / "cheats").mkdir(parents=True)
+    (package / "cheats" / "bundled.sh").write_text("#!/bin/sh\n")
+    (package.parent / "cheats").mkdir()
+    (package.parent / "cheats" / "checkout.sh").write_text("#!/bin/sh\n")
+    assert scaffold._resolve_cheats(package) == package / "cheats"
+    checkout_package = tmp_path / "pipeline" / "orl"
+    checkout_package.mkdir(parents=True)
+    (checkout_package.parent / "cheats").mkdir()
+    (checkout_package.parent / "cheats" / "checkout.sh").write_text("#!/bin/sh\n")
+    assert scaffold._resolve_cheats(checkout_package) == checkout_package.parent / "cheats"
+
+
+def test_common_cheats_refuses_an_empty_template_dir(tmp_path, monkeypatch):
+    # Silently scaffolding a task with no attack cases is the failure
+    # this guards: missing templates must be loud.
+    monkeypatch.setattr(scaffold, "CHEATS", tmp_path / "nowhere")
+    with pytest.raises(FileNotFoundError, match="no cheat templates"):
+        scaffold.common_cheats(tmp_path / "task", "src/a.ts", "src/a.test.ts")
+
+
+def test_default_tasks_avoids_site_packages(tmp_path, monkeypatch):
+    # Installed from a wheel, REPO resolves inside site-packages; the
+    # default tasks directory must be the caller's ./tasks, not the
+    # Python installation. ORL_REPO (or a checkout) keeps <repo>/tasks.
+    monkeypatch.delenv("ORL_REPO", raising=False)
+    monkeypatch.setattr(scaffold, "REPO", tmp_path / "site-packages")
+    monkeypatch.chdir(tmp_path)
+    assert scaffold._default_tasks() == tmp_path / "tasks"
+    monkeypatch.setenv("ORL_REPO", str(tmp_path / "task-repo"))
+    assert scaffold._default_tasks() == tmp_path / "site-packages" / "tasks"
+
+
 def test_target_configuration_reaches_the_images_and_toml(repo, tmp_path):
     from orl.target import ORCA
     root, commit, parent = repo

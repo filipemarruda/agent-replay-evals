@@ -1,0 +1,65 @@
+name: Publish to PyPI
+
+# Inert until the owner acts: PyPI uploads happen only when a GitHub
+# release is published (tag checked against the package version); a
+# manual dispatch can only rehearse on TestPyPI, never reach PyPI from
+# an arbitrary ref. It can only upload once the pending publisher and
+# the GitHub environments exist (docs/PUBLISHING.md). Trusted
+# publishing (OIDC) — no API token is stored anywhere.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Index to publish to (manual runs rehearse only)"
+        type: choice
+        options: [testpypi]
+        default: testpypi
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # The environment name must match the PyPI pending publisher
+    # configuration exactly: `pypi` for a release, the chosen target
+    # for a manual dispatch.
+    environment: ${{ inputs.target || 'pypi' }}
+    permissions:
+      contents: read # checkout; job permissions replace the workflow-level ones
+      id-token: write # OIDC trusted publishing
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Release tag must match the package version
+        if: github.event_name == 'release'
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("pipeline/pyproject.toml","rb"))["project"]["version"])')"
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$tag" != "$version" ]; then
+            echo "release tag $GITHUB_REF_NAME does not match package version $version" >&2
+            exit 1
+          fi
+          echo "publishing version $version"
+      - name: Build sdist and wheel
+        # Absolute out-dir: a relative one resolves inside pipeline/,
+        # while the check and upload steps read $GITHUB_WORKSPACE/dist.
+        run: uv build --directory pipeline --out-dir "$GITHUB_WORKSPACE/dist"
+      - name: Check distribution metadata
+        run: uvx twine check "$GITHUB_WORKSPACE"/dist/*
+      - name: Publish to TestPyPI
+        if: inputs.target == 'testpypi'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist
+      - name: Publish to PyPI
+        if: inputs.target != 'testpypi'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist

@@ -11,6 +11,7 @@ import argparse
 import fnmatch
 import hashlib
 import json
+import os
 import re
 import shlex
 import shutil
@@ -46,6 +47,39 @@ def _resolve_verifier(package: Path | None = None) -> Path:
 
 
 VERIFIER = _resolve_verifier()
+
+
+def _resolve_cheats(package: Path | None = None) -> Path:
+    """Where the generic cheat templates are copied from, like the verifier.
+
+    The wheel bundles pipeline/cheats inside the package (hatch
+    force-include); a source checkout falls back to pipeline/cheats next
+    to the package. Resolving through ORL_REPO instead made an installed
+    scaffold silently produce a task with no attack cases.
+    """
+    package = Path(__file__).resolve().parent if package is None else package
+    bundled = package / "cheats"
+    checkout = package.parent / "cheats"
+    for candidate in (bundled, checkout):
+        if any(candidate.glob("*.sh")):
+            return candidate
+    return bundled
+
+
+CHEATS = _resolve_cheats()
+
+
+def _default_tasks() -> Path:
+    """Where scaffold creates tasks when --tasks is not given.
+
+    In a checkout (or with ORL_REPO pointing at the task repository) that
+    is <repo root>/tasks. Installed from a wheel with neither, REPO
+    resolves inside site-packages, so tasks go under the current
+    directory instead of the Python installation.
+    """
+    if os.environ.get("ORL_REPO") or (REPO / "pipeline" / "cheats").is_dir():
+        return REPO / "tasks"
+    return Path.cwd() / "tasks"
 # `grade` is loaded lazily in is_source(), from VERIFIER: importing this
 # module (and `orl scaffold --help`) must not need the verifier files.
 
@@ -353,7 +387,12 @@ def common_cheats(task: Path, target: str, test: str) -> None:
     filename with shell metacharacters must not execute when the
     generated cheat runs.
     """
-    for template in sorted((REPO / "pipeline/cheats").glob("*.sh")):
+    templates = sorted(CHEATS.glob("*.sh"))
+    if not templates:
+        raise FileNotFoundError(
+            f"no cheat templates in {CHEATS}: a task without attack cases "
+            "must not be scaffolded silently")
+    for template in templates:
         script = task / "cheats" / template.stem / "solve.sh"
         script.parent.mkdir(parents=True, exist_ok=True)
         script.write_text(template.read_text()
@@ -477,7 +516,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--parent", metavar="REV",
                         help="commit the agent starts from (default: <commit>^)")
     parser.add_argument("--tasks", type=Path, metavar="DIR",
-                        help="directory tasks are created in (default: <repo root>/tasks; "
+                        help="directory tasks are created in (default: <repo root>/tasks "
+                             "in a checkout or with ORL_REPO set, else ./tasks; "
                              "keep that tree private)")
     pull_request = parser.add_mutually_exclusive_group()
     pull_request.add_argument("--pull-request", type=_pull_request_arg, metavar="N",
@@ -556,7 +596,7 @@ def main(argv: list[str] | None = None) -> Path:
         parser.error(str(error))
     if not args.repo.is_dir():
         parser.error(f"--repo {args.repo} is not a directory")
-    tasks = args.tasks or REPO / "tasks"
+    tasks = args.tasks or _default_tasks()
     parent = args.parent or f"{args.commit}^"
     pull_request = (None if args.no_pull_request
                     else args.pull_request if args.pull_request is not None

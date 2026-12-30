@@ -9,7 +9,11 @@ repository works.
 ## 0. Prerequisites
 
 - [`uv`](https://docs.astral.sh/uv/) and git.
-- A clone of this repository and a clone of the target repository.
+- A clone of this repository and a clone of the target repository. (The
+  package is not yet on PyPI; after the first publication,
+  `pip install agent-replay-evals` will provide the `orl` command without a
+  clone — see [`PUBLISHING.md`](PUBLISHING.md). The commands below run it
+  from the checkout.)
 - Mining and scaffolding run locally and only read git history. Validating
   and calibrating tasks additionally need a Docker bench reachable over
   SSH (`ORL_BENCH`) — see the README.

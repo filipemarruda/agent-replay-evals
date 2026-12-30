@@ -170,4 +170,5 @@ Both were deliberately not run without the owner's explicit go-ahead
 for the quota spend and the bench use. Until calibration runs, the
 honest statement is: a materially harder-looking batch exists and
 passes its local gates; whether it lands more tasks in the
-discriminating band is unknown.
+discriminating band is unknown. What these steps cost in minutes and
+dollars, in aggregate, is budgeted in [`COSTS.md`](COSTS.md).

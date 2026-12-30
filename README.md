@@ -1,6 +1,6 @@
-# orca-eval-pipeline
+# agent-replay-evals
 
-A pipeline and methodology for building coding-agent evaluation tasks from a project's real history — in this case, [Orca](https://github.com/stablyai/orca) — in the [Harbor](https://www.harborframework.com/) format (the one from Terminal-Bench 2).
+Replay evals for coding agents: a pipeline and methodology for building RL/eval tasks from **any repository's** real commit history, in the [Harbor](https://www.harborframework.com/) format (the one from Terminal-Bench 2). The first case study is [Orca](https://github.com/stablyai/orca); nothing in the method depends on it.
 
 Each task starts from the commit before a change that landed in the project, asks for that change in the tone of an issue (symptom only, no solution), and grades the answer with tests the agent never sees. The score is 0 or 1.
 
@@ -29,9 +29,9 @@ Before any agent is measured, each task goes through this battery:
 
 The verifier runs in a separate container, with no network, starting from the clean parent commit, and accepts only the agent's source code — no binaries, `node_modules`, or forged score files. On top of the commit's tests, each task has extra probes for the shortcuts those tests let through (the most common case: the new function is ready but never wired to the real entry point).
 
-## First batch: results
+## First case study: Orca
 
-Six tasks (bug, feature, refactor, and CI), two agent+model pairs, 3 attempts per agent on each task. This is a signal, not statistics.
+The first batch was mined from Orca's history: six tasks (bug, feature, refactor, and CI), two agent+model pairs, 3 attempts per agent on each task. This is a signal, not statistics.
 
 - The goal was no task at 0% or 100% pass rate. **Only 1 of the 6 hit the target** (5 of 6); the other five went 6 of 6 — too easy to separate a good agent from a very good one, though they work as a coarse regression test.
 - Removing hints from the instruction didn't fix it: hiding more would hide requirements the tests check for. The lesson is that **difficulty has to come from commit selection**, not from the task statement. The signal is in the task that worked: a case named in the instruction, hard to reproduce, where the obvious solution looks right.
@@ -79,6 +79,7 @@ Agent credentials never live in the repository: they're read from a local vault 
 - Five of the six tasks are too easy for the agents tested; the next batch needs to select harder commits.
 - A complete solution that disables itself under test could, in theory, score 1: the verifier looks for known forms of test detection and the probes catch others, but there's no guarantee.
 - Results are specific to the project the tasks came from; transfer to other codebases isn't automatic.
+- Some pipeline defaults (scaffold image, source-path filters, verifier env) are still tuned for the Orca case study; pointing the pipeline at a new repository means adjusting those, not rewriting the method.
 - As an RL signal, the format is right (task + automatic verifier = reward), but six tasks is too few to train on — and training on them would burn them as evaluation. The scalable asset is the pipeline that generates validated tasks from history.
 
 ## License

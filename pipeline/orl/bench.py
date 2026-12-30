@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 HOST = os.environ.get("ORL_BENCH", "bench@bench.example.com")  # set ORL_BENCH=user@your-docker-host
-PROJECT = "/srv/projects/orca-eval-pipeline"
+PROJECT = "/srv/projects/agent-replay-evals"
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15"]
 CONNECTION_LOST = 255
 MAX_LOST_CONNECTIONS = 60

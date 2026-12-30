@@ -1,6 +1,6 @@
 """Lists the commits that can become a task: small, tested, and only code that Node runs on Linux.
 
-    python -m orl.mine <clone of stablyai/orca>
+    python -m orl.mine <clone of the target repository>
 """
 
 import re

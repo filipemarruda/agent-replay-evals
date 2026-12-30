@@ -117,6 +117,19 @@ def test_a_required_pr_pattern_still_excludes_direct_commits():
     assert mine.select(log, subject_pattern=re.compile(r"^.*\(#(\d+)\)$")) == []
 
 
+@pytest.mark.parametrize("suffix, pull_request", [
+    ("9" * 5000, None),                 # int() conversion limit: not a crash
+    ("1000000000000000000", 10**18),    # 19 digits, fits a TOML 64-bit int
+    ("9999999999999999999", None),      # 19 digits, past 2**63 - 1
+    ("0", None),                        # (#0) is not a PR reference
+    ("007", 7),
+], ids=["absurd length", "19 digits in range", "19 digits out of range", "zero", "leading zeros"])
+def test_pr_suffix_range_is_checked_before_conversion(suffix, pull_request):
+    log = "d" * 40 + f"\tfix: keep it (#{suffix})\nM\tsrc/a.ts\nM\tsrc/a.test.ts\n"
+    [found] = mine.select(log)
+    assert (found.kind, found.pull_request) == ("fix", pull_request)
+
+
 def test_cli_dispatches_to_mine(tmp_path, capsys, monkeypatch):
     for var in ("ORL_PATH_FILTER", "ORL_TEST_PATTERN", "ORL_SUBJECT_PATTERN"):
         monkeypatch.delenv(var, raising=False)
@@ -142,8 +155,11 @@ def test_cli_dispatches_to_mine(tmp_path, capsys, monkeypatch):
     cli.main(["mine", str(repo)])
     out = capsys.readouterr().out
     # The direct commit mines by default and its line says `no PR`
-    # (#39): triage has no PR link for it, only the commit.
-    assert "#7" in out and "no PR" in out
+    # (#39): triage has no PR link for it, only the commit. Assert the
+    # PR column on each line, not a substring the subject also carries.
+    import re
+    assert re.search(r"fix\s+#7\s+1 sources.*fix: keep it \(#7\)", out)
+    assert re.search(r"fix\s+no PR\s+1 sources.*fix: keep it more", out)
     cli.main(["--help"])
     assert "mine" in capsys.readouterr().out
 

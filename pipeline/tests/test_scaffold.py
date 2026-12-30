@@ -72,6 +72,56 @@ def test_create_without_a_pr_reference_records_the_absence(tmp_path):
     assert 'pull_request = "TODO"' not in text
 
 
+def test_explicit_pull_request_wins_over_the_subject(repo, tmp_path):
+    # The mining result is authoritative: a candidate mined with a
+    # no-capture pattern records no PR even though its subject ends in
+    # (#7), and an explicit number is recorded as given.
+    root, commit, parent = repo
+    task = scaffold.create("demo-none", commit, parent, ["src/*"], root,
+                           tmp_path / "tasks", pull_request=None)
+    text = (task / "task.toml").read_text()
+    assert "pull_request" not in tomllib.loads(text)["metadata"]
+    assert "No pull_request recorded" in text
+    task = scaffold.create("demo-42", commit, parent, ["src/*"], root,
+                           tmp_path / "tasks", pull_request=42)
+    assert tomllib.loads((task / "task.toml").read_text())["metadata"]["pull_request"] == 42
+
+
+@pytest.mark.parametrize("pull_request", [0, -1, True, "7", 2**63])
+def test_an_invalid_pull_request_is_refused_before_writing(repo, tmp_path, pull_request):
+    root, commit, parent = repo
+    with pytest.raises(ValueError, match="pull_request"):
+        scaffold.create("demo", commit, parent, ["src/*"], root,
+                        tmp_path / "tasks", pull_request=pull_request)
+    assert not (tmp_path / "tasks" / "demo").exists()
+
+
+def test_an_absurdly_long_pr_suffix_does_not_abort_scaffolding():
+    import re
+    line = scaffold._pull_request_line("fix: keep it (#" + "9" * 5000 + ")")
+    assert line.startswith("# No trailing (#N) PR reference")
+    # The whole result is the absence comment: no assignment sneaks in.
+    assert not re.search(r"^pull_request =", line, re.M)
+    assert scaffold._pull_request_line(
+        "fix: keep it (#1000000000000000000)") == "pull_request = 1000000000000000000"
+    assert not re.search(r"^pull_request =",
+                         scaffold._pull_request_line("fix: keep it (#0)"), re.M)
+
+
+def test_create_refuses_a_conflicting_explicit_pull_request(repo, tmp_path):
+    # Direct Python callers get the same refusal as the CLI: an
+    # explicit mining result that disagrees with the recorded one is
+    # not silently ignored over the kept task.toml.
+    root, commit, parent = repo
+    scaffold.create("demo", commit, parent, ["src/*"], root,
+                    tmp_path / "tasks", pull_request=None)
+    scaffold.create("demo", commit, parent, ["src/*"], root,
+                    tmp_path / "tasks", pull_request=None)  # same: fine
+    with pytest.raises(ValueError, match="already exists with pull_request"):
+        scaffold.create("demo", commit, parent, ["src/*"], root,
+                        tmp_path / "tasks", pull_request=42)
+
+
 def test_images_share_their_first_layers_and_never_name_the_fix(repo, tmp_path):
     root, commit, parent = repo
     task = scaffold.create("demo", commit, parent, ["src/*"], root, tmp_path / "tasks")

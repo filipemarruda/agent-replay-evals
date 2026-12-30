@@ -195,8 +195,11 @@ class Target:
     install_command: str = "npm ci --ignore-scripts || npm install --ignore-scripts"
     # Extra verifier-image setup, e.g. a writable temp dir for the test runner.
     verifier_setup: str = "install -d -m 1777 /tmp/task-temp"
+    # ".git" matters for root-package tasks (#38), whose artifact is the
+    # whole tree: the agent's VCS history is never source and can dwarf
+    # the submission. The verifier prunes it again when walking.
     artifact_excludes: tuple[str, ...] = (
-        "node_modules", "__pycache__", "*.test.*", "*.spec.*", "test_*.py", "*_test.py",
+        ".git", "node_modules", "__pycache__", "*.test.*", "*.spec.*", "test_*.py", "*_test.py",
         "*_test.go", "*_test.rs", "*/tests/*.rs", "Test*.java", "*/Test*.java", "*Test.java", "*Tests.java", "*TestCase.java",
         "*.class", "*.test", "target", "*/target")
     # None: guess from the scaffolded suites (see runner_for).

@@ -77,6 +77,18 @@ RUN mkdir /submission && cd /submission && for root in {roots}; do ln -s /app/$r
 USER {app_user}
 """
 
+# Root-package tasks (#38): the graded sources sit at the repository root
+# (gin's context.go), so the artifact is the whole tree, collected through
+# /submission for the same reason as above. The verifier's filter, not the
+# artifact, decides what is taken: only `sources` matches that are not
+# NOT_SOURCES (go.mod, package.json, ...) are installed. The artifact
+# excludes keep .git and test files out of the collection.
+AGENT_IMAGE_ROOT = """
+USER root
+RUN ln -s /app /submission
+USER {app_user}
+"""
+
 VERIFIER_IMAGE = """
 USER root
 COPY . /tests
@@ -178,12 +190,70 @@ def _verifier_snapshot() -> dict[str, tuple[bytes, int]]:
                    (VERIFIER / name).stat().st_mode) for name in VERIFIER_FILES}
 
 
+def _matches_source(name: str, pattern: str) -> bool:
+    """One `sources` glob against a path; mirrors grade._matches_source.
+
+    A glob with a folder (`binding/*.go`) matches nested files too (`*`
+    crosses `/`, as it always has here); a glob without one (`*.go`) is
+    a root-package source (#38) and matches top-level files only, so an
+    author can scope a task to the root package. Keep the two copies in
+    agreement: scaffold decides the golden patch, grade decides the
+    submission, and they must grade the same files.
+    """
+    if "/" not in pattern and "/" in name:
+        return False
+    return fnmatch.fnmatchcase(name, pattern)
+
+
 def _matches(name: str, sources: list[str], not_sources: list[str]) -> bool:
-    return (any(fnmatch.fnmatchcase(name, p) for p in sources)
+    return (any(_matches_source(name, p) for p in sources)
             and not any(fnmatch.fnmatchcase(name, p) for p in not_sources))
 
 
+_FOLDER = re.compile(r"\.?[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def normalize_sources(sources: list[str]) -> list[str]:
+    """Validate `--sources` globs and strip a leading `./` from each.
+
+    Each glob is either a root-package glob with no folder (`*.go`,
+    `context.go` — artifact root `.`, #38) or starts with a plain
+    top-level folder (`binding/*.go`, `.github/workflows/*.yml`),
+    because that folder becomes an artifact root and a shell word in
+    the agent Dockerfile. Absolute globs, `..` or empty components,
+    and wildcards in the folder component are refused: they would
+    collect outside the tree or break the generated image. Raises
+    ValueError naming the offending glob.
+    """
+    normalized = []
+    for glob in sources:
+        cleaned = glob[2:] if glob.startswith("./") else glob
+        parts = cleaned.split("/")
+        if (not cleaned or cleaned in (".", "..") or cleaned.startswith("/")
+                or "\\" in cleaned or any(c in cleaned for c in "\n\r\0")
+                or any(part in ("", ".", "..") for part in parts)
+                or (len(parts) > 1 and not _FOLDER.fullmatch(parts[0]))):
+            raise ValueError(
+                "--sources glob must be a root-level glob (e.g. '*.go') or "
+                f"start with a plain top-level folder (e.g. 'httpx/*.py'), not {glob!r}")
+        normalized.append(cleaned)
+    return normalized
+
+
+def roots_for(sources: list[str]) -> list[str]:
+    """Artifact roots for normalized sources: ["."] if any glob is root-level.
+
+    The root artifact collects the whole tree, so it already covers
+    every subfolder glob (`*.go` plus `binding/*.go`); listing both
+    would collect and grade the subfolder twice.
+    """
+    if any("/" not in glob for glob in sources):
+        return ["."]
+    return sorted({glob.split("/")[0] for glob in sources})
+
+
 def is_source(name: str, sources: list[str]) -> bool:
+    sources = normalize_sources(sources)
     try:
         grade_source = (VERIFIER / "grade.py").read_bytes()
     except OSError as error:
@@ -221,6 +291,7 @@ def common_cheats(task: Path, target: str, test: str) -> None:
 def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, tasks: Path = REPO / "tasks",
            target: Target | None = None) -> Path:
     """Files written by hand later (task.toml, expected.json) are kept if they exist."""
+    sources = normalize_sources(sources)
     snapshot = _verifier_snapshot()
     not_sources = _patterns(snapshot["grade.py"][0])
     commit, parent = (_git(repo, "rev-parse", f"{c}^{{commit}}").decode().strip() for c in (commit, parent))
@@ -229,7 +300,7 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
     code = [f for f in changed if _matches(f, sources, not_sources)]
     if not code:
         raise ValueError(f"{commit} changes nothing that matches {sources}")
-    roots = sorted({p.split("/")[0] for p in sources})
+    roots = roots_for(sources)
     task = tasks / name
     for folder in ("environment", "solution", "tests"):
         (task / folder).mkdir(parents=True, exist_ok=True)
@@ -237,8 +308,12 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
     target = target or Target.from_env()
     base = BASE.format(parent=parent, base_image=target.base_image, app_user=target.app_user,
                        repo_url=target.repo_url, install_command=target.install_command)
-    (task / "environment/Dockerfile").write_text(
-        base + AGENT_IMAGE.format(roots=" ".join(roots), app_user=target.app_user))
+    if roots == ["."]:
+        agent_image = AGENT_IMAGE_ROOT.format(app_user=target.app_user)
+    else:
+        agent_image = AGENT_IMAGE.format(roots=" ".join(roots),
+                                         app_user=target.app_user)
+    (task / "environment/Dockerfile").write_text(base + agent_image)
     (task / "tests/Dockerfile").write_text(base + VERIFIER_IMAGE.format(verifier_setup=target.verifier_setup))
     sync_verifier(task, snapshot)
     (task / "solution/golden.patch").write_bytes(_git(repo, "diff", "--binary", "--full-index", "--no-renames", parent, commit, "--", *code))
@@ -277,8 +352,11 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
             "probes": [], "structure": []}, indent=2) + "\n")
     if not (task / "task.toml").exists():
         excludes = ", ".join(json.dumps(e) for e in target.artifact_excludes)
+        # The root artifact is /submission itself (the whole tree);
+        # folder roots collect through /submission/<root>.
         artifacts = "\n".join(
-            f'  {{ source = "/submission/{r}", exclude = [{excludes}] }},' for r in roots)
+            f'  {{ source = "{"/submission" if r == "." else f"/submission/{r}"}", '
+            f'exclude = [{excludes}] }},' for r in roots)
         (task / "task.toml").write_text(TOML.format(name=name, commit=commit, parent=parent,
                                                    artifacts=artifacts, namespace=target.namespace,
                                                    repo_url=target.repo_url))
@@ -296,8 +374,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--name", required=True,
                         help="task folder name, created under --tasks")
     parser.add_argument("--sources", required=True, action="append", metavar="GLOB",
-                        help="glob for the graded source files, e.g. 'httpx/*.py'; "
-                             "repeat for several globs")
+                        help="glob for the graded source files, e.g. 'httpx/*.py' "
+                             "or '*.go' for a root-level package; repeat for "
+                             "several globs")
     parser.add_argument("--repo", required=True, type=Path, metavar="CLONE",
                         help="clone of the target repository")
     parser.add_argument("--parent", metavar="REV",
@@ -358,15 +437,14 @@ def main(argv: list[str] | None = None) -> Path:
     # covers path traversal, TOML injection, and unusable job names.
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", args.name):
         parser.error(f"--name must match [a-z0-9][a-z0-9-]*, not {args.name!r}")
-    # Each glob's first component becomes an artifact root and a shell word
-    # in the agent Dockerfile, so it must be a plain top-level folder:
-    # no wildcards (*.py, **/*.py), no shell syntax, no ./ or ../.
-    for glob in args.sources:
-        # A folder component is required: the verifier treats each root as
-        # a directory, so a root-level file glob (app.py) cannot grade.
-        if "/" not in glob or not re.fullmatch(r"\.?[A-Za-z0-9][A-Za-z0-9._-]*", glob.split("/")[0]):
-            parser.error("--sources glob must start with a plain top-level folder "
-                         f"(e.g. 'httpx/*.py'), not {glob!r}")
+    # Each glob's folder component (if any) becomes an artifact root and
+    # a shell word in the agent Dockerfile; a slash-free glob is a
+    # root-package source with artifact root "." (#38). See
+    # normalize_sources for the exact shape refused.
+    try:
+        args.sources = normalize_sources(args.sources)
+    except ValueError as error:
+        parser.error(str(error))
     if not args.repo.is_dir():
         parser.error(f"--repo {args.repo} is not a directory")
     tasks = args.tasks or REPO / "tasks"

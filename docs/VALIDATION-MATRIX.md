@@ -93,7 +93,7 @@ the only manual settings were the target's identity (repo URL,
 namespace, base image, pnpm install command). This is the control row:
 a second TypeScript repository behaves like the first.
 
-### gin (Go): subpackages mine and gate; the core package is out of reach
+### gin (Go): subpackages mine and gate; the core package was out of reach
 
 Gin keeps its core package at the repository root and subpackages
 (`binding/`, `render/`, `codec/`, …) below it. With
@@ -102,11 +102,30 @@ candidates and the gated candidate behaved exactly as required. But
 that filter is a workaround, not a configuration choice: counting all
 Go paths, the same 800 commits contain 99 small tested candidates, 78
 of which touch a root-level source file — and root-level sources
-cannot be graded today, because `orl scaffold --sources` requires a
+could not be graded, because `orl scaffold --sources` required a
 top-level folder (it becomes the artifact root) and the verifier
-treats roots as directories. Most of gin is therefore unmineable *as
-tasks* until that is fixed; filed as
+treated roots as directories. Most of gin was therefore unmineable *as
+tasks* until that was fixed; filed as
 [#38](https://github.com/filipemarruda/agent-replay-evals/issues/38).
+*Update:* #38 has landed — a slash-free `--sources '*.go'` grades the
+root package (artifact root `.`, the whole tree collected through
+`/submission`, build files at the root refused by the verifier's
+filter), and the default mining filter counts root-level sources. On
+the same clone and 800-commit window, default mining now finds 73
+candidates (the root-package ones; subpackages still need a configured
+filter), a root+binding/render/codec filter finds 98, and counting
+every Go path finds the 99 measured above. A root-package candidate
+was scaffolded (`*.go`, roots `["."]`, Go preset, ~0.2 s) and gated
+locally through the verifier: nop fails on the fixed tests (3.4 s),
+oracle passes (2.7 s), a cheat smuggling a rewritten `go.mod`,
+`package.json`, and test file is ignored and fails (2.6 s), and an
+`os.Exit(0)` helper at the root is refused by the added-line scan.
+Warm module/build caches; the runner was scoped with `-run` to the
+fixed test, because `go test` runs the root package whole and
+unrelated gin tests write into the working directory and bind unix
+sockets, which cannot pass as the verifier's unprivileged user in a
+read-only `/app` — a package-granularity caveat, documented in the
+QUICKSTART, not a root-layout one.
 
 ### gson (Java): configuration, not code — once test files are recognized
 
@@ -173,6 +192,9 @@ suites instead of reporting plain success.
   and the Docker-bench path for these images is still unproven.
 - **Root-package layouts** ([#38](https://github.com/filipemarruda/agent-replay-evals/issues/38)),
   as above: gin's core, and by extension cobra, echo, testify, zap.
+  *Update:* landed; see the gin note above for the re-mined counts and
+  the root-package gate. The Docker-bench/Harbor collection of the
+  whole-tree artifact is still unproven, like the Go/Java images.
 - **Mining requires a PR reference in the subject**
   ([#39](https://github.com/filipemarruda/agent-replay-evals/issues/39)).
   Mining-only spot checks in the same 800-commit window, with filters
@@ -222,8 +244,8 @@ one silent, score-corrupting bug class (unrecognized test files →
 empty suites → free 1, hidden tests in the golden patch) that neither
 the Orca batch nor the HTTPX validation could have surfaced. Runner
 presets and report parsing for Go/Java (and Rust) have since landed
-(#37); what remains stack-specific work, now filed: a Gradle preset
-(#47), root-package grading, and mining histories without PR
+(#37), as has root-package grading (#38); what remains stack-specific
+work, now filed: a Gradle preset (#47) and mining histories without PR
 references. Budget authoring and calibration, as before —
 and, for a new stack, one matrix row like this before promising a
 batch.

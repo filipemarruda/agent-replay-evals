@@ -9,7 +9,12 @@ or pass them to select(). Commit-subject conventions differ per project too:
 override with ORL_SUBJECT_PATTERN (a regex whose last group captures the PR
 number; an earlier group may capture the change kind). The defaults are
 generic; the Orca case study used
-ORL_PATH_FILTER='^(src/(main|shared|cli|relay)|config/scripts)/.*\.[cm]?[jt]s$|^\.github/workflows/'.
+ORL_PATH_FILTER='^(src/(main|shared|cli|relay)|config/scripts)/.*[.][cm]?[jt]s$|^[.]github/workflows/'.
+A root-package project (gin, echo, cobra: the core package at the
+repository root, #38) mines its root sources by default; its
+subpackages still need a filter, e.g.
+ORL_PATH_FILTER='^[^/]+[.]go$|^(binding|render)/.*[.]go$' — or simply
+'.*[.]go$' to count every Go path, accepting example/cmd noise.
 """
 
 import os
@@ -22,8 +27,25 @@ KINDS = "fix|feat|refactor|ci|perf"
 SUBJECT = re.compile(rf"^({KINDS})(\([^)]*\))?!?: .*\(#(\d+)\)$")
 TEST = re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$|(^|/)test_[^/]*\.py$|_test\.(py|go|rs)$|(^|/)tests/[^/]*\.rs$|(^|/)Test[^/]*\.java$|(Test|Tests|TestCase)\.java$")
 # Generic runnable-code paths; narrow this per target (see module docstring).
+# Besides the conventional folders, a root-level source file counts
+# (#38: gin's context.go, a root index.ts, a single-module Python
+# project) — but not the root-level files that are configuration or
+# build logic rather than graded source: *.config.* / *.setup.* /
+# *.conf.* tool configs, vitest* files, conftest.py, setup.py,
+# build.rs, and the
+# interpreter-shadowing names. Those are NOT_SOURCES in the verifier,
+# so a candidate touching only them could never scaffold; counting
+# them would only add noise. A leading dot is likewise config
+# (.eslintrc.js), never a root package file.
+_ROOT_NOT_SOURCE = (
+    r"[^/]*\.(?:config|setup|conf)\.[cm]?[jt]sx?|vitest[^/]*"
+    r"|conftest\.py|setup\.py|noxfile\.py|build\.rs"
+    r"|sitecustomize\.py|usercustomize\.py|pytest\.py")
 RUNNABLE = re.compile(
-    r"^(src|lib|app|config/scripts)/.*\.(py|[cm]?[jt]sx?|go|rs|java|rb|php)$|^\.github/workflows/")
+    r"^(?:(?:src|lib|app|config/scripts)/.*"
+    rf"|(?!(?:{_ROOT_NOT_SOURCE})$)[A-Za-z0-9_][^/]*)"
+    r"\.(?:py|[cm]?[jt]sx?|go|rs|java|rb|php)$"
+    r"|^\.github/workflows/")
 MAX_SOURCES = 5
 
 

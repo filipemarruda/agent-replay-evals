@@ -100,3 +100,38 @@ def test_a_deleted_test_file_does_not_make_a_candidate():
            "M\tsrc/main/java/com/example/Writer.java\n"
            "D\tsrc/test/java/com/example/WriterTest.java\n")
     assert mine.select(log) == []
+
+
+def test_root_package_commits_are_candidates_by_default():
+    # #38: gin/echo/cobra keep the core package at the repository root;
+    # the generic filter used to require a folder, so those candidates
+    # never mined. The subpackage in the second commit still needs a
+    # configured filter (see below), so only the root commit is picked.
+    log = ("a" * 40 + "\tfix(context): keep it (#10)\n"
+           "M\tcontext.go\nM\tcontext_test.go\n"
+           + "b" * 40 + "\tfix(binding): keep it (#11)\n"
+           "M\tbinding/binding.go\nM\tbinding/binding_test.go\n")
+    [found] = mine.select(log)
+    assert found.sources == ["context.go"] and found.tests == ["context_test.go"]
+
+
+def test_root_and_subpackage_mine_with_a_configured_filter():
+    import re
+    log = ("c" * 40 + "\tfix(context): keep it (#12)\n"
+           "M\tcontext.go\nM\tbinding/binding.go\nM\tcontext_test.go\n")
+    [found] = mine.select(
+        log, path_filter=re.compile(r"^[^/]+[.]go$|^(binding|render)/.*[.]go$"))
+    assert found.sources == ["context.go", "binding/binding.go"]
+
+
+@pytest.mark.parametrize("name", [
+    "vite.config.ts", "vitest.setup.ts", "vitest.workspace.ts",
+    "karma.conf.js", "conftest.py",
+    "setup.py", "build.rs", ".eslintrc.js", "go.mod", "README.md",
+])
+def test_root_config_and_build_files_are_not_candidates_by_default(name):
+    # Widening to root sources must not mine tool configuration: those
+    # files are NOT_SOURCES in the verifier, so such a candidate could
+    # never scaffold. They still mine under a configured filter.
+    log = "d" * 40 + f"\tfix(config): keep it (#13)\nM\t{name}\nM\tsrc/a.test.ts\n"
+    assert mine.select(log) == []

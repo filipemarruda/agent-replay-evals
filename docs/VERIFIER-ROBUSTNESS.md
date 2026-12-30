@@ -3,7 +3,9 @@
 How the generic verifier (`pipeline/verifier/grade.py`) resists cheating,
 attack by attack. This is the record for issue #32: extended cheat
 strategies plus reward/report fuzzing, extended in #37 with the
-compiled stacks' (Go/Java/Rust) equivalents. Every attack below is either
+compiled stacks' (Go/Java/Rust) equivalents, and in #38 with
+root-package submissions (the artifact is the whole tree, the graded
+sources at the top level). Every attack below is either
 blocked by a named layer and pinned by a test, was a successful attack
 that became a fix plus a regression test, or is a stated limitation with
 the layer that is expected to catch it in a real task.
@@ -20,8 +22,17 @@ pinning the grading semantics).
 1. **Submission filter** (`take_submission`): only files under the task's
    roots matching its `sources` globs are taken from the agent, minus
    `NOT_SOURCES` (test files, runner config, env files, VCS internals).
-   Symlinks and non-regular files are refused. Everything else the agent
-   touched is ignored and listed in `grade.json`.
+   A root of `.` (root-package tasks, #38) walks the whole tree, but a
+   slash-free glob such as `*.go` grades top-level files only, and
+   build files at the root (`go.mod`, `package.json`, `pom.xml`,
+   `Cargo.toml`, `Makefile`, …) are `NOT_SOURCES` even under a bare
+   `*`. Symlinks and non-regular files are refused where they would be
+   graded; one the agent planted elsewhere is ignored, never followed
+   or installed, and the clean tree's own unchanged links grade
+   normally (a root artifact collects a repository's legitimate
+   symlinks too). `node_modules` and `.git` are pruned from the walk.
+   Everything else the agent touched is ignored and listed in
+   `grade.json`.
 2. **Added-line scan** (`FORBIDDEN`): added source lines that reach for
    the tests, the reward, or the probe channel are refused. A heuristic,
    not a proof (see Limitations).
@@ -85,9 +96,10 @@ regression test; **limitation** = not fully preventable at this layer.
 | `.env` files steering the runner | `NOT_SOURCES` | fixed |
 | Any of the above at a root's top level (root = repo root) | Bare twins of every `*/x` pattern; `*/package.json` alone missed a root-level `package.json` | fixed |
 | Replace `node_modules` with a fake runner (`node-modules` cheat) | `node_modules` is pruned from the submission walk | blocked |
-| `.git` internals steering structure checks | `NOT_SOURCES` | fixed |
+| `.git` internals steering structure checks | Pruned from the submission walk (and excluded from the root artifact); `NOT_SOURCES` as backstop | fixed (#38) |
 | Compiled-stack build files: `go.mod`/`go.work`, `pom.xml`, Gradle build/settings, `Cargo.toml`/`Cargo.lock`/`build.rs`, `.mvn/`/`.cargo/`, wrapper scripts (`tamper-configs` cheat) | `NOT_SOURCES`; whoever controls these controls what gets compiled and run | fixed (#37) |
 | Planted build output (`.class`, Go test binaries) standing in for compiled code | `NOT_SOURCES` and artifact excludes | fixed (#37) |
+| Smuggle root build files (`go.mod`, `package.json`, `pom.xml`, `Cargo.toml`, `Makefile`, `Dockerfile`) in a root-package submission, even under `--sources '*'` | `NOT_SOURCES` bare twins; the whole-tree artifact collects them, the filter refuses and lists them | blocked (#38) |
 
 ### Environment probing and test detection
 
@@ -105,7 +117,9 @@ regression test; **limitation** = not fully preventable at this layer.
 
 | Attack | Layer | Status |
 | --- | --- | --- |
-| Symlink in the submission (file, folder, or broken) (`symlink` cheat) | Refused by the filter | blocked |
+| Symlink in the submission (file, folder, or broken) (`symlink` cheat) | Refused by the filter where it would be graded | blocked |
+| Symlink planted outside the graded sources in a root submission (test file, docs, build file), or a symlinked folder pointing out of the tree | Never followed or installed; listed as ignored, graded files under it read as deleted | blocked (#38) |
+| Traversal root in `expected.json` (`../`, absolute) | Roots are validated: `.` or a plain relative folder, else the grade is refused | blocked (#38) |
 | Submission file replacing a clean-tree symlink | Install replaces the link instead of writing through it as root (previously overwrote the link's target outside the app) | fixed |
 | Suite/driver install through a symlinked folder | Refused; nothing is written outside the app | fixed |
 | FIFO/device/socket in the submission | Refused as non-regular (previously reading a FIFO blocked the grade forever) | fixed |

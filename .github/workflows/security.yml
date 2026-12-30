@@ -1,0 +1,63 @@
+name: Security
+
+# Secret and dependency scanning (#59). These jobs report on every push/PR
+# and weekly (new advisories can appear without any commit), but they are
+# deliberately NOT required checks yet: branch protection requires only
+# pipeline-tests. Recommendation recorded in #59: add secret-scan and
+# dependency-audit to the required checks once they have run clean for a
+# few PRs, so an advisory-feed outage or scanner false positive cannot
+# block the queue in the meantime.
+on:
+  push:
+  pull_request:
+  schedule:
+    # Mondays 06:17 UTC: re-audit even when nothing changed.
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # gitleaks-action lists the PR's commits through the API.
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          # Full history: on push/schedule the whole history is scanned,
+          # on pull_request the action scans the PR's commits.
+          fetch-depth: 0
+      # Personal-account repo: no GITLEAKS_LICENSE needed (that is only
+      # required for organization-owned repos). Comments, summary and the
+      # SARIF artifact are disabled so a finding is reported by file/rule
+      # in the job log only, never echoed back with the matched value.
+      - uses: gitleaks/gitleaks-action@v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          GITLEAKS_ENABLE_SUMMARY: "false"
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      # uv is pinned here (unlike the test job) because `uv audit` is
+      # still a preview feature whose interface may change; bump the pin
+      # deliberately, via the Dependabot github-actions updates or by hand.
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.14.0"
+      # Fails (exit 1) on any known vulnerability in pipeline/uv.lock,
+      # dev dependencies included; --locked also fails if the lockfile is
+      # stale instead of silently re-resolving.
+      # Justified exception path: add --ignore <advisory-id> (or
+      # --ignore-until-fixed when no fix exists yet) in the PR that needs
+      # it, with the reason and a review date in that PR's description;
+      # remove the flag once the fixed version is locked.
+      - name: Audit locked dependencies (uv audit / OSV)
+        run: uv --directory pipeline audit --locked --preview-features audit-command

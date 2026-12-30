@@ -1,7 +1,7 @@
 [project]
 name = "orl"
 version = "0.1.0"
-description = "Builds, validates and calibrates the Orca RL tasks"
+description = "Builds, validates and calibrates replay eval tasks for coding agents from a repository's history"
 requires-python = ">=3.12"
 dependencies = []
 

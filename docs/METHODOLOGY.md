@@ -1,6 +1,6 @@
 # Methodology
 
-How tasks are chosen, built, validated, and calibrated. The tasks, solutions, verifiers, and evidence live in a private repository; this is the method.
+How tasks are chosen, built, validated, and calibrated — for any target repository; Orca is the first case study. The tasks, solutions, verifiers, and evidence live in a private repository; this is the method.
 
 ## 1. Mine candidates
 

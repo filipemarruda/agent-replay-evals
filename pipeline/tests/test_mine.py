@@ -55,3 +55,27 @@ def test_python_package_layout_with_separate_tests_tree():
     )
     assert found.kind == "change" and found.pull_request == 3116
     assert found.sources == ["httpx/_client.py"] and found.tests == ["tests/test_client.py"]
+
+
+def test_cli_dispatches_to_mine(tmp_path, capsys, monkeypatch):
+    for var in ("ORL_PATH_FILTER", "ORL_TEST_PATTERN", "ORL_SUBJECT_PATTERN"):
+        monkeypatch.delenv(var, raising=False)
+    import subprocess
+    from orl import cli
+    repo = tmp_path / "target"
+    repo.mkdir()
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+           "PATH": "/usr/bin:/bin"}
+    def git(*args):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, env=env, capture_output=True)
+    git("init", "-q")
+    (repo / "src").mkdir()
+    (repo / "src" / "a.py").write_text("x = 1\n")
+    (repo / "src" / "test_a.py").write_text("def test_a():\n    assert True\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "fix: keep it (#7)")
+    cli.main(["mine", str(repo)])
+    assert "#7" in capsys.readouterr().out
+    cli.main(["--help"])
+    assert "mine" in capsys.readouterr().out

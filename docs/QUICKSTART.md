@@ -54,7 +54,7 @@ export ORL_SUBJECT_PATTERN='^.*\(#([0-9]+)\)$'
 ## 2. Mine candidates
 
 ```bash
-uv run --directory pipeline python -m orl.mine ../../httpx
+uv run --directory pipeline orl mine ../../httpx
 ```
 
 Each line is one candidate: a small (≤5 source files), tested change with
@@ -129,11 +129,11 @@ With a Docker bench configured (`ORL_BENCH=user@your-docker-host`, agent
 credentials in a local vault outside the repo — see the README):
 
 ```bash
-uv run --directory pipeline python -m orl.validate httpx-example
-uv run --directory pipeline python -m orl.calibrate httpx-example --attempts 3
+uv run --directory pipeline orl validate httpx-example
+uv run --directory pipeline orl calibrate httpx-example --attempts 3
 ```
 
-(`orl.report` regenerates the results table of a private task repository
+(`orl report` regenerates the results table of a private task repository
 from its evidence and per-task `AUTHORING.md` files; it is not part of a
 fresh public clone's workflow.)
 

@@ -12,5 +12,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - name: Run pipeline tests
         run: uv run --directory pipeline pytest -q
+      - name: Console entry point works from a clean install
+        run: uv run --directory pipeline orl --help
       - name: Validate the synthetic example task
         run: python3 examples/synthetic-task/validate.py

@@ -103,10 +103,12 @@ export ORL_BENCH=user@your-docker-host   # Docker bench
 export ORL_VAULT=~/.orl-vault            # local secrets module, outside the repo
 # ORL_PVE=user@hypervisor               # optional: host memory check
 
-uv run --directory pipeline python -m orl.mine <clone of the target project>
-uv run --directory pipeline python -m orl.validate <task>
-uv run --directory pipeline python -m orl.calibrate <task> --attempts 3
-uv run --directory pipeline python -m orl.report --check
+uv run --directory pipeline orl mine <clone of the target project>
+uv run --directory pipeline orl validate <task>
+uv run --directory pipeline orl calibrate <task> --attempts 3
+uv run --directory pipeline orl report --check
+# Installed as a package instead of run from a checkout? Point ORL_REPO
+# at the task repository so validate/calibrate/report find tasks/evidence.
 ```
 
 Pointing the pipeline at a new target repository is configuration, not a

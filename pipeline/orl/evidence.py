@@ -1,13 +1,16 @@
 """Every number in the README comes from a run saved here."""
 
 import hashlib
+import os
 import json
 import re
 import shutil
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
+# Task repository root. In a source checkout this is the repo root; when the
+# pipeline is installed as a package, point ORL_REPO at the task repository.
+REPO = Path(os.environ.get("ORL_REPO") or Path(__file__).resolve().parents[2])
 EVIDENCE = REPO / "evidence"
 
 SECRET = re.compile(

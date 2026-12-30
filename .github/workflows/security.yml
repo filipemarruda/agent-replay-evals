@@ -1,0 +1,75 @@
+name: Security
+
+# Secret and dependency scanning (#59). These jobs report on every push/PR
+# and weekly (new advisories can appear without any commit), but they are
+# deliberately NOT required checks yet: branch protection requires only
+# pipeline-tests. Recommendation recorded in #59: add secret-scan and
+# dependency-audit to the required checks once they have run clean for a
+# few PRs, so an advisory-feed outage or scanner false positive cannot
+# block the queue in the meantime.
+on:
+  push:
+  pull_request:
+  schedule:
+    # Mondays 06:17 UTC: re-audit even when nothing changed.
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          # Full history on every event: the scan below always covers
+          # every commit, not just the PR's.
+          fetch-depth: 0
+      # The pinned gitleaks binary directly, not gitleaks-action: no
+      # license question at all, and --config/--gitleaks-ignore-path point
+      # OUTSIDE the checkout, so a PR cannot silence the scan by adding a
+      # suppressing .gitleaks.toml or .gitleaksignore (verified locally:
+      # auto-discovered config exits 0 on a planted secret, the trusted
+      # config below exits 1). --redact keeps matched values out of the
+      # log; findings are reported by file/rule only.
+      # Bump version + checksum together, by hand, from the release's
+      # checksums file; Dependabot does not cover this pin.
+      - name: Scan full history for secrets (gitleaks)
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$work/$tarball" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$tarball"
+          echo "${GITLEAKS_SHA256}  $work/$tarball" | sha256sum -c -
+          tar -xzf "$work/$tarball" -C "$work" gitleaks
+          printf '[extend]\nuseDefault = true\n' > "$work/gitleaks.toml"
+          : > "$work/gitleaksignore"
+          "$work/gitleaks" git . --redact --no-banner \
+            --config "$work/gitleaks.toml" \
+            --gitleaks-ignore-path "$work/gitleaksignore"
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      # uv is pinned here (unlike the test job) because `uv audit` is
+      # still a preview feature whose interface may change. Bump this
+      # version input by hand; Dependabot's github-actions updates only
+      # move the setup-uv action reference, not the uv it installs.
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.14.0"
+      # Fails (exit 1) on any known vulnerability in pipeline/uv.lock,
+      # dev dependencies included; --locked also fails if the lockfile is
+      # stale instead of silently re-resolving.
+      # Justified exception path: add --ignore <advisory-id> (or
+      # --ignore-until-fixed when no fix exists yet) in the PR that needs
+      # it, with the reason and a review date in that PR's description;
+      # remove the flag once the fixed version is locked.
+      - name: Audit locked dependencies (uv audit / OSV)
+        run: uv --directory pipeline audit --locked --preview-features audit-command

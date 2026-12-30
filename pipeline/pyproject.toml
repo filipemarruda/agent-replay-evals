@@ -5,6 +5,16 @@ description = "Builds, validates and calibrates replay eval tasks for coding age
 requires-python = ">=3.12"
 dependencies = []
 
+[project.scripts]
+orl = "orl.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["orl"]
+
 [tool.uv]
 dev-dependencies = ["pytest>=8"]
 

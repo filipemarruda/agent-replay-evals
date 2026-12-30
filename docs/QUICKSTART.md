@@ -111,7 +111,13 @@ and `--repo` the target clone (paths are relative to `pipeline/`, where
 `uv run --directory` executes). The parent defaults to `<commit>^` —
 where the agent starts; `--parent <rev>` overrides it. Tasks are created
 under `<repo root>/tasks` by default; `--tasks <dir>` puts them
-elsewhere — either way, keep that tree private. The test-runner preset
+elsewhere — either way, keep that tree private. Note `validate` and
+`calibrate` resolve task names under `<repo root>/tasks` (or
+`$ORL_REPO/tasks` for an installed pipeline), so scaffold there, or
+point `ORL_REPO` at the parent of your `--tasks` directory, before
+validating. Re-running `scaffold` for the same commit is safe and keeps
+hand-finished files; a different commit under an existing `--name` is
+refused. The test-runner preset
 comes from `ORL_RUNNER` (above); `--runner pytest` or `--runner vitest`
 overrides it for one scaffold, with `ORL_RUNNER_COMMAND` /
 `ORL_RUNNER_ENV` still layering on top. `orl scaffold --help` lists

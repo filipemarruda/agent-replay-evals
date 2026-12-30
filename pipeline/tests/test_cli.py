@@ -1,8 +1,11 @@
 """The `orl scaffold` subcommand: parsing, dispatch, creation, and errors."""
 
 import json
+import os
 import subprocess
+import sys
 import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -83,9 +86,21 @@ def test_scaffold_via_cli_creates_the_task(repo, tmp_path, capsys):
 
 
 def test_parent_flag_overrides_the_default(repo, tmp_path):
-    _root, _commit, parent = repo
-    task = scaffold.main(argv(repo, tmp_path, "--parent", parent[:10]))
-    assert tomllib.loads((task / "task.toml").read_text())["metadata"]["parent"] == parent
+    root, commit, parent = repo
+    # A third commit: its default parent is `commit`, so passing the earlier
+    # ancestor proves --parent is honoured, not just defaulted.
+    (root / "src/a.ts").write_text("newer\n")
+    for git_argv in (["add", "-A"],
+                     ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "y"]):
+        subprocess.run(["git", "-C", root, *git_argv], check=True)
+    third = subprocess.check_output(
+        ["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+    args = argv(repo, tmp_path, "--parent", parent[:10])
+    args[0] = third
+    task = scaffold.main(args)
+    metadata = tomllib.loads((task / "task.toml").read_text())["metadata"]
+    assert metadata["commit"] == third and metadata["parent"] == parent
+    assert commit != parent  # sanity: default would have recorded `commit`
 
 
 def test_runner_flag_wins_over_orl_runner(repo, tmp_path, monkeypatch):
@@ -119,7 +134,8 @@ def test_bad_arguments_exit_with_usage(repo, extra):
     assert exit.value.code == 2
 
 
-@pytest.mark.parametrize("name", ["../evil", "a/b", "/abs", ".", ".."])
+@pytest.mark.parametrize("name", ["../evil", "a/b", "/abs", ".", "..",
+                                  "demo_task", "Demo", 'a"b', "a b", "demo.task"])
 def test_name_must_be_a_plain_folder_name(repo, tmp_path, name):
     with pytest.raises(SystemExit) as exit:
         scaffold.main(argv(repo, tmp_path, name=name))
@@ -127,9 +143,11 @@ def test_name_must_be_a_plain_folder_name(repo, tmp_path, name):
     assert not (tmp_path / "evil").exists()
 
 
-def test_empty_sources_glob_is_refused(repo, tmp_path):
+@pytest.mark.parametrize("glob", ["", "*.py", "**/*.py", "$(touch pwned)/*",
+                                  "./src/*", "../src/*", "/src/*"])
+def test_sources_glob_must_start_with_a_plain_folder(repo, tmp_path, glob):
     with pytest.raises(SystemExit) as exit:
-        scaffold.main(argv(repo, tmp_path, sources=("",)))
+        scaffold.main(argv(repo, tmp_path, sources=(glob,)))
     assert exit.value.code == 2
 
 
@@ -147,6 +165,7 @@ def test_unknown_commit_is_a_clean_error(repo, tmp_path):
     with pytest.raises(SystemExit) as exit:
         scaffold.main(args)
     assert "orl scaffold: git failed" in str(exit.value.code)
+    assert "\n" not in str(exit.value.code)  # one-line diagnostic
     assert not (tmp_path / "tasks" / "demo").exists()
 
 
@@ -164,3 +183,55 @@ def test_bad_runner_env_is_a_clean_error(repo, tmp_path, monkeypatch):
         scaffold.main(argv(repo, tmp_path))
     assert "ORL_RUNNER" in str(exit.value.code)
     assert not (tmp_path / "tasks" / "demo").exists()
+
+
+def test_rescaffolding_a_different_revision_is_refused(repo, tmp_path):
+    root, _commit, _parent = repo
+    task = scaffold.main(argv(repo, tmp_path))
+    scaffold.main(argv(repo, tmp_path))  # same revision: rerun is fine
+    patch = (task / "solution/golden.patch").read_bytes()
+    (root / "src/a.ts").write_text("newer\n")
+    for git_argv in (["add", "-A"],
+                     ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "y"]):
+        subprocess.run(["git", "-C", root, *git_argv], check=True)
+    third = subprocess.check_output(
+        ["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+    args = argv(repo, tmp_path)
+    args[0] = third
+    with pytest.raises(SystemExit) as exit:
+        scaffold.main(args)
+    assert "already exists" in str(exit.value.code)
+    assert (task / "solution/golden.patch").read_bytes() == patch
+
+
+def test_filenames_with_spaces_are_scaffolded(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", root], check=True)
+
+    def commit(files):
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        for git_argv in (["add", "-A"],
+                         ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", root, *git_argv], check=True)
+        return subprocess.check_output(
+            ["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+
+    commit({"src/a file.ts": "old\n", "src/a file.test.ts": "old test\n"})
+    fixed = commit({"src/a file.ts": "new\n", "src/a file.test.ts": "new test\n"})
+    task = scaffold.main([fixed, "--name", "demo", "--sources", "src/*",
+                          "--repo", str(root), "--tasks", str(tmp_path / "tasks")])
+    assert "a file.ts" in (task / "solution/golden.patch").read_text()
+    assert (task / "tests/suites/src/a file.test.ts").read_text() == "new test\n"
+
+
+def test_help_works_without_the_verifier_tree(tmp_path):
+    # An installed wheel ships only the orl package: importing scaffold (and
+    # --help) must not need REPO/pipeline/verifier.
+    env = {**os.environ, "ORL_REPO": str(tmp_path),
+           "PYTHONPATH": str(Path(scaffold.__file__).parents[1])}
+    result = subprocess.run([sys.executable, "-m", "orl.cli", "scaffold", "--help"],
+                            capture_output=True, text=True, env=env)
+    assert result.returncode == 0 and "--sources" in result.stdout

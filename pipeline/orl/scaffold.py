@@ -10,9 +10,11 @@ settings (including the test runner) come from the ORL_* environment, with
 import argparse
 import fnmatch
 import json
+import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 from orl.evidence import REPO
@@ -20,7 +22,9 @@ from orl.target import RUNNERS, Target
 
 VERIFIER = REPO / "pipeline" / "verifier"
 sys.path.insert(0, str(VERIFIER))
-from grade import NOT_SOURCES  # noqa: E402
+# `grade` is imported lazily in is_source(): an installed wheel ships only
+# the orl package, and `orl scaffold --help` must work without the verifier
+# tree that create() copies into each task.
 
 # Both images start with the same instructions, so the bench builds and stores them once.
 BASE = """\
@@ -107,6 +111,7 @@ def _git(repo: Path, *args: str) -> bytes:
 
 
 def is_source(name: str, sources: list[str]) -> bool:
+    from grade import NOT_SOURCES
     return (any(fnmatch.fnmatchcase(name, p) for p in sources)
             and not any(fnmatch.fnmatchcase(name, p) for p in NOT_SOURCES))
 
@@ -130,7 +135,7 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
     """Files written by hand later (task.toml, expected.json) are kept if they exist."""
     commit, parent = (_git(repo, "rev-parse", f"{c}^{{commit}}").decode().strip() for c in (commit, parent))
     # Refuse before writing anything, so a bad --sources leaves no skeleton.
-    changed = _git(repo, "diff", "--name-only", "--no-renames", parent, commit).decode().split()
+    changed = [f for f in _git(repo, "diff", "--name-only", "-z", "--no-renames", parent, commit).decode().split("\0") if f]
     code = [f for f in changed if is_source(f, sources)]
     if not code:
         raise ValueError(f"{commit} changes nothing that matches {sources}")
@@ -151,7 +156,7 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
     solve.write_text('#!/usr/bin/env bash\nset -e\ncd /app\ngit apply --verbose "$(dirname "$0")/golden.patch"\n')
     solve.chmod(0o755)
 
-    kept = _git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=d", parent, commit).decode().split()
+    kept = [f for f in _git(repo, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", parent, commit).decode().split("\0") if f]
     suites = [f for f in kept if any(fnmatch.fnmatchcase(f, p) for p in
               ("*.test.*", "*.spec.*", "*/test_*.py", "test_*.py", "*_test.py"))]
     for file in suites:
@@ -207,26 +212,63 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _check_existing(task: Path, repo: Path, commit: str, parent: str) -> None:
+    """Refuse to re-scaffold a different revision over an existing task.
+
+    create() keeps a hand-finished task.toml/expected.json, so scaffolding
+    commit B over commit A's folder would mix B's patch and Dockerfiles
+    with A's recorded revision. Same-revision reruns stay allowed.
+    """
+    toml = task / "task.toml"
+    if not toml.exists():
+        return
+    try:
+        metadata = tomllib.loads(toml.read_text()).get("metadata", {})
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        sys.exit(f"orl scaffold: existing {toml} does not parse: {error}")
+    recorded = (metadata.get("commit"), metadata.get("parent"))
+    if not any(recorded):
+        return
+    resolved = tuple(_git(repo, "rev-parse", f"{rev}^{{commit}}").decode().strip()
+                     for rev in (commit, parent))
+    if any(old and old != new for old, new in zip(recorded, resolved)):
+        sys.exit(f"orl scaffold: {task} already exists for commit {recorded[0]} "
+                 f"(parent {recorded[1]}); refusing to re-scaffold {resolved[0]} "
+                 f"(parent {resolved[1]}) over it — pick another --name or remove the task")
+
+
 def main(argv: list[str] | None = None) -> Path:
     parser = build_parser()
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
-    # The name becomes a folder under --tasks; refuse anything that could
-    # escape it or that is not a plain folder name.
-    if Path(args.name).name != args.name or args.name in ("", ".", ".."):
-        parser.error(f"--name must be a plain task folder name, not {args.name!r}")
-    if any(not glob.strip() for glob in args.sources):
-        parser.error("--sources globs must not be empty")
+    # The name becomes a folder under --tasks, a TOML string, and part of
+    # downstream bench job names (bench._check_name): one strict shape
+    # covers path traversal, TOML injection, and unusable job names.
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", args.name):
+        parser.error(f"--name must match [a-z0-9][a-z0-9-]*, not {args.name!r}")
+    # Each glob's first component becomes an artifact root and a shell word
+    # in the agent Dockerfile, so it must be a plain top-level folder:
+    # no wildcards (*.py, **/*.py), no shell syntax, no ./ or ../.
+    for glob in args.sources:
+        if not re.fullmatch(r"\.?[A-Za-z0-9][A-Za-z0-9._-]*", glob.split("/")[0]):
+            parser.error("--sources glob must start with a plain top-level folder "
+                         f"(e.g. 'httpx/*.py'), not {glob!r}")
     if not args.repo.is_dir():
         parser.error(f"--repo {args.repo} is not a directory")
+    tasks = args.tasks or REPO / "tasks"
+    parent = args.parent or f"{args.commit}^"
     try:
-        task = create(name=args.name, commit=args.commit,
-                      parent=args.parent or f"{args.commit}^",
-                      sources=args.sources, repo=args.repo,
-                      tasks=args.tasks or REPO / "tasks",
+        _check_existing(tasks / args.name, args.repo, args.commit, parent)
+        task = create(name=args.name, commit=args.commit, parent=parent,
+                      sources=args.sources, repo=args.repo, tasks=tasks,
                       target=Target.from_env(runner_preset=args.runner))
     except subprocess.CalledProcessError as error:
         detail = (error.stderr or b"").decode(errors="replace").strip()
-        sys.exit(f"orl scaffold: git failed in {args.repo}: {detail or error}")
+        first = detail.splitlines()[0] if detail else str(error)
+        sys.exit(f"orl scaffold: git failed in {args.repo}: {first}")
+    except ImportError as error:
+        sys.exit(f"orl scaffold: verifier files not found under {VERIFIER} ({error}); "
+                 "run from a checkout or point ORL_REPO at a task repository "
+                 "containing pipeline/verifier")
     except (OSError, ValueError) as error:
         sys.exit(f"orl scaffold: {error}")
     print(f"scaffolded {task}")

@@ -1112,3 +1112,44 @@ def test_gradle_reports_behind_a_symlinked_folder_are_refused(tmp_path):
     build.mkdir(parents=True)
     (build / "test-results").symlink_to(tmp_path / "elsewhere")
     assert grade._collect_gradle(tmp_path) is None
+
+
+def test_matches_alternation_equals_the_fnmatch_loop():
+    # _matches compiles NOT_SOURCES into one regex (#74); it must agree
+    # with the per-pattern fnmatch loop on every shape of name.
+    import fnmatch
+    names = ["src/a.ts", "src/a.test.ts", "package.json", "src/package.json",
+             "a/b/c/package.json", "Makefile", "x/Makefile", "src/.env",
+             ".env", "src/build.gradle.kts", "build.gradle", "a/target/x.class",
+             "target/x.java", "src/TestFoo.java", "TestFoo.java", "foo_test.go",
+             "a/tests/b.rs", "tests/b.rs", "src/expected.json", "expected.json",
+             "a/.git/config", ".git", "src/normal.py", "a/b/conftest.py",
+             "weird[1].ts", "star*.ts", "quest?.py", "src/a.spec.tsx"]
+    for name in names:
+        expected = any(fnmatch.fnmatchcase(name, p) for p in grade.NOT_SOURCES)
+        assert grade._matches(name, grade.NOT_SOURCES) == expected, name
+    assert grade._matches("anything", []) is False
+
+
+def test_junit_python_module_lookup_takes_the_longest_prefix(tmp_path):
+    # Prefix probing replaced the scan over every module (#74); a
+    # classname under a nested module must still map to that module,
+    # not to a shorter prefix that also matches.
+    write(tmp_path, {"pkg/__init__.py": "", "pkg/mod.py": "",
+                     "pkg/mod/sub.py": ""})
+    xml = ('<testsuite tests="1" failures="0" errors="0" skipped="0">'
+           '<testcase classname="pkg.mod.sub.TestX" name="test_y"/></testsuite>')
+    report = grade._parse_report(xml, tmp_path)
+    assert report is not None
+    [result] = report["testResults"]
+    assert result["name"].endswith("pkg/mod/sub.py")
+
+
+def test_junit_python_module_with_dollar_in_filename(tmp_path):
+    # The Java "$" normalization must not leak into the Python lookup.
+    write(tmp_path, {"test_money$usd.py": ""})
+    xml = ('<testsuite tests="1" failures="0" errors="0" skipped="0">'
+           '<testcase classname="test_money$usd" name="test_x"/></testsuite>')
+    report = grade._parse_report(xml, tmp_path)
+    assert report is not None
+    assert report["testResults"][0]["name"].endswith("test_money$usd.py")

@@ -96,25 +96,59 @@ def _kind_and_pull_request(match: re.Match) -> tuple[str, int | None]:
     return kind, pull_request
 
 
+_COMMIT_LINE = re.compile(r"[0-9a-f]{40}\t")
+
+
 def select(log: str, path_filter: re.Pattern = RUNNABLE, test_pattern: re.Pattern = TEST,
            subject_pattern: re.Pattern = SUBJECT) -> list[Candidate]:
-    """`log` is git's output with "<hash><tab><subject>" and then the changed files of each commit."""
+    """`log` is git's output with "<hash><tab><subject>" and then the changed files of each commit.
+
+    One pass over the lines, classifying each distinct path once: the
+    same files recur across a large history, and the test/path regexes
+    were the hot spot (two searches per changed file per commit).
+    """
     found = []
-    for block in re.split(r"^(?=[0-9a-f]{40}\t)", log, flags=re.M)[1:]:
-        head, *lines = [line for line in block.splitlines() if line]
-        commit, subject = head.split("\t", 1)
-        files = [line.split("\t")[-1] for line in lines]
+    is_test: dict[str, bool] = {}
+    is_runnable: dict[str, bool] = {}
+    commit = subject = None
+    lines: list[str] = []
+
+    def flush() -> None:
+        if commit is None:
+            return
+        match = subject_pattern.match(subject)
+        if not match:
+            return
+        files = [line.rsplit("\t", 1)[-1] for line in lines]
+        for f in files:
+            if f not in is_test:
+                is_test[f] = bool(test_pattern.search(f))
         # A deleted test file is not evidence the commit is tested, and
         # scaffold cannot copy it into the hidden suites.
-        tests = [line.split("\t")[-1] for line in lines
-                 if not line.startswith("D\t") and test_pattern.search(line.split("\t")[-1])]
-        sources = [f for f in files if not test_pattern.search(f)]
-        match = subject_pattern.match(subject)
+        tests = [f for line, f in zip(lines, files)
+                 if not line.startswith("D\t") and is_test[f]]
+        sources = [f for f in files if not is_test[f]]
         # The path filter constrains sources; tests only need to look like
         # tests (many projects keep them in a separate tests/ tree).
-        if match and tests and 0 < len(sources) <= MAX_SOURCES and all(path_filter.match(f) for f in sources):
-            kind, pull_request = _kind_and_pull_request(match)
-            found.append(Candidate(commit, kind, pull_request, subject, sources, tests))
+        if tests and 0 < len(sources) <= MAX_SOURCES:
+            for f in sources:
+                if f not in is_runnable:
+                    is_runnable[f] = bool(path_filter.match(f))
+            if all(is_runnable[f] for f in sources):
+                kind, pull_request = _kind_and_pull_request(match)
+                found.append(Candidate(commit, kind, pull_request, subject, sources, tests))
+
+    # LF only: splitlines() also breaks at U+2028 and friends, which
+    # can occur inside a commit subject and forge a commit boundary.
+    for line in log.split("\n"):
+        line = line[:-1] if line.endswith("\r") else line
+        if _COMMIT_LINE.match(line):
+            flush()
+            commit, subject = line.split("\t", 1)
+            lines = []
+        elif line and commit is not None:
+            lines.append(line)
+    flush()
     return found
 
 

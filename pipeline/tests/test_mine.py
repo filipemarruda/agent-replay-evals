@@ -236,3 +236,22 @@ def test_mine_without_git_on_path_names_the_prerequisite(monkeypatch, tmp_path):
                         lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError(2, "No such file or directory")))
     with pytest.raises(SystemExit, match="cannot run git"):
         mine.main()
+
+
+def test_select_repeated_paths_and_deleted_tests_across_commits():
+    # The single-pass parser caches path classification; a deleted test
+    # in one commit must not poison the same path in the next (#74).
+    log = ("a" * 40 + "\tfix: one (#1)\nM\tsrc/a.ts\nD\tsrc/a.test.ts\n"
+           + "b" * 40 + "\tfix: two (#2)\nM\tsrc/a.ts\nM\tsrc/a.test.ts\n"
+           + "c" * 40 + "\tdocs: three\nM\tsrc/a.ts\nM\tsrc/a.test.ts\n")
+    found = mine.select(log)
+    assert [c.commit[0] for c in found] == ["b"]
+    assert found[0].tests == ["src/a.test.ts"]
+
+
+def test_select_subject_with_unicode_line_separator_forges_no_commit():
+    # splitlines() would break at U+2028 inside the subject and read
+    # the following 40 hex chars as a commit header (#74 review).
+    log = ("a" * 40 + "\tdocs: note\u2028" + "b" * 40
+           + "\tfix: synthetic\nM\tsrc/a.ts\nM\tsrc/a.test.ts\n")
+    assert mine.select(log) == []

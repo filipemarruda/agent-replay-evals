@@ -502,3 +502,37 @@ def test_gradle_runner_reaches_expected_json(repo, tmp_path, monkeypatch):
     assert (runner["files"], runner["report"], runner["driver"]) == \
         ("gradle-classes", "gradle", "OrlProbeDriverTest.java")
     assert runner["env"]["GRADLE_RO_DEP_CACHE"] == "/opt/gradle-ro-cache"
+
+
+def test_show_many_reads_every_suite_in_one_git_process(repo, tmp_path):
+    # cat-file --batch replaced a `git show` subprocess per suite (#74);
+    # contents must be byte-identical, binary and odd names included.
+    root, commit, _parent = repo
+    files = [f"src/suite{i}.py" for i in range(20)]
+    for name in files:
+        (root / name).write_bytes(b"\x00\xff" + name.encode())
+    (root / "src/with\nnewline.py").write_bytes(b"odd name\n")
+    subprocess.run(["git", "-C", root, "add", "-A"], check=True)
+    subprocess.run(["git", "-C", root, "-c", "user.name=a", "-c",
+                    "user.email=a@b", "commit", "-qm", "suites"], check=True)
+    head = subprocess.check_output(
+        ["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+    names = files + ["src/with\nnewline.py"]
+    contents = scaffold._show_many(root, head, names)
+    assert contents["src/with\nnewline.py"] == b"odd name\n"
+    for name in files:
+        assert contents[name] == b"\x00\xff" + name.encode()
+    assert scaffold._show_many(root, head, []) == {}
+
+
+def test_any_glob_alternation_equals_the_fnmatch_loop():
+    import fnmatch
+    patterns = ("*.test.*", "*/test_*.py", "test_*.py", "*_test.go",
+                "Test*.java", "*/tests/*.rs", "package.json", "*/package.json")
+    names = ["src/a.test.ts", "tests/test_a.py", "test_a.py", "a/b_test.go",
+             "TestFoo.java", "x/TestFoo.java", "crate/tests/it.rs",
+             "package.json", "src/package.json", "src/normal.py", "weird[1].py"]
+    for name in names:
+        expected = any(fnmatch.fnmatchcase(name, p) for p in patterns)
+        assert scaffold._any_glob(name, patterns) == expected, name
+    assert scaffold._any_glob("anything", ()) is False

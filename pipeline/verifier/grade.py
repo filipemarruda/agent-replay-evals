@@ -150,14 +150,40 @@ def _files(base: Path, root: str) -> dict[str, Path]:
     for folder, dirs, names in os.walk(base / root):
         dirs[:] = [d for d in dirs if d not in ("node_modules", ".git")]
         links = [d for d in dirs if os.path.islink(os.path.join(folder, d))]
+        # Relative folder once per directory, not Path.relative_to per
+        # file: on a 5k-file tree that was a third of take_submission.
+        relative = os.path.relpath(folder, base)
+        prefix = "" if relative == "." else relative.replace(os.sep, "/") + "/"
         for name in names + links:
-            path = Path(folder, name)
-            found[path.relative_to(base).as_posix()] = path
+            found[prefix + name] = Path(folder, name)
     return found
 
 
+_combined_cache: dict[tuple[str, ...], re.Pattern] = {}
+
+
 def _matches(name: str, patterns: list[str]) -> bool:
-    return any(fnmatch.fnmatchcase(name, p) for p in patterns)
+    """Any glob matches, as one compiled alternation.
+
+    NOT_SOURCES has ~170 patterns and take_submission asks per file in
+    the tree; a fnmatch call per pattern per file dominated grading a
+    large submission. fnmatch.translate gives each glob's exact regex,
+    so the alternation matches precisely what the loop did.
+    """
+    key = tuple(patterns)
+    combined = _combined_cache.get(key)
+    if combined is None:
+        parts = []
+        for pattern in patterns:
+            translated = fnmatch.translate(pattern)
+            # translate() wraps as (?s:...)\Z; unwrap for alternation.
+            parts.append(translated[4:-3] if translated.startswith("(?s:")
+                         and translated.endswith(r")\Z") else translated)
+        combined = re.compile("(?s:" + "|".join(parts) + r")\Z") if parts \
+            else re.compile(r"(?!)")
+        if len(_combined_cache) < 8:  # pattern lists are few and stable
+            _combined_cache[key] = combined
+    return combined.match(name) is not None
 
 
 def _matches_source(name: str, pattern: str) -> bool:
@@ -589,11 +615,13 @@ def _app_index(app: Path) -> dict:
                    "rust_modules": {}, "rust_fns": {}}
     for folder, dirs, names in os.walk(app):
         dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", "__pycache__")]
+        # Relative parts once per directory (see _files).
+        relative_folder = os.path.relpath(folder, app)
+        folder_parts = () if relative_folder == "." else tuple(relative_folder.split(os.sep))
         for name in names:
             path = Path(folder, name)
-            relative = path.relative_to(app)
             if name.endswith(".py"):
-                parts = relative.with_suffix("").parts
+                parts = folder_parts + (name[:-3] if name != ".py" else name,)
                 if parts and parts[-1] == "__init__":
                     parts = parts[:-1]
                 for start in range(len(parts)):
@@ -604,15 +632,15 @@ def _app_index(app: Path) -> dict:
             elif name.endswith(".java"):
                 head = _read_head(path)
                 package = re.search(r"(?m)^\s*package\s+([\w.]+)\s*;", head)
-                fqcn = f"{package.group(1)}.{path.stem}" if package else path.stem
+                stem = name[:-5]
+                fqcn = f"{package.group(1)}.{stem}" if package else stem
                 index["java"].setdefault(fqcn, []).append(path)
-                simple = index["java_simple"].setdefault(path.stem, path)
+                simple = index["java_simple"].setdefault(stem, path)
                 if simple != path:
-                    index["java_simple"][path.stem] = None  # ambiguous
+                    index["java_simple"][stem] = None  # ambiguous
             elif name.endswith("_test.go"):
                 text = (_read_capped(path, MAX_REPORT_BYTES) or b"").decode(errors="replace")
-                directory = relative.parent.as_posix()
-                directory = "" if directory == "." else directory
+                directory = "/".join(folder_parts)
                 for func in re.findall(
                         r"(?m)^func\s+((?:Test|Benchmark|Example|Fuzz)\w*)\s*\(", text):
                     if func == "TestMain":
@@ -626,9 +654,9 @@ def _app_index(app: Path) -> dict:
                 module = re.search(r"(?m)^module\s+(\S+)", text)
                 if module:
                     index["go_modules"].append(
-                        (module.group(1), relative.parent.as_posix()))
+                        (module.group(1), "/".join(folder_parts) or "."))
             elif name.endswith(".rs"):
-                parts = relative.with_suffix("").parts
+                parts = folder_parts + (name[:-3] if name != ".rs" else name,)
                 module_parts = parts[:-1] if parts[-1] in ("lib", "main", "mod") else parts
                 for start in range(len(module_parts)):
                     key = module_parts[start:]
@@ -642,7 +670,7 @@ def _app_index(app: Path) -> dict:
                     if key not in index["rust_modules"] or \
                             len(path.parts) < len(index["rust_modules"][key].parts):
                         index["rust_modules"][key] = path
-                if "tests" in relative.parts[:-1]:
+                if "tests" in folder_parts:
                     text = (_read_capped(path, MAX_REPORT_BYTES) or b"").decode(errors="replace")
                     for func in re.findall(
                             r"(?m)^\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(", text):
@@ -751,10 +779,17 @@ def _junit_case(case: ET.Element, app: Path, index: dict,
             if path is None:
                 return None
             return str(path), "::".join([*parts[length:], name])
-    matches = [(len(dotted), path) for dotted, path in index["python"].items()
-               if classname == dotted or classname.startswith(dotted + ".")]
-    if matches:
-        path = max(matches)[1]
+    # The dotted module is a component-wise prefix of the classname;
+    # probing prefixes longest-first is the same longest match the
+    # scan over every module found, without O(cases x modules) — a
+    # 20k-case report over a 5k-module tree took 17s that way.
+    # Raw classname, not the Java-normalized parts: a module file may
+    # legitimately contain a "$" (test_money$usd.py).
+    raw_parts = classname.split(".") if classname else []
+    path = next((index["python"][".".join(raw_parts[:length])]
+                 for length in range(len(raw_parts), 0, -1)
+                 if ".".join(raw_parts[:length]) in index["python"]), None)
+    if path is not None:
         relative = str(path.relative_to(app)) if path.is_relative_to(app) else None
         return str(path), _junit_name(case, relative)
     if parts and (path := index["java_simple"].get(parts[-1])):

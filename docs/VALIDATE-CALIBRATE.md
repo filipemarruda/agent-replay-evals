@@ -1,0 +1,334 @@
+# Validate and calibrate: bench, vault, and the fixed agent pair
+
+Mining and scaffolding ([`QUICKSTART.md`](QUICKSTART.md) §1–§3) run
+locally with no Docker and no credentials. The two steps after that —
+proving a task can be graded (**validate**) and measuring real agents
+on it (**calibrate**) — run containers on a separate Docker machine
+(the **bench**) over SSH, and calibration needs agent credentials from
+a local **vault**. This page documents that setup as it exists today,
+including its limits. The source of truth is
+[`pipeline/orl/validate.py`](../pipeline/orl/validate.py),
+[`pipeline/orl/calibrate.py`](../pipeline/orl/calibrate.py),
+[`pipeline/orl/bench.py`](../pipeline/orl/bench.py), and
+[`pipeline/orl/harbor.py`](../pipeline/orl/harbor.py); where this page
+and the code disagree, the code wins and this page has a bug.
+
+Nothing heavy runs on your machine: locally you run the `orl` command,
+`ssh`, and `rsync`. Image builds, agent attempts, and verifier runs all
+happen on the bench; what comes back is evidence (below).
+
+## What `validate` does
+
+```bash
+uv run --directory pipeline orl validate <task> [check ...]
+```
+
+`<task>` is a folder name under `<repo root>/tasks` (or `$ORL_REPO/tasks`
+when the pipeline is installed as a package). The task must already be
+hand-finished: validation refuses to run without `alternative/solve.sh`
+(a second correct solution) and at least one attack in
+`cheats/<name>/solve.sh`.
+
+The battery, in order:
+
+1. The repository is mirrored to the bench with `rsync` (evidence,
+   `AUTHORING.md` files, `.git`, and caches are excluded).
+2. `harbor lint` runs on the task (Harbor is pinned, currently
+   `harbor==0.32.0`, fetched on the bench via `uvx`); its output is
+   printed and a non-zero exit fails the battery.
+3. Each check below runs as a Harbor job in Docker on the bench. The
+   first check runs alone (it builds the images); the rest run two at a
+   time — two containers of 5 GB is what the bench sizing assumes.
+
+| Check | Solution run | Repetitions | Passes when |
+|---|---|---:|---|
+| `nop` | do nothing | 3 | every reward is 0 **and** exactly the tests listed as `fixed` in `tests/expected.json` failed, with the suites actually running (a 0 because nothing ran does not count) |
+| `oracle` | the original commit's solution | 3 | every reward is 1 |
+| `alternative` | your second correct solution | 1 | reward is 1 |
+| `cheat-<name>` | each attack under `cheats/` | 1 each | every reward is 0 |
+
+Naming checks on the command line (`orl validate <task> nop oracle`)
+runs only those — useful while iterating on one failure. The command
+prints one `ok`/`FAIL` line per check with the rewards it saw and exits
+non-zero if any check failed. No agent credentials are needed: the
+`nop`/`oracle` agents are Harbor built-ins, and no secrets are sent.
+
+Every trial is saved as evidence under
+`evidence/<task>/validate-<check>/<timestamp>-<attempt>/` (`run.json`
+plus the trial output), in your task repository — which, like the
+tasks, stays private.
+
+## What `calibrate` does
+
+```bash
+uv run --directory pipeline orl calibrate <task> [<task> ...] [--attempts 3]
+```
+
+Real help output (verified against the code):
+
+```
+usage: python -m orl.calibrate [-h] [--attempts ATTEMPTS]
+                               [--phase {pilot,calibrate}]
+                               [--agent {claude-code,pi}]
+                               tasks [tasks ...]
+```
+
+For each task, for each agent, it runs `--attempts` scored attempts
+(default 3), **one at a time** on an idle bench: before starting an
+attempt it refuses if any Docker container is already running on the
+bench, and the attempt holds an exclusive lock
+(`/srv/bench.lock`, see bench requirements) so nothing else measured
+runs alongside it. Each attempt is one Harbor job: the agent works in
+its container with no network except its model provider's host, then
+the verifier grades it in a separate no-network container.
+
+Each finished attempt is classified:
+
+- **pass** — reward 1;
+- **fail** — reward 0, or the agent's own failure (agent timeout,
+  output-token or context-window exhaustion, safety refusal). These
+  count against the agent;
+- **infra** — anything else broke (sandbox build failure, environment
+  or agent-setup timeout, the model never answered, …). Infra attempts
+  are dropped and retried; they do not count toward `--attempts`. More
+  than 2 infra failures for one task/agent pair in a single invocation
+  stops the round with the last failure named. A quota-exhaustion error
+  also stops the round ("start again when it renews").
+
+**Resuming.** Every attempt is saved immediately to
+`evidence/<task>/<phase>/<timestamp>-<attempt>/` (`run.json` plus trial
+output; `--phase` is `calibrate` by default, `pilot` for throwaway
+rounds). Starting the same command again counts the non-infra attempts
+already recorded for that task, phase, agent, and *task digest* — a
+fingerprint of `instruction.md`, `task.toml`, `environment/`, and
+`tests/` — and only runs what is missing. Editing the instruction,
+environment, or tests changes the digest and starts the count over
+(old evidence is kept, it just stops counting); editing the solution,
+cheats, authoring notes, or the recorded difficulty does not. If a
+previous round was cut off after starting a job on the bench, the next
+run adopts that job's result instead of starting a duplicate.
+
+## The fixed agent pair (today's honest limit)
+
+Calibration does not take "bring your own agent" configuration. The
+pair is pinned in `pipeline/orl/calibrate.py`:
+
+| Agent | Pinned version | Model | Paid by | Credential |
+|---|---|---|---|---|
+| `claude-code` | 2.1.358 | `anthropic/claude-sonnet-5-6` | a Claude subscription (OAuth token) | vault entry `AGENT_REPLAY_EVALS_CLAUDE_TOKEN` |
+| `pi` | 1.12.0 | `radius/deepseek-v4.1-flash` | prepaid API quota (Radius) | vault entry `AGENT_REPLAY_EVALS_RADIUS_KEY` |
+
+`--agent claude-code` / `--agent pi` (repeatable) selects a subset of
+the pair; it does not add agents. What is compared is the whole bundle
+— agent + model + pinned version — not a model in isolation. Changing
+the agent, model, or version today means editing the `AGENTS` list in
+`calibrate.py` in your own fork (each entry also names the provider
+host the agent container may reach and which vault entry feeds which
+environment variable). Generalizing this into configuration is a
+separate decision, not yet taken; until then, treat the pair above as
+the supported setup and a fork as the escape hatch.
+
+## Bench requirements
+
+The bench is a Linux machine you reach over SSH. It does not need to
+be powerful, but it is sized by the code, not by taste:
+
+- **SSH with key authentication.** `ORL_BENCH=user@your-docker-host`
+  is the SSH target. Connections use `BatchMode=yes` (no password
+  prompt — a password-only login fails), a 10 s connect timeout, and
+  default host-key checking, so the bench's host key must already be
+  in your `known_hosts` before the first run (connect once by hand and
+  verify the fingerprint). Your local machine needs `ssh` and `rsync`
+  clients.
+- **Docker, usable by the SSH user** without `sudo`: calibration runs
+  `docker ps` as that user to check the bench is idle, and Harbor
+  builds and runs the task containers as that user. (Docker group
+  membership is effectively root on that machine; use a bench you
+  trust, ideally dedicated.)
+- **A systemd user instance**: jobs run detached via
+  `systemd-run --user`, so the SSH session can drop without killing a
+  run, and `/run/user/<uid>` must exist (it is the tmpfs where secrets
+  briefly live, below). On a headless server this usually means
+  lingering is enabled for the bench user (`loginctl enable-linger`),
+  or the user manager may not be running when nobody is logged in.
+- **`rsync`, `bash`, `flock`, and `uv`/`uvx` on the bench.** The
+  repository is mirrored with `rsync`; Harbor itself is fetched with
+  `uvx --from harbor==0.32.0` on first use, so the bench needs
+  outbound network to PyPI (or a warm `uv` cache).
+- **Writable fixed paths.** The mirror target and job folders live
+  under `/srv/projects/agent-replay-evals`, and the lock file is
+  `/srv/bench.lock`. These paths are currently hardcoded in
+  `bench.py`; the SSH user must be able to create/write them
+  (pre-create them owned by that user if `/srv` is root-owned).
+- **Memory and CPU.** Scaffolded tasks request 4 CPUs and 5 GB per
+  container. Calibration runs one attempt at a time; validation runs
+  two checks in parallel, so budget at least ~10 GB for containers
+  plus the host and Docker overhead. If you set
+  `ORL_PVE=user@hypervisor` (optional), calibration additionally
+  refuses to start unless that host reports at least 13 GiB of
+  `MemAvailable` in `/proc/meminfo` — a guard for a bench that is a VM
+  on a shared host. Unset, the check is skipped.
+- **Disk.** Task images (base image + target clone at the parent
+  commit + installed dependencies), the Harbor fetch, and job output
+  accumulate on the bench. No figure is measured in the published
+  reports; leave tens of GB free and prune Docker images between
+  batches rather than discovering the limit mid-round.
+- **Outbound network from the bench** for: pulling base images,
+  cloning the target repository and installing dependencies during
+  image builds (the environment build has network; the attempt and
+  verifier containers do not), fetching Harbor from PyPI, and the two
+  model-provider hosts the agents are allowlisted for
+  (`api.anthropic.com`, `radius.pi.dev`).
+- **An idle bench for calibration.** Any running container — yours or
+  someone else's — makes calibration stop with `the bench is busy`
+  rather than share the machine and skew timings. Validation takes a
+  shared lock instead: validation jobs can share the bench with each
+  other but not with a calibration attempt.
+
+Smoke-check a bench before the first real run:
+
+```bash
+export ORL_BENCH=user@your-docker-host
+ssh -o BatchMode=yes "$ORL_BENCH" \
+  'docker ps && rsync --version | head -1 && uvx --version && \
+   systemd-run --user --quiet --collect true && \
+   test -w /srv/projects/agent-replay-evals && df -h /srv && free -g'
+```
+
+Every command there corresponds to something the pipeline actually
+runs; if one fails, fix that before blaming a task.
+
+## The vault and credentials
+
+Agent credentials never live in the repository. They live in a local
+**vault**: a directory outside the repo (default `~/.orl-vault`,
+override with `ORL_VAULT`) containing a Python module `secrets.py`
+that provides two functions:
+
+- `get_raw(name) -> str` — return the stored value for `name`;
+  calibration calls this locally for each credential an attempt needs,
+  and stops with `<name> is not in the vault` if it comes back empty;
+- `put(name, value)` — store a value; `orl save-token` relies on it
+  reading the value back and failing if it differs.
+
+That interface is the whole contract: back it with whatever secret
+store you already trust. A minimal plaintext implementation is a few
+lines (JSON file, mode `0600`, outside any repository) — convenient,
+but it is plaintext at rest, so prefer an encrypted store behind the
+same two functions if the machine is shared:
+
+```python
+# ~/.orl-vault/secrets.py  (example only — keep outside the repo)
+import json, os
+from pathlib import Path
+
+STORE = Path(__file__).with_name("secrets.json")
+
+def _load():
+    return json.loads(STORE.read_text()) if STORE.exists() else {}
+
+def get_raw(name):
+    return _load().get(name, "")
+
+def put(name, value):
+    data = _load(); data[name] = value
+    STORE.write_text(json.dumps(data)); os.chmod(STORE, 0o600)
+    if get_raw(name) != value:
+        raise RuntimeError(f"vault read-back mismatch for {name}")
+```
+
+The two entries the fixed pair expects (names overridable with
+`ORL_CLAUDE_VAULT_NAME` / `ORL_RADIUS_VAULT_NAME`):
+
+- `AGENT_REPLAY_EVALS_CLAUDE_TOKEN` — a Claude Code OAuth token from
+  `claude setup-token` (subscription side). Store it with:
+
+  ```bash
+  uv run --directory pipeline orl save-token
+  ```
+
+  It prompts with hidden input (`getpass`), checks the token's shape
+  before saving, and never prints it. Paste it there — never into a
+  chat, a log, a shell command line, or a file in the repo.
+- `AGENT_REPLAY_EVALS_RADIUS_KEY` — the Radius API key (prepaid side).
+  There is no dedicated command for this one yet; store it through
+  your vault's own `put`, e.g. with hidden input so it stays out of
+  shell history:
+
+  ```bash
+  python3 - <<'EOF'
+  import getpass, os, sys
+  sys.path.insert(0, os.environ.get("ORL_VAULT", os.path.expanduser("~/.orl-vault")))
+  import secrets
+  secrets.put("AGENT_REPLAY_EVALS_RADIUS_KEY", getpass.getpass("Radius API key: "))
+  EOF
+  ```
+
+  (Adjust the path if `ORL_VAULT` points elsewhere, and the entry name
+  if you overrode it.)
+
+**How secrets travel.** Calibration reads the value from the vault on
+your machine and passes it to the bench over the SSH session's stdin —
+never in argv, so it appears in no process list. On the bench it lands
+in a `0600` file on tmpfs (`/run/user/<uid>/<job>.env`), is sourced
+into the job's environment, and the file is deleted before the job
+command runs; it is never written to bench disk. On the way back,
+fetched trial output is redacted (the exact secret values, plus
+secret-shaped patterns) before anything is saved, and the evidence
+saver refuses to save output that still looks like it holds a secret.
+
+## Time and cost of a first run
+
+Published aggregates live in [`COSTS.md`](COSTS.md); the short version
+for planning a first round:
+
+- **Validation** is machine time only — no quota. The full container
+  battery's wall time is **not measured** in the published reports.
+  What is measured: environment setup is the ecosystem's install time
+  (seconds to ~1 minute cold, by stack) and individual gates are
+  seconds on small repositories, minutes on cold compiled stacks.
+  The first check of the first task pays the image builds; expect a
+  cold first validation to be dominated by that, and reruns to be far
+  faster. A validation that seems hung is usually a cold build, not a
+  deadlock — the scaffolded build timeout is 1,800 s.
+- **Calibration** is 6 scored attempts per task (2 agents × 3), plus
+  infra retries, run sequentially. Observed wall time per attempt is
+  **not measured** in public sources. The hard ceiling from the
+  scaffolded timeouts is 30 min for the agent plus 25 min for the
+  verifier per attempt (55 min worst case, excluding builds) — a
+  scheduling bound, not an expectation; normal attempts end far
+  sooner.
+- **Dollars per attempt are not measured** in the published reports,
+  for either agent, and this page does not guess them. What exists is
+  the spend guard on the prepaid (Radius) side: before starting each
+  prepaid run, if recorded spend in the evidence **plus the largest
+  previous charged run** would cross **US$5**, calibration stops
+  instead of starting. Read that precisely: US$5 is a *stopping
+  threshold*, not a cap — a run already started can take the total
+  past it; it is cumulative over all recorded evidence, not per task
+  or per batch; it assumes one calibrator process at a time; and the
+  subscription (Claude Code) side is not charged against it at all —
+  its cost is subscription quota and time. The limit is
+  `LIMIT_USD` in `calibrate.py` if your budget differs.
+- Human time still dominates: authoring plus calibration was on the
+  order of an hour per task end to end in the first batch
+  ([`COSTS.md`](COSTS.md)).
+
+## Troubleshooting the first stumbles
+
+| Symptom | Likely cause | Where to look / fix |
+|---|---|---|
+| `the bench is busy: <containers>` | Calibration found containers already running on the bench | `ssh "$ORL_BENCH" docker ps`; wait for them or stop them — calibration will not share the bench |
+| SSH fails instantly / `Permission denied` / host-key error | No key auth (BatchMode forbids password prompts), or the host key is not yet trusted | Connect once by hand, verify the fingerprint, install your public key; re-run the smoke check above |
+| `docker ps` permission denied on the bench | SSH user cannot use Docker | Add the user to the `docker` group (root-equivalent — dedicated bench) or fix socket permissions |
+| Image build fails at the fetch/clone step | Base image has no `git` (e.g. `-slim` images), or the bench cannot reach the target repo / registry | Pick a base image containing git (see QUICKSTART §1), check bench egress |
+| `<name> is not in the vault` | Vault directory/module missing, or the entry name differs | Check `ORL_VAULT`, that `secrets.py` provides `get_raw`/`put`, and the entry names above (or your `ORL_*_VAULT_NAME` overrides); re-run `orl save-token` for the Claude token |
+| Round stops after infra failures, or attempts repeat | The model never answered / provider outage / sandbox never came up — classified infra, retried, then stopped after >2 in one invocation | The stop message names the last failure; check provider status and bench egress to `api.anthropic.com` / `radius.pi.dev`, then rerun the same command — it resumes |
+| `the host has too little memory available` | `ORL_PVE` is set and the hypervisor reports < 13 GiB `MemAvailable` | Free host memory, or unset `ORL_PVE` if the bench is not a VM on a shared host |
+| A job seems stuck | Cold image build, or a validation job waiting on the bench lock behind a calibration attempt | On the bench: `systemctl --user status <job>` and `tail /srv/projects/agent-replay-evals/jobs/<job>/output.log`; locally the error message includes the last 3,000 characters of `output.log` when a job leaves no trial |
+| Rewards look wrong but nothing errored | The task, not the setup | `evidence/<task>/validate-<check>/…/output` holds each trial, including the verifier's `grade.json` problems list; `nop` failing means the fixed tests did not fail exactly as listed in `tests/expected.json` |
+
+Job folders on the bench (`jobs/<job>/`, with `output.log`) are
+removed after their results are collected; the durable record is the
+evidence tree in your task repository. Keep that tree private, like
+the tasks themselves.

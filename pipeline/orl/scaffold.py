@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from typing import Literal
 
 from orl.evidence import REPO
 from orl.target import RUNNERS, Target
@@ -144,21 +145,44 @@ def _git(repo: Path, *args: str) -> bytes:
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
 
 
-def _pull_request_line(subject: str) -> str:
+def _validate_pull_request(pull_request: int | None | Literal["derive"]) -> None:
+    if pull_request == "derive" or pull_request is None:
+        return
+    if (isinstance(pull_request, bool) or not isinstance(pull_request, int)
+            or not 0 < pull_request < 2**63):  # TOML integers are 64-bit
+        raise ValueError(
+            f"pull_request must be a positive integer, None, or 'derive', "
+            f"not {pull_request!r}")
+
+
+def _pull_request_line(subject: str,
+                       pull_request: int | None | Literal["derive"] = "derive") -> str:
     """The task.toml [metadata] line recording the change's PR, if any.
 
-    A trailing `(#N)` in the commit subject is the PR reference mining
-    captured, so record it as an integer instead of leaving a TODO.
-    Without one (#39: a direct commit, or a squash that dropped the
-    suffix) TOML has no null to record, so the key is omitted and a
-    comment says why: absence is a fact about the subject, not a field
-    the author forgot, and the commit recorded above it is the ground
+    An explicit `pull_request` — the mining result, passed through
+    `--pull-request` / `--no-pull-request` — wins over the subject, so
+    a candidate mined with a no-capture pattern does not acquire a PR
+    link scaffold inferred on its own. Otherwise ("derive") a trailing
+    `(#N)` in the commit subject is recorded as an integer instead of
+    leaving a TODO. With no PR to record (#39: a direct commit, or a
+    squash that dropped the suffix) TOML has no null, so the key is
+    omitted and a comment says why: absence is a fact, not a field the
+    author forgot, and the commit recorded above it is the ground
     truth. An author who knows a PR the subject does not name (or
     whose `(#N)` named an issue) edits the line by hand; re-scaffolding
     keeps the edited task.toml.
     """
+    _validate_pull_request(pull_request)
+    if isinstance(pull_request, int):
+        return f"pull_request = {pull_request}"
+    if pull_request is None:
+        return ("# No pull_request recorded for this task; the commit above "
+                "is the ground truth.\n"
+                "# Add pull_request = N here if the change came from a PR.")
     match = re.search(r"\(#([0-9]+)\)$", subject)
-    if match and 0 < int(match[1]) < 2**63:  # TOML integers are 64-bit
+    # Length before int(): thousands of digits would hit Python's
+    # decimal-conversion limit and abort scaffolding.
+    if match and len(match[1]) <= 18 and int(match[1]) > 0:
         return f"pull_request = {int(match[1])}"
     return ("# No trailing (#N) PR reference in the commit subject; the commit "
             "above is the ground truth.\n"
@@ -311,8 +335,15 @@ def common_cheats(task: Path, target: str, test: str) -> None:
 
 
 def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, tasks: Path = REPO / "tasks",
-           target: Target | None = None) -> Path:
-    """Files written by hand later (task.toml, expected.json) are kept if they exist."""
+           target: Target | None = None,
+           pull_request: int | None | Literal["derive"] = "derive") -> Path:
+    """Files written by hand later (task.toml, expected.json) are kept if they exist.
+
+    `pull_request` is the mining result to record in task.toml: an
+    integer, None for no PR, or "derive" (the default) to read a
+    trailing `(#N)` off the commit subject. See `_pull_request_line`.
+    """
+    _validate_pull_request(pull_request)  # refuse before writing anything
     sources = normalize_sources(sources)
     snapshot = _verifier_snapshot()
     not_sources = _patterns(snapshot["grade.py"][0])
@@ -379,12 +410,23 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
         artifacts = "\n".join(
             f'  {{ source = "{"/submission" if r == "." else f"/submission/{r}"}", '
             f'exclude = [{excludes}] }},' for r in roots)
-        subject = _git(repo, "log", "-1", "--format=%s", commit).decode(errors="replace").strip()
+        subject = (_git(repo, "log", "-1", "--format=%s", commit).decode(errors="replace").strip()
+                   if pull_request == "derive" else "")
         (task / "task.toml").write_text(TOML.format(name=name, commit=commit, parent=parent,
                                                    artifacts=artifacts, namespace=target.namespace,
                                                    repo_url=target.repo_url,
-                                                   pull_request=_pull_request_line(subject)))
+                                                   pull_request=_pull_request_line(subject, pull_request)))
     return task
+
+
+def _pull_request_arg(text: str) -> int:
+    try:
+        number = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a PR number: {text!r}") from None
+    if not 0 < number < 2**63:
+        raise argparse.ArgumentTypeError(f"PR number out of range: {text!r}")
+    return number
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -408,6 +450,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tasks", type=Path, metavar="DIR",
                         help="directory tasks are created in (default: <repo root>/tasks; "
                              "keep that tree private)")
+    pull_request = parser.add_mutually_exclusive_group()
+    pull_request.add_argument("--pull-request", type=_pull_request_arg, metavar="N",
+                              help="PR number to record in task.toml (the mining "
+                                   "result; default: derive from a trailing (#N) "
+                                   "in the commit subject)")
+    pull_request.add_argument("--no-pull-request", action="store_true",
+                              help="record no PR in task.toml, even if the subject "
+                                   "ends in (#N) — for a candidate mined with a "
+                                   "no-capture subject pattern")
     parser.add_argument("--runner", choices=sorted(RUNNERS),
                         help="test-runner preset written into tests/expected.json; wins "
                              "over ORL_RUNNER, while ORL_RUNNER_COMMAND / ORL_RUNNER_ENV "
@@ -417,7 +468,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _check_existing(task: Path, repo: Path, commit: str, parent: str,
-                    sources: list[str]) -> None:
+                    sources: list[str],
+                    pull_request: int | None | Literal["derive"] = "derive") -> None:
     """Refuse to re-scaffold a different revision/sources over a task.
 
     create() keeps a hand-finished task.toml/expected.json, so scaffolding
@@ -442,6 +494,18 @@ def _check_existing(task: Path, repo: Path, commit: str, parent: str,
         metadata = tomllib.loads(toml.read_text()).get("metadata", {})
     except (OSError, tomllib.TOMLDecodeError) as error:
         sys.exit(f"orl scaffold: existing {toml} does not parse: {error}")
+    if pull_request != "derive":
+        # An explicit mining result must agree with what task.toml
+        # already records; silently keeping the old value would mix
+        # two answers to "which PR is this?" in one task.
+        recorded_pr = metadata.get("pull_request")
+        matches = (recorded_pr is None if pull_request is None
+                   else type(recorded_pr) is int and recorded_pr == pull_request)
+        if not matches:
+            sys.exit(f"orl scaffold: {task} already exists with pull_request "
+                     f"{recorded_pr!r}; refusing to re-scaffold with "
+                     f"pull_request {pull_request!r} over it — pick another "
+                     "--name, edit task.toml, or remove the task")
     recorded = (metadata.get("commit"), metadata.get("parent"))
     if not any(recorded):
         return
@@ -473,11 +537,16 @@ def main(argv: list[str] | None = None) -> Path:
         parser.error(f"--repo {args.repo} is not a directory")
     tasks = args.tasks or REPO / "tasks"
     parent = args.parent or f"{args.commit}^"
+    pull_request = (None if args.no_pull_request
+                    else args.pull_request if args.pull_request is not None
+                    else "derive")
     try:
-        _check_existing(tasks / args.name, args.repo, args.commit, parent, args.sources)
+        _check_existing(tasks / args.name, args.repo, args.commit, parent, args.sources,
+                        pull_request)
         task = create(name=args.name, commit=args.commit, parent=parent,
                       sources=args.sources, repo=args.repo, tasks=tasks,
-                      target=Target.from_env(runner_preset=args.runner))
+                      target=Target.from_env(runner_preset=args.runner),
+                      pull_request=pull_request)
     except subprocess.CalledProcessError as error:
         detail = (error.stderr or b"").decode(errors="replace").strip()
         first = detail.splitlines()[0] if detail else str(error)

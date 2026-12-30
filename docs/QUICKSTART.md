@@ -222,7 +222,10 @@ hand-finished files; a different commit under an existing `--name` is
 refused. `task.toml` records `pull_request` as an integer when the
 commit subject ends in `(#N)`; without one the key is omitted and a
 comment records the absence — add the key by hand if the change came
-from a PR the subject does not name. The test-runner preset
+from a PR the subject does not name. `--pull-request N` /
+`--no-pull-request` record the mining result instead of deriving it
+from the subject, so a candidate mined with a no-capture pattern does
+not acquire a PR link scaffold inferred on its own. The test-runner preset
 comes from `ORL_RUNNER` (above); `--runner <preset>` overrides it for
 one scaffold, with `ORL_RUNNER_COMMAND` / `ORL_RUNNER_ENV` still
 layering on top. `orl scaffold --help` lists every option.

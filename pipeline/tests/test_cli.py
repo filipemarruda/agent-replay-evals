@@ -56,7 +56,8 @@ def test_help_lists_scaffold_and_its_options(capsys):
         cli.main(["scaffold", "--help"])
     assert exit.value.code == 0
     out = capsys.readouterr().out
-    for option in ("--name", "--sources", "--repo", "--parent", "--tasks", "--runner"):
+    for option in ("--name", "--sources", "--repo", "--parent", "--tasks", "--runner",
+                   "--pull-request", "--no-pull-request"):
         assert option in out
 
 
@@ -67,6 +68,7 @@ def test_parse_args_defaults_and_repeated_sources():
     assert args.commit == "abc123" and args.name == "demo"
     assert args.sources == ["src/*", "lib/*"]
     assert args.parent is None and args.tasks is None and args.runner is None
+    assert args.pull_request is None and args.no_pull_request is False
 
 
 def test_scaffold_via_cli_creates_the_task(repo, tmp_path, capsys):
@@ -265,3 +267,34 @@ def test_scaffold_without_suites_warns(repo, tmp_path, capsys):
     args[0] = third
     scaffold.main(args)
     assert "no suites" in capsys.readouterr().err
+
+
+def test_pull_request_flags_record_the_mining_result(repo, tmp_path):
+    # The fixture subject is "x" (no suffix): an explicit number is
+    # recorded, and --no-pull-request records the absence.
+    task = scaffold.main(argv(repo, tmp_path, "--pull-request", "9"))
+    metadata = tomllib.loads((task / "task.toml").read_text())["metadata"]
+    assert metadata["pull_request"] == 9
+    task = scaffold.main(argv(repo, tmp_path, "--no-pull-request", name="demo-none"))
+    text = (task / "task.toml").read_text()
+    assert "pull_request" not in tomllib.loads(text)["metadata"]
+    assert "No pull_request recorded" in text
+
+
+@pytest.mark.parametrize("extra", [
+    ["--pull-request", "9", "--no-pull-request"],
+    ["--pull-request", "0"],
+    ["--pull-request", "nine"],
+])
+def test_bad_pull_request_flags_exit_with_usage(repo, tmp_path, extra):
+    with pytest.raises(SystemExit) as exit:
+        scaffold.main(argv(repo, tmp_path, *extra))
+    assert exit.value.code == 2
+
+
+def test_rescaffolding_with_a_different_pull_request_is_refused(repo, tmp_path):
+    scaffold.main(argv(repo, tmp_path, "--no-pull-request"))
+    scaffold.main(argv(repo, tmp_path, "--no-pull-request"))  # same: rerun is fine
+    with pytest.raises(SystemExit) as exit:
+        scaffold.main(argv(repo, tmp_path, "--pull-request", "9"))
+    assert "already exists with pull_request" in str(exit.value.code)

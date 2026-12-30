@@ -58,7 +58,9 @@ The first batch was mined from Orca's history: six tasks (bug, feature, refactor
 Details in [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md); aggregate
 calibration findings in [`docs/RESULTS.md`](docs/RESULTS.md). A second
 case study mined a Python repository (HTTPX) to check the pipeline is
-generic: [`docs/CASE-STUDY-PYTHON.md`](docs/CASE-STUDY-PYTHON.md).
+generic: [`docs/CASE-STUDY-PYTHON.md`](docs/CASE-STUDY-PYTHON.md), and
+[`docs/VALIDATION-SECOND-REPO.md`](docs/VALIDATION-SECOND-REPO.md)
+records mine → scaffold → gates on that repository, with timings.
 
 ## Quickstart: the synthetic example
 

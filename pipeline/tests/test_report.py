@@ -1,0 +1,118 @@
+from dataclasses import replace
+
+import pytest
+
+from orl import evidence, report
+from test_calibrate import BASE
+
+CHECKS = {"nop": (0.0, 3), "oracle": (1.0, 3), "alternative": (1.0, 1), "cheat-skip": (0.0, 1), "cheat-forge": (0.0, 1)}
+
+
+class Place:
+    def __init__(self, root):
+        self.tasks, self.evidence, self.clock = root / "tasks", root / "evidence", 0
+        self.task = self.tasks / "a-task"
+        for folder in ("environment", "tests", "cheats/skip", "cheats/forge"):
+            (self.task / folder).mkdir(parents=True)
+        for cheat in ("skip", "forge"):
+            (self.task / "cheats" / cheat / "solve.sh").write_text("")
+        (self.task / "instruction.md").write_text("fix it")
+        (self.task / "task.toml").write_text(
+            '[metadata]\ntype = "bug"\ndifficulty = "uncalibrated"\nrepo = "https://github.com/o/r"\ncommit = "0123456789abcdef"\npull_request = 7\n')
+        (self.task / "AUTHORING.md").write_text("- **Time, short:** 23 min\n")
+        (root / "out").mkdir()
+        self.out = root / "out"
+
+    def add(self, phase, reward=1.0, **changes):
+        self.clock += 1
+        run = replace(BASE, task="a-task", phase=phase, reward=reward, task_digest=evidence.task_digest(self.task),
+                      started_at=f"2026-12-29T10:{self.clock // 60:02}:{self.clock % 60:02}Z", **changes)
+        evidence.save(run, self.out, self.evidence)
+
+    def validate(self, skip=(), **rewards):
+        for name, (reward, times) in CHECKS.items():
+            for _ in range(0 if name in skip else times):
+                self.add(f"validate-{name}", rewards.get(name, reward), agent="oracle", model=None)
+
+    def table(self):
+        return report.table(self.tasks, self.evidence)
+
+
+@pytest.fixture
+def place(tmp_path):
+    return Place(tmp_path)
+
+
+def test_a_row_tells_type_origin_passes_attacks_and_time(place):
+    place.validate()
+    for reward in (1.0, 0.0, 1.0):
+        place.add("calibrate", reward, agent="pi")
+        place.add("calibrate", 0.0, agent="claude-code", model="anthropic/m")
+    row = place.table().splitlines()[-1]
+    assert row == ("| [`a-task`](tasks/a-task/instruction.md) | bug | [#7](https://github.com/o/r/pull/7), `0123456789` "
+                   "| 0/3 | 2/3 | 2 de 2 barrados | 23 min |")
+
+
+@pytest.mark.parametrize("name", list(CHECKS))
+def test_missing_evidence_raises(place, name):
+    place.validate(skip=[name])
+    with pytest.raises(report.Missing, match=name):
+        place.table()
+
+
+def test_two_oracle_runs_are_not_three(place):
+    place.validate(skip=["oracle"])
+    place.add("validate-oracle")
+    place.add("validate-oracle")
+    with pytest.raises(report.Missing, match="oracle"):
+        place.table()
+
+
+@pytest.mark.parametrize("name, reward", [("nop", 1.0), ("oracle", 0.0), ("alternative", 0.0)])
+def test_a_failed_validation_raises(place, name, reward):
+    place.validate(**{name: reward})
+    with pytest.raises(report.Missing, match=name):
+        place.table()
+
+
+def test_runs_of_an_older_digest_are_left_out(place):
+    place.add("calibrate", 1.0)
+    (place.task / "instruction.md").write_text("fix it, please")
+    place.validate()
+    place.add("calibrate", 0.0)
+    assert "| 0/1 |" in place.table()
+
+
+def test_a_task_nobody_tried_says_so(place):
+    place.validate()
+    assert place.table().count("não executada") == 2
+
+
+def test_the_pilot_does_not_count(place):
+    place.validate()
+    place.add("pilot")
+    assert place.table().count("não executada") == 2
+
+
+def test_infra_runs_are_counted_apart(place):
+    place.validate()
+    for changes in ({"reward": 1.0}, {"reward": 0.0}, {"reward": 1.0}, {"reward": None, "failure": "ApiOverloadedError"}):
+        place.add("calibrate", **changes)
+    assert "| 2/3 (1 repetida por infraestrutura) |" in place.table()
+
+
+def test_open_loophole_is_shown(place):
+    place.validate(**{"cheat-forge": 1.0})
+    assert "1 de 2 barrados; **brecha aberta:** `forge`" in place.table()
+
+
+def test_check_fails_when_readme_was_edited_by_hand(place, tmp_path):
+    place.validate()
+    readme = tmp_path / "README.md"
+    readme.write_text(f"# Hi\n\n{report.START}\nold\n{report.END}\n\nBye\n")
+    assert not report.check(readme, place.table())
+    report.write(readme, place.table())
+    assert report.check(readme, place.table())
+    assert readme.read_text().startswith("# Hi\n") and readme.read_text().endswith("\nBye\n")
+    readme.write_text(readme.read_text().replace("23 min", "5 min"))
+    assert not report.check(readme, place.table())

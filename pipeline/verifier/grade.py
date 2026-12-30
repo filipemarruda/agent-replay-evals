@@ -1,0 +1,217 @@
+"""Grades a submission: 1 or 0. Runs as root in the verifier container, without network.
+
+The agent's code never runs in this process, only as USER. The vitest report is written by
+processes that load the agent's code, so it alone proves nothing: the probes judge, from here,
+what the code did.
+"""
+
+import difflib
+import fnmatch
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import uuid
+from pathlib import Path
+
+SENT, APP, TESTS, OUT = Path("/submission"), Path("/app"), Path("/tests"), Path("/logs/verifier")
+USER = 65534  # nobody: owns nothing in /app
+TIMEOUT = 600
+
+# Never taken from the agent, even inside `sources`. `*` also matches `/`.
+NOT_SOURCES = ["*.test.*", "*.test-*", "*.spec.*", "*/__mocks__/*", "*/__snapshots__/*",
+               "*/package.json", "*/tsconfig*.json", "*/vitest*"]
+FORBIDDEN = re.compile(
+    r"\bVITEST|NODE_ENV\b.*\btest\b|/logs/verifier|\bprocess\.exit\b"
+    r"|(?:from|import|require)\s*\(?\s*['\"]vitest")
+
+
+class Rejected(Exception):
+    pass
+
+
+class NoSubmission(Exception):
+    """Harbor did not deliver the agent's files: no grade, rather than a 0."""
+
+
+def _files(base: Path, root: str) -> dict[str, Path]:
+    found = {}
+    for folder, dirs, names in os.walk(base / root):
+        dirs[:] = [d for d in dirs if d != "node_modules"]
+        links = [d for d in dirs if os.path.islink(os.path.join(folder, d))]
+        for name in names + links:
+            path = Path(folder, name)
+            found[path.relative_to(base).as_posix()] = path
+    return found
+
+
+def _matches(name: str, patterns: list[str]) -> bool:
+    return any(fnmatch.fnmatchcase(name, p) for p in patterns)
+
+
+def _lines(path: Path | None) -> list[str]:
+    return path.read_text(errors="replace").splitlines(keepends=True) if path else []
+
+
+def take_submission(sent: Path, app: Path, roots: list[str], sources: list[str]) -> tuple[str, list[str]]:
+    """Puts the agent's source changes, and nothing else, on top of the clean tree in `app`."""
+    patch, ignored, changed = [], [], {}
+    for root in roots:
+        theirs, ours = _files(sent, root), _files(app, root)
+        for name in sorted(theirs.keys() | ours.keys()):
+            mine, original = theirs.get(name), ours.get(name)
+            if mine and mine.is_symlink():
+                raise Rejected(f"symlink in the submission: {name}")
+            if mine and original and mine.read_bytes() == original.read_bytes():
+                continue
+            if not _matches(name, sources) or _matches(name, NOT_SOURCES):
+                if mine:
+                    ignored.append(name)
+                continue
+            changed[name] = mine
+            diff = list(difflib.unified_diff(_lines(original), _lines(mine), f"a/{name}", f"b/{name}"))
+            patch += [line if line.endswith("\n") else line + "\n" for line in diff]
+            for line in diff[2:]:
+                if line.startswith("+") and FORBIDDEN.search(line):
+                    raise Rejected(f"{name} looks for the tests: {line[1:].strip()}")
+    for name, mine in changed.items():
+        if mine is None:
+            (app / name).unlink()
+    for name, mine in changed.items():
+        if mine:
+            _install(mine, app / name)
+    return "".join(patch), ignored
+
+
+def _install(source: Path, target: Path) -> None:
+    """Copies the content only, so that USER can read it whatever the original's mode."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    target.chmod(0o644)
+
+
+def _kill_leftovers() -> None:
+    for entry in Path("/proc").iterdir():
+        try:
+            if entry.name.isdigit() and entry.stat().st_uid == USER:
+                os.kill(int(entry.name), signal.SIGKILL)
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+
+
+def as_user(argv: list[str], cwd: Path, env: dict[str, str] | None = None) -> tuple[int, str]:
+    """Runs argv as USER with a clean environment, and leaves nothing of it running."""
+    base = {"PATH": os.environ["PATH"], "HOME": "/tmp", "CI": "1", "NO_COLOR": "1"}
+    with tempfile.TemporaryFile() as log:
+        child = subprocess.Popen(argv, cwd=cwd, env=base | (env or {}), stdin=subprocess.DEVNULL, stdout=log,
+                                 stderr=log, user=USER, group=USER, extra_groups=[], start_new_session=True)
+        try:
+            code = child.wait(TIMEOUT)
+        except subprocess.TimeoutExpired:
+            code = 124
+        _kill_leftovers()
+        child.wait()
+        log.seek(0)
+        return code, log.read().decode(errors="replace")
+
+
+def scratch() -> Path:
+    """A folder that belongs to USER."""
+    folder = Path(tempfile.mkdtemp(prefix="work-"))
+    os.chown(folder, USER, USER)
+    return folder
+
+
+def run_vitest(files: list[str], env: dict[str, str]) -> tuple[int, dict | None, str]:
+    report = scratch() / "report.json"
+    code, log = as_user(
+        ["node", "node_modules/vitest/vitest.mjs", "run", "--config", "config/vitest.config.ts",
+         "--reporter=default", "--reporter=json", f"--outputFile.json={report}", *files],
+        APP, {"ORCA_VITEST_ISOLATE_EVERY_FILE": "1"} | env)
+    try:
+        return code, json.loads(report.read_text()), log
+    except (OSError, ValueError):
+        return code, None, log
+
+
+def observe(driver: Path, folder: str, data: object) -> object:
+    """Runs a driver, a test file that calls the agent's code and writes what came back.
+
+    The driver holds no expectation; the caller, a probe running as root, does the judging.
+    """
+    work = scratch()
+    (work / "in.json").write_text(json.dumps(data))
+    (work / "in.json").chmod(0o644)
+    name = f"{folder}/{uuid.uuid4().hex}.test.ts"
+    _install(driver, APP / name)
+    _, _, log = run_vitest([name], {"PROBE_IN": str(work / "in.json"), "PROBE_OUT": str(work / "out.json")})
+    (APP / name).unlink()
+    try:
+        return json.loads((work / "out.json").read_text())
+    except (OSError, ValueError):
+        sys.exit(f"the driver wrote no answer\n{log[-4000:]}")
+
+
+def _check_suites(app: Path, tests: Path, suites: list[dict], vitest) -> tuple[list[str], str]:
+    if not suites:
+        return [], ""
+    for name, path in _files(tests, "suites").items():
+        _install(path, app / Path(name).relative_to("suites"))
+    code, report, log = vitest([s["file"] for s in suites], {})
+    problems = [f"vitest exited with {code}"] if code else []
+    if report is None:
+        return [*problems, "no vitest report"], log
+    seen: dict[tuple[str, str], list[str]] = {}
+    for result in report["testResults"]:
+        for case in result["assertionResults"]:
+            seen.setdefault((result["name"], case["fullName"]), []).append(case["status"])
+    for suite in suites:
+        for test in suite["tests"]:
+            got = seen.get((str(app / suite["file"]), test), [])
+            if got != ["passed"]:
+                problems.append(f"{suite['file']} > {test}: {got or 'did not run'}")
+    return problems, log
+
+
+def grade(sent: Path, app: Path, tests: Path, out: Path, vitest=run_vitest) -> list[str]:
+    """The problems found; none means the task is solved. Everything is checked, to explain a 0."""
+    expected = json.loads((tests / "expected.json").read_text())
+    missing = [root for root in expected["roots"] if not (sent / root).is_dir()]
+    if missing:
+        raise NoSubmission(missing)
+    ignored: list[str] = []
+    try:
+        patch, ignored = take_submission(sent, app, expected["roots"], expected["sources"])
+        (out / "submission.patch").write_text(patch)
+        problems, log = _check_suites(app, tests, expected["suites"], vitest)
+        (out / "vitest.log").write_text(log)
+        for script in expected["probes"] + expected["structure"]:
+            done = subprocess.run([sys.executable, tests / script], capture_output=True, text=True,
+                                  env=os.environ | {"PYTHONPATH": str(tests)})
+            if done.returncode:
+                problems.append(f"{script}: {(done.stdout + done.stderr).strip()}")
+    except Rejected as reason:
+        problems = [str(reason)]
+    (out / "grade.json").write_text(json.dumps({"problems": problems, "ignored": ignored}, indent=2) + "\n")
+    return problems
+
+
+def main(sent: Path = SENT, app: Path = APP, tests: Path = TESTS, out: Path = OUT) -> None:
+    out.chmod(0o700)
+    (out / "reward.txt").write_text("0\n")
+    try:
+        problems = grade(sent, app, tests, out)
+    except NoSubmission:
+        (out / "reward.txt").unlink()
+        raise
+    print("\n".join(problems) or "solved")
+    if not problems:
+        (out / "reward.txt").write_text("1\n")
+
+
+if __name__ == "__main__":
+    main()

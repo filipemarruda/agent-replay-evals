@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+config.toml
+*.local.toml
+.venv/
+__pycache__/
+.pytest_cache/
+jobs/
+evidence/
+tasks/
+.variants/
+.superpowers/

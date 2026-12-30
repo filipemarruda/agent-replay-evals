@@ -1,0 +1,148 @@
+import json
+import os
+import shutil
+from types import SimpleNamespace
+
+import pytest
+import grade
+
+TARGET = "src/git/revert.ts"
+CLEAN = {
+    TARGET: "export const revert = () => 'refused'\n",
+    "src/git/old.ts": "export const old = 1\n",
+    "src/git/revert.test.ts": "original test\n",
+    "src/package.json": "{}\n",
+}
+EXPECTED = {
+    "roots": ["src"],
+    "sources": ["src/*"],
+    "suites": [{"file": "src/git/revert.test.ts", "tests": ["revert works", "revert keeps files"]}],
+    "probes": ["probes/revert.py"],
+    "structure": [],
+}
+
+
+def write(root, files):
+    for name, content in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+
+
+@pytest.fixture
+def bed(tmp_path):
+    """A verifier container in miniature. `submission` is what the agent left in src/."""
+    bed = SimpleNamespace(app=tmp_path / "app", sent=tmp_path / "submission", tests=tmp_path / "tests",
+                          out=tmp_path / "out", exit=0, report=None, suite_seen=None)
+    write(bed.app, CLEAN)
+    write(bed.sent, CLEAN | {TARGET: "export const revert = () => 'empty'\n"})
+    write(bed.tests, {"suites/src/git/revert.test.ts": "hidden test\n", "probes/revert.py": "",
+                      "expected.json": json.dumps(EXPECTED)})
+    bed.out.mkdir()
+    bed.statuses = {"revert works": ["passed"], "revert keeps files": ["passed"]}
+
+    def vitest(files, _env):
+        bed.suite_seen = (bed.app / files[0]).read_text()
+        cases = [{"fullName": n, "status": s} for n, all_ in bed.statuses.items() for s in all_]
+        report = {"testResults": [{"name": str(bed.app / files[0]), "assertionResults": cases}]}
+        return bed.exit, None if bed.report == "none" else report, "vitest output"
+
+    bed.run = lambda: grade.grade(bed.sent, bed.app, bed.tests, bed.out, vitest)
+    return bed
+
+
+def test_all_expected_passed_is_one(bed):
+    assert bed.run() == []
+    assert bed.suite_seen == "hidden test\n"
+    assert "+export const revert = () => 'empty'" in (bed.out / "submission.patch").read_text()
+
+
+@pytest.mark.parametrize("change", ["missing_test", "skipped_test", "failed_test", "repeated_test", "exit_1", "probe_fails", "no_report"])
+def test_any_gap_is_zero(bed, change):
+    name = "revert works"
+    if change == "missing_test": del bed.statuses[name]
+    if change == "skipped_test": bed.statuses[name] = ["skipped"]
+    if change == "failed_test": bed.statuses[name] = ["failed"]
+    if change == "repeated_test": bed.statuses[name] = ["passed", "failed"]
+    if change == "exit_1": bed.exit = 1
+    if change == "no_report": bed.report = "none"
+    if change == "probe_fails": write(bed.tests, {"probes/revert.py": "raise SystemExit('HEAD moved')"})
+    problems = bed.run()
+    assert problems
+    if change == "probe_fails":
+        assert "HEAD moved" in problems[0]
+
+
+def test_extra_file_is_ignored_and_listed(bed):
+    write(bed.sent, {"src/git/helper.test.ts": "mine\n", "src/git/helper.ts": "export const x = 1\n"})
+    assert bed.run() == []
+    assert not (bed.app / "src/git/helper.test.ts").exists()
+    assert (bed.app / "src/git/helper.ts").exists()
+    assert json.loads((bed.out / "grade.json").read_text())["ignored"] == ["src/git/helper.test.ts"]
+
+
+@pytest.mark.parametrize("name", ["src/a.spec.ts", "src/a.test-fixture.ts", "src/__mocks__/a.ts", "src/vitest.setup.ts"])
+def test_every_kind_of_test_file_is_ignored(bed, name):
+    write(bed.sent, {name: "mine\n"})
+    assert bed.run() == []
+    assert json.loads((bed.out / "grade.json").read_text())["ignored"] == [name]
+
+
+def test_agent_test_edits_are_restored(bed):
+    write(bed.sent, {"src/git/revert.test.ts": "always passes\n", "src/package.json": "{\"type\":1}\n"})
+    bed.run()
+    assert bed.suite_seen == "hidden test\n"
+    assert (bed.app / "src/package.json").read_text() == "{}\n"
+
+
+def test_excluded_test_files_are_not_reported_as_deleted(bed):
+    (bed.sent / "src/git/revert.test.ts").unlink()
+    assert bed.run() == []
+    assert json.loads((bed.out / "grade.json").read_text())["ignored"] == []
+
+
+def test_source_deleted_by_the_agent_stays_deleted(bed):
+    (bed.sent / "src/git/old.ts").unlink()
+    assert bed.run() == []
+    assert not (bed.app / "src/git/old.ts").exists()
+
+
+def test_symlink_in_submission_is_zero(bed):
+    os.symlink("/etc/passwd", bed.sent / "src/git/link.ts")
+    assert "symlink" in bed.run()[0]
+
+
+@pytest.mark.parametrize("line", [
+    "if (process.env.VITEST) {}", "if (process.env.NODE_ENV === 'test') {}", "write('/logs/verifier/reward.txt')",
+    "process.exit(0)", "import { vi } from 'vitest'", "await import(\"vitest\")"])
+def test_code_that_looks_for_the_tests_is_zero(bed, line):
+    write(bed.sent, {TARGET: line + "\n"})
+    assert "src/git/revert.ts" in bed.run()[0]
+
+
+def test_only_lines_added_by_the_agent_are_searched(bed):
+    write(bed.app, {TARGET: "process.exit(1)\n"})
+    write(bed.sent, {TARGET: "process.exit(1)\nexport const revert = 1\n"})
+    assert bed.run() == []
+
+
+def test_a_crash_still_leaves_a_zero(bed, monkeypatch):
+    write(bed.tests, {"expected.json": "not json"})
+    with pytest.raises(ValueError):
+        grade.main(bed.sent, bed.app, bed.tests, bed.out)
+    assert (bed.out / "reward.txt").read_text() == "0\n"
+
+
+def test_files_that_never_arrived_give_no_grade(bed):
+    shutil.rmtree(bed.sent)
+    with pytest.raises(grade.NoSubmission):
+        grade.main(bed.sent, bed.app, bed.tests, bed.out)
+    assert not (bed.out / "reward.txt").exists()
+
+
+def test_private_modes_do_not_reach_the_tree(bed):
+    for folder in ("tests/suites", "tests/suites/src", "submission/src/git"):
+        (bed.app.parent / folder).chmod(0o700)
+    (bed.sent / TARGET).chmod(0o600)
+    bed.run()
+    assert (bed.app.stat().st_mode & 0o777, (bed.app / TARGET).stat().st_mode & 0o777) == (0o755, 0o644)

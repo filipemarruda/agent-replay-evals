@@ -58,7 +58,7 @@ packages = ["orl"]
 "verifier/test.sh" = "orl/verifier/test.sh"
 
 [tool.uv]
-dev-dependencies = ["pytest>=8", "pytest-cov>=6"]
+dev-dependencies = ["pytest>=8", "pytest-cov>=6", "pyyaml>=6"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

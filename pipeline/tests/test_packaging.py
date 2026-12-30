@@ -57,20 +57,43 @@ def test_pipeline_license_matches_repository_license() -> None:
 
 
 def test_publish_workflow_is_inert_and_tokenless() -> None:
-    workflow = (ROOT / ".github/workflows/publish.yml").read_text()
-    # Trusted publishing only: OIDC permission, the official action, and
-    # no credential of any kind.
-    assert "id-token: write" in workflow
-    assert "pypa/gh-action-pypi-publish" in workflow
-    for forbidden in ("password", "secrets.", "TWINE_", "api-token"):
-        assert forbidden not in workflow, forbidden
+    import yaml
+
+    raw = (ROOT / ".github/workflows/publish.yml").read_text()
+    workflow = yaml.safe_load(raw)
+    # PyYAML reads the bare `on:` key as boolean True (YAML 1.1).
+    triggers = workflow.get("on", workflow.get(True))
     # Only a published release or a manual dispatch can fire it — never a
-    # push or a pull request.
-    assert "release:" in workflow
-    assert "workflow_dispatch:" in workflow
-    assert "push:" not in workflow
-    assert "pull_request:" not in workflow
-    # The environment names are the contract with the PyPI pending
+    # push or a pull request, and a mere created/drafted release cannot.
+    assert set(triggers) == {"release", "workflow_dispatch"}
+    assert triggers["release"] == {"types": ["published"]}
+    target = triggers["workflow_dispatch"]["inputs"]["target"]
+    assert target["options"] == ["testpypi", "pypi"]
+    assert target["default"] == "testpypi"
+
+    job = workflow["jobs"]["publish"]
+    # The environment name is the contract with the PyPI pending
     # publisher configuration (docs/PUBLISHING.md).
-    assert "inputs.target || 'pypi'" in workflow
-    assert "https://test.pypi.org/legacy/" in workflow
+    assert job["environment"] == "${{ inputs.target || 'pypi' }}"
+    # Trusted publishing only: OIDC permission and nothing else, no
+    # credential of any kind anywhere in the workflow.
+    assert job["permissions"] == {"id-token": "write"}
+    for forbidden in ("password", "secrets.", "TWINE_", "api-token"):
+        assert forbidden not in raw, forbidden
+
+    steps = job["steps"]
+    publish_steps = [
+        s for s in steps if str(s.get("uses", "")).startswith("pypa/gh-action-pypi-publish")
+    ]
+    assert len(publish_steps) == 2
+    by_condition = {s["if"]: s for s in publish_steps}
+    testpypi = by_condition["inputs.target == 'testpypi'"]
+    assert testpypi["with"]["repository-url"] == "https://test.pypi.org/legacy/"
+    pypi = by_condition["inputs.target != 'testpypi'"]
+    assert "repository-url" not in pypi["with"]
+    # Build, check, and upload must agree on one absolute dist directory:
+    # a relative --out-dir resolves inside pipeline/ (uv --directory).
+    runs = [s.get("run", "") for s in steps]
+    assert any('--out-dir "$GITHUB_WORKSPACE/dist"' in r for r in runs)
+    assert any('twine check "$GITHUB_WORKSPACE"/dist/*' in r for r in runs)
+    assert all(s["with"]["packages-dir"] == "dist" for s in publish_steps)

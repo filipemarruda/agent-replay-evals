@@ -65,6 +65,7 @@ does not match `version` in `pipeline/pyproject.toml`, and uploads via
 ## Local build check (what CI runs)
 
 ```bash
-uv build --directory pipeline --out-dir dist
+# Absolute out-dir: a relative one resolves inside pipeline/.
+uv build --directory pipeline --out-dir "$PWD/dist"
 uvx twine check dist/*
 ```

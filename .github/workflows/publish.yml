@@ -45,9 +45,11 @@ jobs:
           fi
           echo "publishing version $version"
       - name: Build sdist and wheel
-        run: uv build --directory pipeline --out-dir dist
+        # Absolute out-dir: a relative one resolves inside pipeline/,
+        # while the check and upload steps read $GITHUB_WORKSPACE/dist.
+        run: uv build --directory pipeline --out-dir "$GITHUB_WORKSPACE/dist"
       - name: Check distribution metadata
-        run: uvx twine check dist/*
+        run: uvx twine check "$GITHUB_WORKSPACE"/dist/*
       - name: Publish to TestPyPI
         if: inputs.target == 'testpypi'
         uses: pypa/gh-action-pypi-publish@release/v1

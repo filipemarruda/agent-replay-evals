@@ -54,7 +54,9 @@ def fails_as_expected(trial: Path, expected: dict) -> bool:
     text = "\n".join(problems)
     wanted = {f"{s['file']} > {t}: ['failed']" for s in expected["suites"] for t in s["fixed"]}
     failed_tests = {p for p in problems if " > " in p.split("\n")[0] and p.startswith(tuple(s["file"] for s in expected["suites"]))}
-    broken = ("did not run", "no vitest report", "wrote no answer", "setup failed", "unusable answer")
+    # "no vitest report" is the pre-runner-preset wording, kept for old evidence.
+    broken = ("did not run", "no runner report", "no vitest report",
+              "wrote no answer", "setup failed", "unusable answer")
     return bool(wanted) and failed_tests == wanted and not any(b in text for b in broken)
 
 

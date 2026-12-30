@@ -83,6 +83,8 @@ def test_mine_scaffold_validate_end_to_end(tmp_path):
     expected = json.loads((task / "tests" / "expected.json").read_text())
     assert expected["roots"] == ["src"]
     assert [s["file"] for s in expected["suites"]] == ["src/test_pricing.py"]
+    # Python suites scaffold a pytest runner, not the Vitest default (#27).
+    assert expected["runner"]["command"][:3] == ["python", "-m", "pytest"]
     assert "test_total_never_negative" in (
         task / "tests" / "suites" / "src" / "test_pricing.py").read_text()
     assert "fixture-clamp" in (task / "task.toml").read_text()

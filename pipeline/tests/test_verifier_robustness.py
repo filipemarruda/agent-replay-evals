@@ -700,3 +700,14 @@ def test_fuzzed_reward_outcomes(tmp_path, monkeypatch):
         assert (reward == "1\n") == (problems == [])
         if reward == "1\n":  # a fuzzed pass must be a real pass
             assert code == 0 and report is PASSING
+
+
+def test_deeply_nested_junit_counts(tmp_path):
+    depth = 2000
+    text = ("<testsuites>" + '<testsuite tests="1" failures="0">' * depth
+            + '<testcase classname="t" name="test_x" file="t.py" />'
+            + "</testsuite>" * depth + "</testsuites>")
+    report = grade._parse_report(text, tmp_path)
+    assert report["testResults"][0]["assertionResults"][0]["status"] == "passed"
+    lying = text.replace('<testsuite tests="1"', '<testsuite tests="2"', 1)
+    assert grade._parse_report(lying, tmp_path) is None

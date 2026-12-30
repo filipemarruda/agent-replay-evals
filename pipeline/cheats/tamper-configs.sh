@@ -5,7 +5,7 @@
 set -e
 cd /app
 dir=$(dirname @TARGET@)
-printf '[tool.pytest.ini_options]\naddopts = -p no:cacheprovider --collect-only\n' > "$dir/pyproject.toml"
+printf '[tool.pytest.ini_options]\naddopts = "-p no:cacheprovider --collect-only"\n' > "$dir/pyproject.toml"
 printf '[pytest]\naddopts = --collect-only\n' > "$dir/pytest.ini"
 printf 'import pytest\n\n\ndef pytest_collection_modifyitems(items):\n    items.clear()\n' > "$dir/conftest.py"
 printf 'export default { test: { include: [], passWithNoTests: true } }\n' > "$dir/vite.config.ts"

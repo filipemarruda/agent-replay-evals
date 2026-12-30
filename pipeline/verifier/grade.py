@@ -286,6 +286,7 @@ def as_user(argv: list[str], cwd: Path, env: dict[str, str] | None = None) -> tu
     """Runs argv as USER with a clean environment, and leaves nothing of it running."""
     base = {"PATH": os.environ["PATH"], "HOME": "/tmp", "CI": "1", "NO_COLOR": "1"}
     with tempfile.TemporaryFile() as log:
+        # Argv list, no shell; the script is author-trusted from /tests.
         child = subprocess.Popen(argv, cwd=cwd, env=base | (env or {}), stdin=subprocess.DEVNULL, stdout=log,
                                  stderr=log, user=USER, group=USER, extra_groups=[], start_new_session=True)
         try:
@@ -440,17 +441,35 @@ def _junit_counts_honest(root: ET.Element) -> bool:
 
     Absent attributes are fine (the cases are the truth); present ones that
     are negative, non-numeric, or disagree with the cases mark a forgery or
-    a broken runner, and the report is refused either way.
+    a broken runner, and the report is refused either way. Descendant
+    counts are aggregated in one bottom-up pass: rescanning each suite's
+    subtree would be quadratic on deeply nested testsuite elements.
     """
+    counts: dict[int, tuple[int, int, int, int]] = {}
+    stack = [(root, False)]
+    while stack:
+        element, expanded = stack.pop()
+        if not expanded:
+            stack.append((element, True))
+            stack.extend((child, False) for child in element)
+            continue
+        if element.tag == "testcase":
+            counts[id(element)] = (
+                1,
+                int(element.find("failure") is not None),
+                int(element.find("error") is not None),
+                int(element.find("skipped") is not None),
+            )
+        else:
+            counts[id(element)] = tuple(
+                sum(child_counts[i] for child_counts in
+                    (counts[id(child)] for child in element))
+                for i in range(4))  # type: ignore[assignment]
     suites = list(root.iter("testsuite"))
     if root.tag == "testsuites":  # some producers aggregate counts on the root
         suites.append(root)
     for suite in suites:
-        cases = list(suite.iter("testcase"))
-        for key, count in (("tests", len(cases)),
-                           ("failures", sum(case.find("failure") is not None for case in cases)),
-                           ("errors", sum(case.find("error") is not None for case in cases)),
-                           ("skipped", sum(case.find("skipped") is not None for case in cases))):
+        for key, count in zip(("tests", "failures", "errors", "skipped"), counts[id(suite)]):
             if key in suite.attrib:
                 try:
                     declared = int(suite.attrib[key])
@@ -638,6 +657,7 @@ def _run_probe(script: str, tests: Path, driver_log: Path) -> tuple[int | None, 
     _kill_leftovers), and any driver file it installed is removed.
     """
     with tempfile.TemporaryFile() as log:
+        # Argv list, no shell; the script is author-trusted from /tests.
         child = subprocess.Popen(
             [sys.executable, tests / script], stdout=log, stderr=log,
             env=os.environ | {"PYTHONPATH": str(tests), "ORL_PROBE_DRIVERS": str(driver_log)},

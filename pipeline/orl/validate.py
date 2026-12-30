@@ -96,7 +96,7 @@ def fails_as_expected(trial: Path, expected: dict) -> bool:
     return bool(wanted) and failed_tests == wanted and not any(b in text for b in broken)
 
 
-def _variant_digest(task: Path, step: tuple) -> str:
+def variant_digest(task: Path, step: tuple) -> str:
     """Fingerprint of the effective solution/ a check runs with.
 
     A variant copies its folder *over* the original solution/, so an
@@ -104,22 +104,17 @@ def _variant_digest(task: Path, step: tuple) -> str:
     patch changes, even though the attack folder did not. Hash the
     overlay — original files, replaced by variant files of the same
     path — or a changed attack would stay cached. nop runs no solution
-    at all, so its digest is the empty folder's.
+    at all, so its digest is the empty folder's. Public because
+    report.py must apply the same filter to saved runs.
     """
     import hashlib
 
     name, _agent, _expected, _attempts, solution = step
     if name == "nop":
         return evidence.folder_digest(None)
-    layers = [task / "solution"] if name == "oracle" else [task / "solution", solution]
-    files: dict[str, tuple[str, str]] = {}
-    for layer in layers:
-        if layer is None or not layer.exists():
-            continue
-        for path in sorted(p for p in layer.rglob("*") if p.is_symlink() or p.is_file()):
-            data = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
-            files[path.relative_to(layer).as_posix()] = (
-                oct(path.lstat().st_mode & 0o777), hashlib.sha256(data).hexdigest())
+    files = evidence.folder_entries(task / "solution")
+    if name != "oracle":
+        files.update(evidence.folder_entries(solution))
     digest = hashlib.sha256()
     for rel, (mode, content) in sorted(files.items()):
         digest.update(f"{rel}\0{mode}\0{content}\n".encode())
@@ -140,11 +135,12 @@ def _proven(task: Path, digest: str, step: tuple, runs: list) -> Check | None:
     --repeat 3 against one saved run runs the battery again.
     """
     name, _agent, expected, attempts, _solution = step
-    wanted = _variant_digest(task, step)
+    wanted = variant_digest(task, step)
     matching = sorted(
         (r for r in runs
          if (r.task, r.phase, r.task_digest) == (task.name, f"validate-{name}", digest)
-         and r.variant_digest in (None, wanted)),
+         and r.variant_digest in (None, wanted)
+         and r.harbor_version == harbor.VERSION),
         key=lambda r: r.started_at)
     # Only the most recent `attempts` runs speak for the check: successes
     # scattered across older batches must not paper over a recent failure
@@ -172,14 +168,14 @@ def _run(task: Path, digest: str, stamp: str, step: tuple) -> Check:
     job = f"{task.name}-{name}-{stamp}"
     folder = VARIANTS.relative_to(evidence.REPO) / name / task.name
     command = harbor.command(folder, agent, attempts, job)
-    variant_digest = _variant_digest(task, step)
+    digest_of_variant = variant_digest(task, step)
     bench.start(job, command, {})
     bench.wait(job)
     with tempfile.TemporaryDirectory() as temp:
         bench.fetch(job, Path(temp))
         trials = harbor.trial_dirs(Path(temp, "harbor"))
         runs = harbor.read_trials(Path(temp, "harbor"), phase=f"validate-{name}", task_digest=digest,
-                                  command=command, variant_digest=variant_digest)
+                                  command=command, variant_digest=digest_of_variant)
         if not runs:
             raise bench.BenchError(f"{job} left no trial:\n{Path(temp, 'output.log').read_text()[-3000:]}")
         for trial, run in zip(trials, runs):
@@ -233,7 +229,7 @@ def run(task: Path, only: list[str] | None = None, *, repeat: int | None = None,
         if unknown:
             raise ValueError(f"unknown check(s) {unknown}; this task has {[s[0] for s in steps]}")
         steps = [s for s in steps if s[0] in only]
-    digest, stamp = evidence.task_digest(task), f"{datetime.now(UTC):%Y%m%d%H%M%S}"
+    digest, stamp = evidence.task_digest(task), f"{datetime.now(UTC):%Y%m%d%H%M%S%f}"
     saved = [] if force else evidence.load_all(evidence.EVIDENCE)
     checks = {s[0]: _proven(task, digest, s, saved) for s in steps}
     todo = [s for s in steps if checks[s[0]] is None]

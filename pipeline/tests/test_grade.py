@@ -1192,3 +1192,7 @@ def test_worker_env_caps_and_override():
     assert grade._worker_limit({}, {"ORL_RUNNER_WORKERS": "3"}) == 3
     assert grade._worker_limit({"ORL_RUNNER_WORKERS": "lots"}, {}) == grade._container_cpus()
     assert grade._container_cpus() >= 1
+    # Quota math floors, never rounds up into oversubscription.
+    assert grade._quota_cpus(150000, 100000) == 1
+    assert grade._quota_cpus(400000, 100000) == 4
+    assert grade._quota_cpus(-1, 100000) is None

@@ -65,8 +65,45 @@ def task_digest(task_dir: Path) -> str:
         if path.name == "task.toml":
             data = re.sub(rb'^difficulty = ".*"$', b'difficulty = "uncalibrated"', data, flags=re.M)
         content = hashlib.sha256(data).hexdigest()
-        digest.update(f"{path.relative_to(task_dir).as_posix()}\0{content}\n".encode())
+        # Mode too: an executable bit flipped on a test or setup script is
+        # a different task, and cached proofs must not survive it (#75).
+        mode = oct(path.lstat().st_mode & 0o777)
+        digest.update(f"{path.relative_to(task_dir).as_posix()}\0{mode}\0{content}\n".encode())
     return digest.hexdigest()
+
+
+def folder_entries(folder: Path | None) -> dict[str, tuple[str, str]]:
+    """{relative path: (mode, content hash)} for a folder's files.
+
+    Directory symlinks are followed — copytree follows them when a
+    variant is built, so the digest must see the bytes behind the link,
+    not just the link — with a visited set so a link cycle terminates.
+    File symlinks digest by target path, like rsync -a mirrors them.
+    """
+    entries: dict[str, tuple[str, str]] = {}
+    if folder is None or not folder.exists():
+        return entries
+    seen: set[Path] = set()
+    stack = [folder]
+    while stack:
+        current = stack.pop()
+        real = current.resolve()
+        if real in seen:
+            continue
+        seen.add(real)
+        for path in sorted(current.iterdir()):
+            rel = path.relative_to(folder).as_posix()
+            if path.is_dir() and not path.is_symlink():
+                stack.append(path)
+            elif path.is_symlink() and path.is_dir():
+                # Contents land under the link's path in a copy; walk the
+                # target with that prefix by re-rooting through the link.
+                stack.append(path)
+            elif path.is_symlink() or path.is_file():
+                data = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
+                entries[rel] = (oct(path.lstat().st_mode & 0o777),
+                                hashlib.sha256(data).hexdigest())
+    return entries
 
 
 def folder_digest(folder: Path | None) -> str:
@@ -78,12 +115,8 @@ def folder_digest(folder: Path | None) -> str:
     digest deliberately excludes solution/ and cheats/.
     """
     digest = hashlib.sha256()
-    if folder is not None:
-        for path in sorted(p for p in folder.rglob("*") if p.is_symlink() or p.is_file()):
-            data = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
-            content = hashlib.sha256(data).hexdigest()
-            mode = oct(path.lstat().st_mode & 0o777)
-            digest.update(f"{path.relative_to(folder).as_posix()}\0{mode}\0{content}\n".encode())
+    for rel, (mode, content) in sorted(folder_entries(folder).items()):
+        digest.update(f"{rel}\0{mode}\0{content}\n".encode())
     return digest.hexdigest()
 
 

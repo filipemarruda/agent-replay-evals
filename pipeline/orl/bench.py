@@ -74,7 +74,9 @@ def _mirrored(repo: Path):
             continue
         if len(rel.parts) == 3 and rel.parts[0] == "tasks" and rel.name == "AUTHORING.md":
             continue
-        if path.is_symlink() or path.is_file():
+        if path.is_symlink() or path.is_file() or path.is_dir():
+            # Directories too: an added empty folder or a mode change is
+            # mirrored state, and skipping it would leave the bench stale.
             yield rel.as_posix(), path
 
 
@@ -84,7 +86,8 @@ def repo_digest(repo: Path) -> str:
     for rel, path in _mirrored(repo):
         # A symlink mirrors as a symlink (rsync -a), so its target is the
         # content that matters, not the bytes behind it.
-        data = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
+        data = (os.readlink(path).encode() if path.is_symlink()
+                else b"" if path.is_dir() else path.read_bytes())
         content = hashlib.sha256(data).hexdigest()
         digest.update(f"{rel}\0{oct(path.lstat().st_mode & 0o777)}\0{content}\n".encode())
     return digest.hexdigest()

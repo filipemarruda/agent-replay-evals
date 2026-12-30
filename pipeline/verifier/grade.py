@@ -1493,6 +1493,14 @@ def _collect_gradle(app: Path) -> dict | None:
     return _collect_junit_dirs(app, _gradle_report_dirs(app))
 
 
+def _quota_cpus(quota: int, period: int) -> int | None:
+    """Whole CPUs a cgroup quota allows, floored: a 1.5-CPU container
+    capped at 2 workers is still oversubscribed, so never round up."""
+    if quota <= 0 or period <= 0:
+        return None
+    return max(1, quota // period)
+
+
 def _container_cpus() -> int:
     """CPUs this container may actually use: cgroup quota, else affinity.
 
@@ -1503,10 +1511,17 @@ def _container_cpus() -> int:
     invalidating measurements (#75). The verifier therefore caps runner
     workers at the container's own CPUs.
     """
-    try:
+    try:  # cgroup v2
         quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
-        if quota != "max":
-            return max(1, round(int(quota) / int(period)))
+        if quota != "max" and (cpus := _quota_cpus(int(quota), int(period))):
+            return cpus
+    except (OSError, ValueError):
+        pass
+    try:  # cgroup v1
+        quota = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read_text())
+        period = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text())
+        if cpus := _quota_cpus(quota, period):
+            return cpus
     except (OSError, ValueError):
         pass
     try:

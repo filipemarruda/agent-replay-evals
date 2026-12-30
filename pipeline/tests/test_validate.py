@@ -17,7 +17,8 @@ def lab(tmp_path, monkeypatch, task_dir):
     monkeypatch.setattr(evidence, "REPO", tmp_path)
     monkeypatch.setattr(evidence, "EVIDENCE", tmp_path / "evidence")
     monkeypatch.setattr(validate, "VARIANTS", tmp_path / ".variants")
-    monkeypatch.setattr(bench, "push", lambda _: None)
+    pushes = []
+    monkeypatch.setattr(bench, "push", pushes.append)
     monkeypatch.setattr(bench, "wait", lambda job, every=10: 0)
     monkeypatch.setattr(bench, "discard", lambda _: None)
     saved = []
@@ -68,7 +69,7 @@ def lab(tmp_path, monkeypatch, task_dir):
                 "verifier_result": None if error else {"rewards": {"reward": reward}}}))
 
     monkeypatch.setattr(bench, "fetch", fetch)
-    return type("Lab", (), {"results": results, "saved": saved, "starts": starts, "task": task_dir})
+    return type("Lab", (), {"results": results, "saved": saved, "starts": starts, "pushes": pushes, "task": task_dir})
 
 
 def verdict(lab):
@@ -121,9 +122,10 @@ def test_repeat_is_opt_in(lab):
 def test_a_proven_battery_reruns_nothing(lab):
     verdict(lab)
     lab.starts.clear()
+    lab.pushes.clear()
     checks = validate.run(lab.task)
     assert all(c.ok and c.cached for c in checks)
-    assert lab.starts == []  # no bench contact at all, lint included
+    assert lab.starts == [] and lab.pushes == []  # no bench contact at all
 
 
 def test_force_reruns_a_proven_battery(lab):
@@ -227,3 +229,13 @@ def test_failed_lint_is_never_cached_as_success(lab, monkeypatch):
     assert not checks[0].ok and not checks[0].cached
     assert [j for j in lab.starts if "-lint-" in j]
     assert all(c.cached for c in checks[1:])
+
+
+def test_proof_from_another_harbor_version_does_not_count(lab):
+    verdict(lab)
+    for run_json in evidence.EVIDENCE.glob("a-task/*/*/run.json"):
+        data = json.loads(run_json.read_text())
+        data["harbor_version"] = "0.0.0-old"
+        run_json.write_text(json.dumps(data))
+    checks = validate.run(lab.task)
+    assert all(not c.cached for c in checks if c.name != "lint")

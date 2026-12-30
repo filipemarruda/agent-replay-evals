@@ -81,3 +81,9 @@ def test_repo_digest_survives_a_dangling_symlink(tmp_path):
     (tmp_path / "link").unlink()
     (tmp_path / "link").symlink_to("somewhere/else")
     assert bench.repo_digest(tmp_path) != before
+
+
+def test_repo_digest_sees_directories(tmp_path):
+    before = bench.repo_digest(tmp_path)
+    (tmp_path / "empty").mkdir()
+    assert bench.repo_digest(tmp_path) != before

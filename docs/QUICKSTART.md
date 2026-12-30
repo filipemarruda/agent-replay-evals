@@ -113,8 +113,8 @@ where the agent starts; `--parent <rev>` overrides it. Tasks are created
 under `<repo root>/tasks` by default; `--tasks <dir>` puts them
 elsewhere — either way, keep that tree private. Note `validate` and
 `calibrate` resolve task names under `<repo root>/tasks` (or
-`$ORL_REPO/tasks` for an installed pipeline), so scaffold there, or
-point `ORL_REPO` at the parent of your `--tasks` directory, before
+`$ORL_REPO/tasks` for an installed pipeline), so scaffold into a
+directory named `tasks` and point `ORL_REPO` at its parent before
 validating. Re-running `scaffold` for the same commit is safe and keeps
 hand-finished files; a different commit under an existing `--name` is
 refused. The test-runner preset

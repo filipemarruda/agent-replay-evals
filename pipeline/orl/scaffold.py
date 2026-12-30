@@ -158,7 +158,8 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
 
     kept = [f for f in _git(repo, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", parent, commit).decode().split("\0") if f]
     suites = [f for f in kept if any(fnmatch.fnmatchcase(f, p) for p in
-              ("*.test.*", "*.spec.*", "*/test_*.py", "test_*.py", "*_test.py"))]
+              ("*.test.*", "*.spec.*", "*/test_*.py", "test_*.py", "*_test.py",
+               "*_test.go", "*_test.rs", "*Test.java", "*Tests.java"))]
     for file in suites:
         path = task / "tests/suites" / file
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -286,6 +287,18 @@ def main(argv: list[str] | None = None) -> Path:
     except (OSError, ValueError) as error:
         sys.exit(f"orl scaffold: {error}")
     print(f"scaffolded {task}")
+    # An empty suites list grades 1 for doing nothing (nothing to run), so
+    # say so now rather than at validation time: the commit changed no
+    # recognized test file, or expected.json was hand-kept empty.
+    try:
+        expected = json.loads((task / "tests/expected.json").read_text())
+        suites = expected.get("suites") if isinstance(expected, dict) else None
+    except (OSError, ValueError):
+        suites = None
+    if suites == []:
+        print("orl scaffold: warning: no test suites in tests/expected.json; "
+              "the verifier would have nothing to run — add suites/probes by hand "
+              "before validating", file=sys.stderr)
     return task
 
 

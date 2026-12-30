@@ -110,7 +110,8 @@ class Target:
     # Extra verifier-image setup, e.g. a writable temp dir for the test runner.
     verifier_setup: str = "install -d -m 1777 /tmp/task-temp"
     artifact_excludes: tuple[str, ...] = (
-        "node_modules", "__pycache__", "*.test.*", "*.spec.*", "test_*.py", "*_test.py")
+        "node_modules", "__pycache__", "*.test.*", "*.spec.*", "test_*.py", "*_test.py",
+        "*_test.go", "*_test.rs", "*Test.java", "*Tests.java")
     # None: guess from the scaffolded suites (all-Python -> pytest, else vitest).
     runner: Runner | None = None
 

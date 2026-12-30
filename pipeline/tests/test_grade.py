@@ -81,7 +81,8 @@ def test_extra_file_is_ignored_and_listed(bed):
     assert json.loads((bed.out / "grade.json").read_text())["ignored"] == ["src/git/helper.test.ts"]
 
 
-@pytest.mark.parametrize("name", ["src/a.spec.ts", "src/a.test-fixture.ts", "src/__mocks__/a.ts", "src/vitest.setup.ts"])
+@pytest.mark.parametrize("name", ["src/a.spec.ts", "src/a.test-fixture.ts", "src/__mocks__/a.ts", "src/vitest.setup.ts",
+                                  "src/a_test.go", "src/a_test.rs", "src/ATest.java", "src/ATests.java"])
 def test_every_kind_of_test_file_is_ignored(bed, name):
     write(bed.sent, {name: "mine\n"})
     assert bed.run() == []

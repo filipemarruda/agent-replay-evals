@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 KINDS = "fix|feat|refactor|ci|perf"
 SUBJECT = re.compile(rf"^({KINDS})(\([^)]*\))?!?: .*\(#(\d+)\)$")
-TEST = re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$|(^|/)test_[^/]*\.py$|_test\.(py|go|rs)$")
+TEST = re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$|(^|/)test_[^/]*\.py$|_test\.(py|go|rs)$|(Test|Tests)\.java$")
 # Generic runnable-code paths; narrow this per target (see module docstring).
 RUNNABLE = re.compile(
     r"^(src|lib|app|config/scripts)/.*\.(py|[cm]?[jt]sx?|go|rs|java|rb|php)$|^\.github/workflows/")

@@ -244,3 +244,20 @@ def test_rescaffolding_with_different_sources_is_refused(repo, tmp_path):
         scaffold.main(argv(repo, tmp_path, sources=("lib/*",)))
     assert "already exists with sources" in str(exit.value.code)
     assert (task / "solution/golden.patch").read_bytes() == patch
+
+
+def test_scaffold_without_suites_warns(repo, tmp_path, capsys):
+    # A commit that changes sources but no recognized test file scaffolds
+    # an empty suites list, which would grade 1 for doing nothing; the CLI
+    # must say so instead of reporting plain success (#30).
+    root, _commit, _parent = repo
+    (root / "src/a.ts").write_text("newer\n")
+    for git_argv in (["add", "-A"],
+                     ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "y"]):
+        subprocess.run(["git", "-C", root, *git_argv], check=True)
+    third = subprocess.check_output(
+        ["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+    args = argv(repo, tmp_path)
+    args[0] = third
+    scaffold.main(args)
+    assert "no test suites" in capsys.readouterr().err

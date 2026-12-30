@@ -43,6 +43,18 @@ def test_python_commits_are_candidates_by_default():
     assert found.sources == ["src/api.py"] and found.tests == ["src/test_api.py"]
 
 
+def test_java_commits_are_candidates_by_default():
+    # Validation matrix (#30): *Test.java is the Java test convention; the
+    # default test pattern used to miss it, so Java mining found nothing
+    # even where the source layout and subjects already matched.
+    log = ("e" * 40 + "\tfix(json): keep it (#3)\n"
+           "M\tsrc/main/java/com/example/Writer.java\n"
+           "M\tsrc/test/java/com/example/WriterTest.java\n")
+    [found] = mine.select(log)
+    assert found.sources == ["src/main/java/com/example/Writer.java"]
+    assert found.tests == ["src/test/java/com/example/WriterTest.java"]
+
+
 def test_python_package_layout_with_separate_tests_tree():
     # Second case study (HTTPX): package at repo root, tests under tests/,
     # subjects without a conventional-commit prefix.

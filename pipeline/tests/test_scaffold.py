@@ -144,3 +144,35 @@ def test_configured_runner_reaches_expected_json(repo, tmp_path, monkeypatch):
     monkeypatch.setenv("ORL_RUNNER", "pytest")
     task = scaffold.create("demo-env", commit, parent, ["src/*"], root, tmp_path / "tasks")
     assert "pytest" in _expected_runner(task)["command"]
+
+
+@pytest.mark.parametrize("source,test,glob", [
+    ("render/reader.go", "render/reader_test.go", "render/*.go"),
+    ("gson/src/main/java/com/example/Writer.java",
+     "gson/src/test/java/com/example/WriterTest.java", "gson/*.java"),
+], ids=["go", "java"])
+def test_go_and_java_suites_are_copied_and_kept_out_of_the_golden_patch(tmp_path, source, test, glob):
+    # Validation matrix (#30): scaffold only recognized JS/Python test
+    # names, so Go/Java tasks silently got zero suites (which grades 1
+    # for doing nothing) and the hidden tests leaked into golden.patch
+    # whenever the --sources glob also matched them.
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", root], check=True)
+
+    def commit(files):
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        for argv in (["add", "-A"], ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", root, *argv], check=True)
+        return subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+
+    parent = commit({source: "old\n", test: "old test\n"})
+    fixed = commit({source: "new\n", test: "new test\n"})
+    task = scaffold.create("demo", fixed, parent, [glob], root, tmp_path / "tasks")
+    assert (task / "tests/suites" / test).read_text() == "new test\n"
+    expected = json.loads((task / "tests/expected.json").read_text())
+    assert [s["file"] for s in expected["suites"]] == [test]
+    patch = (task / "solution/golden.patch").read_text()
+    assert source in patch and test not in patch

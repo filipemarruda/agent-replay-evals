@@ -135,7 +135,10 @@ the actual task-authoring work, and the part that must stay private:
   (`--runner`, else `ORL_RUNNER` / `ORL_RUNNER_COMMAND` /
   `ORL_RUNNER_ENV`, or `Target(runner=...)` in code); with none set,
   all-Python suites get the pytest preset and everything else the
-  Vitest one, so check it matches your stack. Name the tests the way
+  Vitest one, so check it matches your stack — Go and Java suites are
+  mined and scaffolded, but have no runner preset yet, so those stacks
+  need a hand-written `ORL_RUNNER_COMMAND` today (see
+  [`VALIDATION-MATRIX.md`](VALIDATION-MATRIX.md)). Name the tests the way
   your runner reports them: Vitest
   full names (`describe > test`), or for pytest the nodeid without its
   file part (`test_plain`, `test_param[1]`, `TestThing::test_method`).

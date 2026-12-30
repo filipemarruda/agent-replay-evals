@@ -111,7 +111,7 @@ class Target:
     verifier_setup: str = "install -d -m 1777 /tmp/task-temp"
     artifact_excludes: tuple[str, ...] = (
         "node_modules", "__pycache__", "*.test.*", "*.spec.*", "test_*.py", "*_test.py",
-        "*_test.go", "*_test.rs", "*Test.java", "*Tests.java")
+        "*_test.go", "*_test.rs", "Test*.java", "*/Test*.java", "*Test.java", "*Tests.java", "*TestCase.java")
     # None: guess from the scaffolded suites (all-Python -> pytest, else vitest).
     runner: Runner | None = None
 

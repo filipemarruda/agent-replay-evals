@@ -260,4 +260,4 @@ def test_scaffold_without_suites_warns(repo, tmp_path, capsys):
     args = argv(repo, tmp_path)
     args[0] = third
     scaffold.main(args)
-    assert "no test suites" in capsys.readouterr().err
+    assert "no suites" in capsys.readouterr().err

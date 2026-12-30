@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 KINDS = "fix|feat|refactor|ci|perf"
 SUBJECT = re.compile(rf"^({KINDS})(\([^)]*\))?!?: .*\(#(\d+)\)$")
-TEST = re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$|(^|/)test_[^/]*\.py$|_test\.(py|go|rs)$|(Test|Tests)\.java$")
+TEST = re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$|(^|/)test_[^/]*\.py$|_test\.(py|go|rs)$|(^|/)Test[^/]*\.java$|(Test|Tests|TestCase)\.java$")
 # Generic runnable-code paths; narrow this per target (see module docstring).
 RUNNABLE = re.compile(
     r"^(src|lib|app|config/scripts)/.*\.(py|[cm]?[jt]sx?|go|rs|java|rb|php)$|^\.github/workflows/")
@@ -45,8 +45,11 @@ def select(log: str, path_filter: re.Pattern = RUNNABLE, test_pattern: re.Patter
         head, *lines = [line for line in block.splitlines() if line]
         commit, subject = head.split("\t", 1)
         files = [line.split("\t")[-1] for line in lines]
-        tests = [f for f in files if test_pattern.search(f)]
-        sources = [f for f in files if f not in tests]
+        # A deleted test file is not evidence the commit is tested, and
+        # scaffold cannot copy it into the hidden suites.
+        tests = [line.split("\t")[-1] for line in lines
+                 if not line.startswith("D\t") and test_pattern.search(line.split("\t")[-1])]
+        sources = [f for f in files if not test_pattern.search(f)]
         match = subject_pattern.match(subject)
         # The path filter constrains sources; tests only need to look like
         # tests (many projects keep them in a separate tests/ tree).

@@ -91,3 +91,12 @@ def test_cli_dispatches_to_mine(tmp_path, capsys, monkeypatch):
     assert "#7" in capsys.readouterr().out
     cli.main(["--help"])
     assert "mine" in capsys.readouterr().out
+
+
+def test_a_deleted_test_file_does_not_make_a_candidate():
+    # Scaffold cannot copy a deleted suite, so a commit whose only test
+    # change is a deletion would scaffold empty suites (which grade 1).
+    log = ("f" * 40 + "\tfix(json): keep it (#4)\n"
+           "M\tsrc/main/java/com/example/Writer.java\n"
+           "D\tsrc/test/java/com/example/WriterTest.java\n")
+    assert mine.select(log) == []

@@ -25,7 +25,7 @@ TIMEOUT = 600
 
 # Never taken from the agent, even inside `sources`. `*` also matches `/`.
 NOT_SOURCES = ["*.test.*", "*.test-*", "*.spec.*", "*_test.go", "*_test.rs",
-               "*Test.java", "*Tests.java", "*/__mocks__/*", "*/__snapshots__/*",
+               "Test*.java", "*/Test*.java", "*Test.java", "*Tests.java", "*TestCase.java", "*/__mocks__/*", "*/__snapshots__/*",
                "*/package.json", "*/tsconfig*.json", "*/vitest*",
                "*/conftest.py", "*/pytest.ini", "*/__pycache__/*", "*.pyc"]
 FORBIDDEN = re.compile(

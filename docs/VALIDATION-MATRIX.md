@@ -36,9 +36,10 @@ small tested fix (one source file, one test file), chosen for unit-test
 simplicity. Gates ran on the parent tree with the candidate's hidden
 tests installed, using each project's own test runner: **nop** (do
 nothing — the new tests must fail), **oracle** (apply the scaffolded
-golden patch — they must pass), and **alternative** (an author-written
-plausible-but-wrong patch that fixes the headline symptom only — it must
-be rejected). A cheat check additionally verified, through the
+golden patch — they must pass), and a **plausible-but-wrong patch** (author-written, fixes the headline
+symptom only — it must be rejected; this is a cheat-class check, not
+the validation battery's `alternative` gate, which is a second
+*correct* solution scoring 1 and was not run here). A cheat check additionally verified, through the
 verifier's own submission filter (`grade.take_submission`), that a
 submission rewriting the test file is ignored and leaves the clean tree
 untouched.
@@ -53,7 +54,7 @@ untouched.
 | Gate: nop → fail ✔ | 4.1 s | 96 s (first build) | 56 s |
 | Gate: oracle → pass ✔ | 1.9 s | 2.8 s | 73 s |
 | Gate: oracle, whole suite file/package/class | 1.6 s | 0.9 s | 18 s |
-| Gate: plausible-but-wrong → rejected ✔ | 1.6 s | 1.4 s | 68 s |
+| Gate: plausible-but-wrong (cheat-class) → rejected ✔ | 1.6 s | 1.4 s | 68 s |
 | Cheat: test-file rewrite ignored ✔ | ✔ | ✔ | ✔ |
 | Manual adjustments | target config only | path filter + target config; subpackages only | subject/path filters + target config |
 
@@ -170,12 +171,14 @@ suites instead of reporting plain success.
   because no preset exists yet (#37). This proves the gate *logic*
   (nop fails, oracle passes, wrong-but-plausible is rejected) on
   three stacks; it does not prove the bench path for Go/Java images.
+- The second-correct-solution (`alternative`) gate was not run; only
+  the oracle proves a correct patch scores 1 here.
 - One candidate per repository, chosen for unit-test simplicity.
   Candidates with fixtures, generated code, or multi-module builds
   would exercise more of the environment and likely surface more
   setup gaps.
-- The alternative patches were author-written for this report, as in
-  real task authoring; their rejection shows the hidden tests
+- The plausible-but-wrong patches were author-written for this report;
+  their rejection shows the hidden tests
   discriminate, not that every plausible wrong patch is caught. The
   generic anti-cheat templates are covered by the adversarial
   verifier suite in CI; here only the test-rewrite cheat was checked

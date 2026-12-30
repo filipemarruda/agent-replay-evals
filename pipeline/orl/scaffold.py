@@ -159,7 +159,7 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
     kept = [f for f in _git(repo, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", parent, commit).decode().split("\0") if f]
     suites = [f for f in kept if any(fnmatch.fnmatchcase(f, p) for p in
               ("*.test.*", "*.spec.*", "*/test_*.py", "test_*.py", "*_test.py",
-               "*_test.go", "*_test.rs", "*Test.java", "*Tests.java"))]
+               "*_test.go", "*_test.rs", "Test*.java", "*/Test*.java", "*Test.java", "*Tests.java", "*TestCase.java"))]
     for file in suites:
         path = task / "tests/suites" / file
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -292,13 +292,14 @@ def main(argv: list[str] | None = None) -> Path:
     # recognized test file, or expected.json was hand-kept empty.
     try:
         expected = json.loads((task / "tests/expected.json").read_text())
-        suites = expected.get("suites") if isinstance(expected, dict) else None
+        suites = [expected.get(k) for k in ("suites", "probes", "structure")] \
+            if isinstance(expected, dict) else None
     except (OSError, ValueError):
         suites = None
-    if suites == []:
-        print("orl scaffold: warning: no test suites in tests/expected.json; "
-              "the verifier would have nothing to run — add suites/probes by hand "
-              "before validating", file=sys.stderr)
+    if suites == [[], [], []]:
+        print("orl scaffold: warning: no suites, probes, or structure checks in "
+              "tests/expected.json; the verifier would have nothing to run — "
+              "add them by hand before validating", file=sys.stderr)
     return task
 
 

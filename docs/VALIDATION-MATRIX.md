@@ -29,6 +29,14 @@ window as the HTTPX validation. Everything ran locally on one Linux VM
 Maven 3.9.9, pnpm 11.3.0. Install timings are cold-cache (empty pnpm
 store, Go module cache, and Maven local repository).
 
+The zustand row is reproducible in one command —
+`uv run --directory pipeline orl reproduce` re-runs it at the pinned
+revision above and compares counts and gate outcomes with this report
+([`REPRODUCE.md`](REPRODUCE.md)). Its candidate is selected by a
+deterministic rule rather than by hand, since this report does not
+identify the original, so the gated candidate may differ; the gin and
+gson rows are not yet one-command reproducible.
+
 ## The matrix
 
 One candidate per repository was scaffolded and gated: in each case a

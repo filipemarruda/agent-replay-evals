@@ -16,3 +16,7 @@ jobs:
         run: uv run --directory pipeline orl --help
       - name: Validate the synthetic example task
         run: python3 examples/synthetic-task/validate.py
+      # Smoke only: the full reproduction clones zustand and installs its
+      # dependencies (~1 minute cold), so it stays a manual command.
+      - name: Reproduce smoke check (synthetic battery only)
+        run: uv run --directory pipeline orl reproduce --synthetic-only

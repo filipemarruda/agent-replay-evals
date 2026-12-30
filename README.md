@@ -106,6 +106,7 @@ export ORL_VAULT=~/.orl-vault            # local secrets module, outside the rep
 # ORL_PVE=user@hypervisor               # optional: host memory check
 
 uv run --directory pipeline orl mine <clone of the target project>
+uv run --directory pipeline orl scaffold <commit> --name <task> --sources <glob> --repo <clone>
 uv run --directory pipeline orl validate <task>
 uv run --directory pipeline orl calibrate <task> --attempts 3
 uv run --directory pipeline orl report --check

@@ -95,24 +95,33 @@ funnel.
 
 Scaffolding turns a candidate commit into a task skeleton: environment
 Dockerfiles pinned to the parent commit, the golden patch as the oracle
-solution, the commit's test suites, and `task.toml`. It is a library call
-today, not a CLI subcommand:
+solution, the commit's test suites, and `task.toml`:
 
 ```bash
-uv run --directory pipeline python - <<'EOF'
-from pathlib import Path
-from orl.scaffold import create
-
-create(
-    name="httpx-example",          # task folder name
-    commit="6d852d319a",           # candidate commit from mining
-    parent="6d852d319a^",          # its parent: where the agent starts
-    sources=["httpx/*.py"],        # glob(s) for the graded source files
-    repo=Path("../../httpx"),      # target clone (uv runs from pipeline/)
-    # tasks defaults to <repo root>/tasks — keep that tree private!
-)
-EOF
+uv run --directory pipeline orl scaffold 6d852d319a \
+  --name httpx-example \
+  --sources 'httpx/*.py' \
+  --repo ../../httpx
 ```
+
+The positional argument is the candidate commit from mining; `--name` is
+the task folder name, `--sources` a glob for the graded source files
+(repeat it for several globs — quote it so the shell does not expand it),
+and `--repo` the target clone (paths are relative to `pipeline/`, where
+`uv run --directory` executes). The parent defaults to `<commit>^` —
+where the agent starts; `--parent <rev>` overrides it. Tasks are created
+under `<repo root>/tasks` by default; `--tasks <dir>` puts them
+elsewhere — either way, keep that tree private. Note `validate` and
+`calibrate` resolve task names under `<repo root>/tasks` (or
+`$ORL_REPO/tasks` for an installed pipeline), so scaffold into a
+directory named `tasks` and point `ORL_REPO` at its parent before
+validating. Re-running `scaffold` for the same commit is safe and keeps
+hand-finished files; a different commit under an existing `--name` is
+refused. The test-runner preset
+comes from `ORL_RUNNER` (above); `--runner pytest` or `--runner vitest`
+overrides it for one scaffold, with `ORL_RUNNER_COMMAND` /
+`ORL_RUNNER_ENV` still layering on top. `orl scaffold --help` lists
+every option.
 
 This writes `tasks/httpx-example/` with `environment/`, `solution/`,
 `tests/`, and `task.toml`. Two files are then finished by hand — this is
@@ -123,10 +132,11 @@ the actual task-authoring work, and the part that must stay private:
 - `tests/expected.json` — which tests must flip from fail to pass, and
   extra probes for shortcuts the original tests let through. The
   test-runner command is scaffolded from the target configuration
-  (`ORL_RUNNER` / `ORL_RUNNER_COMMAND` / `ORL_RUNNER_ENV`, or
-  `Target(runner=...)` in code); with none set, all-Python suites get the
-  pytest preset and everything else the Vitest one, so check it matches
-  your stack. Name the tests the way your runner reports them: Vitest
+  (`--runner`, else `ORL_RUNNER` / `ORL_RUNNER_COMMAND` /
+  `ORL_RUNNER_ENV`, or `Target(runner=...)` in code); with none set,
+  all-Python suites get the pytest preset and everything else the
+  Vitest one, so check it matches your stack. Name the tests the way
+  your runner reports them: Vitest
   full names (`describe > test`), or for pytest the nodeid without its
   file part (`test_plain`, `test_param[1]`, `TestThing::test_method`).
   The pytest preset writes a JUnit XML report, which the verifier reads

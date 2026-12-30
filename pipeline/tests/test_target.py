@@ -67,6 +67,18 @@ def test_unknown_orl_runner_is_refused(monkeypatch):
         Target.from_env()
 
 
+def test_explicit_preset_wins_over_orl_runner(monkeypatch):
+    # The scaffold CLI's --runner: even a bad ORL_RUNNER is overridden,
+    # while ORL_RUNNER_COMMAND / ORL_RUNNER_ENV still layer on top.
+    monkeypatch.setenv("ORL_RUNNER", "jest")
+    assert Target.from_env(runner_preset="pytest").runner is PYTEST_RUNNER
+    monkeypatch.setenv("ORL_RUNNER_COMMAND", "uv run pytest --junitxml={report} {files}")
+    runner = Target.from_env(runner_preset="pytest").runner
+    assert runner.command[:2] == ("uv", "run") and runner.env == PYTEST_RUNNER.env
+    with pytest.raises(ValueError, match="--runner"):
+        Target.from_env(runner_preset="jest")
+
+
 def test_orl_runner_command_is_split_like_a_shell_line(monkeypatch):
     monkeypatch.setenv("ORL_RUNNER_COMMAND",
                        "python -m pytest --junitxml={report} -k 'not slow' {files}")

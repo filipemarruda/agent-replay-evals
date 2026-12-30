@@ -1,0 +1,233 @@
+"""Render the aggregate leaderboard table from aggregate JSON.
+
+The input is aggregate by construction: a row is one agent+model pair on one
+batch of tasks, and the schema has no field for a task name, instruction,
+solution, verifier, or per-task result. Unknown keys are rejected rather
+than ignored, so private task detail cannot be published through this
+format by accident. See docs/LEADERBOARD.md for the definitions.
+
+Rows render in input order. They are deliberately not sorted by score: at
+the batch sizes this project runs, the table is a signal, not a ranking.
+"""
+
+import argparse
+import datetime
+import json
+import math
+import sys
+from pathlib import Path
+
+REQUIRED = ("batch", "agent", "model", "tasks", "attempts_per_task")
+OPTIONAL = ("scored_attempts", "passed_attempts", "resolved_tasks",
+            "discriminating_tasks", "mean_cost_usd_per_scored_attempt",
+            "mean_wall_time_seconds_per_scored_attempt", "date",
+            "pipeline_version")
+FIELDS = frozenset(REQUIRED + OPTIONAL)
+
+HEADER = ("Batch", "Agent + model", "Tasks", "Attempts / task",
+          "Pass@1 (passed / scored)", "Resolved in ≥1 attempt",
+          "Tasks in discriminating band", "Mean cost / scored attempt",
+          "Mean wall time / scored attempt", "Date", "Pipeline")
+
+
+class Invalid(ValueError):
+    pass
+
+
+def _text(row: dict, field: str, where: str) -> str:
+    value = row[field]
+    if not isinstance(value, str) or not value.strip() or "\n" in value:
+        raise Invalid(f"{where}: {field} must be a non-empty single-line string")
+    return value
+
+
+def _count(row: dict, field: str, where: str, *, minimum: int) -> int | None:
+    value = row.get(field)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise Invalid(f"{where}: {field} must be an integer >= {minimum} or null")
+    return value
+
+
+def _mean(row: dict, field: str, where: str) -> float | None:
+    value = row.get(field)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value) or value < 0:
+        raise Invalid(f"{where}: {field} must be a finite number >= 0 or null")
+    return float(value)
+
+
+def _validate(row: object, index: int) -> dict:
+    where = f"row {index + 1}"
+    if not isinstance(row, dict):
+        raise Invalid(f"{where}: must be an object")
+    unknown = sorted(set(row) - FIELDS)
+    if unknown:
+        raise Invalid(
+            f"{where}: unknown field(s) {', '.join(unknown)}; the leaderboard "
+            "input is aggregate-only and has no per-task fields")
+    missing = [field for field in REQUIRED if field not in row]
+    if missing:
+        raise Invalid(f"{where}: missing required field(s) {', '.join(missing)}")
+
+    clean = {field: _text(row, field, where) for field in ("batch", "agent", "model")}
+    clean["tasks"] = _count(row, "tasks", where, minimum=1)
+    clean["attempts_per_task"] = _count(row, "attempts_per_task", where, minimum=1)
+    if clean["tasks"] is None or clean["attempts_per_task"] is None:
+        raise Invalid(f"{where}: tasks and attempts_per_task must not be null")
+    for field in ("scored_attempts", "passed_attempts", "resolved_tasks",
+                  "discriminating_tasks"):
+        clean[field] = _count(row, field, where, minimum=0)
+    for field in ("mean_cost_usd_per_scored_attempt",
+                  "mean_wall_time_seconds_per_scored_attempt"):
+        clean[field] = _mean(row, field, where)
+
+    date = row.get("date")
+    if date is not None:
+        try:
+            parsed = datetime.date.fromisoformat(date) if isinstance(date, str) else None
+        except ValueError:
+            parsed = None
+        if parsed is None or parsed.isoformat() != date:
+            raise Invalid(f"{where}: date must be YYYY-MM-DD or null")
+    clean["date"] = date
+    version = row.get("pipeline_version")
+    clean["pipeline_version"] = None if version is None else _text(
+        row, "pipeline_version", where)
+
+    tasks, attempts = clean["tasks"], clean["attempts_per_task"]
+    scored, passed = clean["scored_attempts"], clean["passed_attempts"]
+    resolved, band = clean["resolved_tasks"], clean["discriminating_tasks"]
+    if (scored is None) != (passed is None):
+        raise Invalid(f"{where}: scored_attempts and passed_attempts go together "
+                      "(both published or both null)")
+    if scored is not None:
+        if scored == 0:
+            raise Invalid(f"{where}: scored_attempts is 0; publish nulls instead "
+                          "of a rate over no attempts")
+        if passed > scored:
+            raise Invalid(f"{where}: passed_attempts ({passed}) exceeds "
+                          f"scored_attempts ({scored})")
+        if scored > tasks * attempts:
+            raise Invalid(f"{where}: scored_attempts ({scored}) exceeds "
+                          f"tasks x attempts_per_task ({tasks * attempts}); "
+                          "infrastructure attempts do not count as scored")
+    if resolved is not None and resolved > tasks:
+        raise Invalid(f"{where}: resolved_tasks ({resolved}) exceeds tasks ({tasks})")
+    if band is not None and band > tasks:
+        raise Invalid(f"{where}: discriminating_tasks ({band}) exceeds tasks ({tasks})")
+    if passed is not None and resolved is not None:
+        if (passed == 0) != (resolved == 0):
+            raise Invalid(f"{where}: passed_attempts and resolved_tasks disagree "
+                          "on whether anything was solved")
+        if passed > resolved * attempts:
+            raise Invalid(f"{where}: passed_attempts ({passed}) cannot fit in "
+                          f"resolved_tasks x attempts_per_task "
+                          f"({resolved * attempts})")
+    return clean
+
+
+def load(data: object) -> list[dict]:
+    """Validate parsed JSON and return the cleaned rows, in input order."""
+    if not isinstance(data, dict) or set(data) != {"rows"}:
+        raise Invalid('input must be an object with exactly one key: "rows"')
+    if not isinstance(data["rows"], list) or not data["rows"]:
+        raise Invalid('"rows" must be a non-empty list')
+    rows = [_validate(row, index) for index, row in enumerate(data["rows"])]
+
+    seen = set()
+    batches: dict[str, dict] = {}
+    for row in rows:
+        key = (row["batch"], row["agent"], row["model"])
+        if key in seen:
+            raise Invalid(f"duplicate row for {row['agent']} + {row['model']} "
+                          f"on {row['batch']!r}")
+        seen.add(key)
+        # Tasks and the discriminating band are properties of the batch,
+        # pooled across pairs; rows of one batch must not disagree on them.
+        batch = batches.setdefault(row["batch"], row)
+        for field in ("tasks", "discriminating_tasks"):
+            if batch[field] is not None and row[field] is not None \
+                    and batch[field] != row[field]:
+                raise Invalid(f"batch {row['batch']!r}: rows disagree on {field} "
+                              f"({batch[field]} vs {row[field]})")
+    return rows
+
+
+def _cell(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("|", "\\|")
+
+
+def _rate(numerator: int | None, denominator: int, unpublished: str) -> str:
+    if numerator is None:
+        return unpublished
+    return f"{numerator}/{denominator} ({100 * numerator / denominator:.1f}%)"
+
+
+def _cost(value: float | None) -> str:
+    if value is None:
+        return "not measured"
+    text = f"{value:,.4f}".rstrip("0")
+    if text.endswith("."):
+        text += "00"
+    elif len(text.rsplit(".", 1)[1]) == 1:
+        text += "0"
+    return f"US${text}"
+
+
+def _time(value: float | None) -> str:
+    if value is None:
+        return "not measured"
+    if value < 90:
+        return f"{value:.0f} s"
+    return f"{value / 60:.1f} min"
+
+
+def render(rows: list[dict]) -> str:
+    lines = [f"| {' | '.join(HEADER)} |", "|" + "---|" * len(HEADER)]
+    for row in rows:
+        scored, passed = row["scored_attempts"], row["passed_attempts"]
+        pass_at_1 = "not published" if passed is None else _rate(passed, scored, "")
+        cells = [
+            _cell(row["batch"]),
+            _cell(f"{row['agent']} + {row['model']}"),
+            str(row["tasks"]),
+            str(row["attempts_per_task"]),
+            pass_at_1,
+            _rate(row["resolved_tasks"], row["tasks"], "not published"),
+            _rate(row["discriminating_tasks"], row["tasks"], "not published"),
+            _cost(row["mean_cost_usd_per_scored_attempt"]),
+            _time(row["mean_wall_time_seconds_per_scored_attempt"]),
+            row["date"] or "not published",
+            _cell(row["pipeline_version"]) if row["pipeline_version"] else "not published",
+        ]
+        lines.append(f"| {' | '.join(cells)} |")
+    return "\n".join(lines)
+
+
+def table(data: object) -> str:
+    return render(load(data))
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="orl leaderboard",
+        description="Render the aggregate leaderboard table (docs/LEADERBOARD.md) "
+                    "from aggregate JSON. Unknown/per-task fields are rejected.")
+    parser.add_argument("input", help="aggregate JSON file with a \"rows\" list")
+    args = parser.parse_args(argv)
+    try:
+        data = json.loads(Path(args.input).read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        sys.exit(f"orl leaderboard: cannot read {args.input}: {error}")
+    try:
+        print(table(data))
+    except Invalid as error:
+        sys.exit(f"orl leaderboard: {error}")
+
+
+if __name__ == "__main__":
+    main()

@@ -12,6 +12,7 @@ COMMANDS = {
     "validate": "Run the validation battery on a task: orl validate <task> [checks...]",
     "calibrate": "Calibrate a task against agents: orl calibrate <task>... [--attempts N]",
     "report": "Regenerate or check the results table: orl report --write | --check",
+    "leaderboard": "Render the aggregate leaderboard table: orl leaderboard <aggregate.json>",
     "reproduce": "Reproduce a published validation report: orl reproduce [--workdir DIR]",
     "save-token": "Save an agent token to the local vault: orl save-token",
 }

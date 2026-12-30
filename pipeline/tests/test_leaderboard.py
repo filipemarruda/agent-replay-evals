@@ -1,0 +1,163 @@
+"""The aggregate leaderboard generator: rendering, arithmetic, rejection.
+
+The schema is aggregate by construction — these tests pin that there is no
+field through which a private task's detail could be published, and that
+unpublished/unmeasured values render as words, never as invented numbers.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from orl import cli, leaderboard
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def row(**overrides):
+    base = {
+        "batch": "Batch 2 (example shape)",
+        "agent": "agent-a",
+        "model": "model-x",
+        "tasks": 6,
+        "attempts_per_task": 3,
+        "scored_attempts": 18,
+        "passed_attempts": 11,
+        "resolved_tasks": 5,
+        "discriminating_tasks": 4,
+        "mean_cost_usd_per_scored_attempt": 0.1234,
+        "mean_wall_time_seconds_per_scored_attempt": 754,
+        "date": "2026-12-30",
+        "pipeline_version": "0.1.0",
+    }
+    return {**base, **overrides}
+
+
+def test_renders_rates_cost_and_time():
+    text = leaderboard.table({"rows": [row()]})
+    assert "| Batch 2 (example shape) | agent-a + model-x | 6 | 3 |" in text
+    assert "11/18 (61.1%)" in text          # pass@1 over scored attempts
+    assert "5/6 (83.3%)" in text            # resolved in at least one attempt
+    assert "4/6 (66.7%)" in text            # discriminating band
+    assert "US$0.1234" in text
+    assert "12.6 min" in text
+    assert "| 2026-12-30 | 0.1.0 |" in text
+
+
+def test_nulls_render_as_words_not_numbers():
+    text = leaderboard.table({"rows": [row(
+        scored_attempts=None, passed_attempts=None, resolved_tasks=None,
+        discriminating_tasks=None, mean_cost_usd_per_scored_attempt=None,
+        mean_wall_time_seconds_per_scored_attempt=None, date=None,
+        pipeline_version=None)]})
+    assert text.count("not published") == 5   # pass@1, resolved, band, date, pipeline
+    assert text.count("not measured") == 2    # cost, wall time
+
+
+def test_rows_keep_input_order_not_score_order():
+    weak = row(agent="weak", passed_attempts=2, resolved_tasks=2)
+    strong = row(agent="strong", passed_attempts=17, resolved_tasks=6)
+    lines = leaderboard.table({"rows": [weak, strong]}).splitlines()
+    assert "weak" in lines[2] and "strong" in lines[3]
+
+
+def test_optional_fields_default_to_unpublished():
+    minimal = {k: row()[k] for k in leaderboard.REQUIRED}
+    text = leaderboard.table({"rows": [minimal]})
+    assert "not published" in text and "not measured" in text
+
+
+@pytest.mark.parametrize("field", ["task", "task_name", "instruction",
+                                   "solution", "verifier", "per_task_results",
+                                   "evidence", "commit"])
+def test_per_task_fields_are_rejected(field):
+    with pytest.raises(leaderboard.Invalid, match="aggregate-only"):
+        leaderboard.table({"rows": [row(**{field: "anything"})]})
+
+
+@pytest.mark.parametrize("data", [
+    [], {}, {"rows": []}, {"rows": "x"}, {"rows": [row()], "extra": 1},
+    {"rows": ["not-an-object"]},
+])
+def test_malformed_input_is_rejected(data):
+    with pytest.raises(leaderboard.Invalid):
+        leaderboard.table(data)
+
+
+@pytest.mark.parametrize("overrides", [
+    {"tasks": 0}, {"tasks": None}, {"tasks": True}, {"attempts_per_task": 0},
+    {"agent": ""}, {"agent": "two\nlines"}, {"model": 3},
+    {"passed_attempts": 19},                       # more passes than scored
+    {"scored_attempts": 19, "passed_attempts": 19},  # infra attempts counted
+    {"scored_attempts": 0, "passed_attempts": 0},
+    {"passed_attempts": None},                     # scored without passed
+    {"scored_attempts": None},                     # passed without scored
+    {"resolved_tasks": 7}, {"discriminating_tasks": 7},
+    {"passed_attempts": 0, "resolved_tasks": 1},   # disagree on any success
+    {"passed_attempts": 16, "resolved_tasks": 5},  # cannot fit in 5 x 3
+    {"mean_cost_usd_per_scored_attempt": -1},
+    {"mean_wall_time_seconds_per_scored_attempt": float("inf")},
+    {"date": "30/12/2026"}, {"date": "2026-2-3"}, {"pipeline_version": ""},
+])
+def test_inconsistent_rows_are_rejected(overrides):
+    with pytest.raises(leaderboard.Invalid):
+        leaderboard.table({"rows": [row(**overrides)]})
+
+
+def test_missing_required_field_is_rejected():
+    incomplete = row()
+    del incomplete["model"]
+    with pytest.raises(leaderboard.Invalid, match="missing required"):
+        leaderboard.table({"rows": [incomplete]})
+
+
+def test_batch_rows_must_agree_on_batch_properties():
+    with pytest.raises(leaderboard.Invalid, match="disagree on tasks"):
+        leaderboard.table({"rows": [row(), row(agent="b", tasks=7,
+                                               scored_attempts=18)]})
+    with pytest.raises(leaderboard.Invalid, match="disagree on discriminating"):
+        leaderboard.table({"rows": [row(), row(agent="b", discriminating_tasks=2)]})
+
+
+def test_duplicate_pair_on_a_batch_is_rejected():
+    with pytest.raises(leaderboard.Invalid, match="duplicate"):
+        leaderboard.table({"rows": [row(), row()]})
+
+
+def test_pipes_in_names_are_escaped():
+    text = leaderboard.table({"rows": [row(agent="a|b")]})
+    assert "a\\|b + model-x" in text
+
+
+def test_cost_and_time_formatting():
+    text = leaderboard.table({"rows": [row(
+        mean_cost_usd_per_scored_attempt=2.5,
+        mean_wall_time_seconds_per_scored_attempt=42)]})
+    assert "US$2.50" in text and "42 s" in text
+
+
+def test_cli_renders_a_file(tmp_path, capsys):
+    source = tmp_path / "aggregate.json"
+    source.write_text(json.dumps({"rows": [row()]}))
+    cli.main(["leaderboard", str(source)])
+    assert "agent-a + model-x" in capsys.readouterr().out
+
+
+def test_cli_rejects_bad_input(tmp_path):
+    source = tmp_path / "aggregate.json"
+    source.write_text(json.dumps({"rows": [row(task_name="secret")]}))
+    with pytest.raises(SystemExit, match="aggregate-only"):
+        cli.main(["leaderboard", str(source)])
+    with pytest.raises(SystemExit, match="cannot read"):
+        cli.main(["leaderboard", str(tmp_path / "missing.json")])
+
+
+def test_published_batch1_example_matches_the_doc():
+    """docs/LEADERBOARD.md's table is generated, not hand-typed."""
+    data = json.loads((REPO / "docs" / "leaderboard-batch1.json").read_text())
+    assert leaderboard.table(data) in (REPO / "docs" / "LEADERBOARD.md").read_text()
+    # The example carries only published aggregates: no per-agent rate.
+    for entry in data["rows"]:
+        assert entry["passed_attempts"] is None
+        assert entry["tasks"] == 6 and entry["discriminating_tasks"] == 1

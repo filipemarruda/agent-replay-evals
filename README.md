@@ -64,7 +64,9 @@ The first batch was mined from Orca's history: six tasks (bug, feature, refactor
 - Running the original tests against the attacks also exposed gaps in the project's tests and three real problems in the upstream code, found along the way.
 
 Details in [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md); aggregate
-calibration findings in [`docs/RESULTS.md`](docs/RESULTS.md). A second,
+calibration findings in [`docs/RESULTS.md`](docs/RESULTS.md), and the
+aggregate-only leaderboard template those findings feed in
+[`docs/LEADERBOARD.md`](docs/LEADERBOARD.md). A second,
 harder batch of six tasks has since been built and locally gated
 (384 candidates mined, 74 after a harder filter, 6 selected; oracle
 patches of 158–383 lines against 39–209 in batch 1), but not yet

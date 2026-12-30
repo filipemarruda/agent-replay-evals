@@ -142,3 +142,19 @@ def test_check_fails_when_readme_was_edited_by_hand(place, tmp_path):
     assert readme.read_text().startswith("# Hi\n") and readme.read_text().endswith("\nBye\n")
     readme.write_text(readme.read_text().replace("23 min", "5 min"))
     assert not report.check(readme, place.table())
+
+
+def test_a_changed_variant_is_not_validated_by_the_old_ones_evidence(place):
+    # _current filters on variant_digest: a proof recorded for other
+    # solution bytes must not validate the variant now on disk, and
+    # the current digest must (Greptile, PR #77).
+    from orl import validate as validate_mod
+
+    place.validate(skip=("oracle",))
+    place.add("validate-oracle", 1.0, agent="oracle", model=None, variant_digest="stale-digest")
+    with pytest.raises(report.Missing, match="oracle needs"):
+        place.table()
+    current = validate_mod.variant_digest(
+        place.task, ("oracle", "oracle", 1.0, 1, place.task / "solution"))
+    place.add("validate-oracle", 1.0, agent="oracle", model=None, variant_digest=current)
+    assert "2 of 2 blocked" in place.table()

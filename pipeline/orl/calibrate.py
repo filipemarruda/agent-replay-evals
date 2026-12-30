@@ -174,6 +174,14 @@ def _measure(task: Path, agent: Agent, phase: str, attempts: int, limit_usd: flo
 
 
 def run(tasks: list[Path], attempts: int, limit_usd: float = LIMIT_USD, *, phase: str = "calibrate", agents: list[Agent] = AGENTS) -> None:
+    # One round at a time across processes: attempt and cost limits
+    # are counted from an evidence snapshot, and two rounds on stale
+    # snapshots would both spend past them.
+    with bench.local_lock(f"calibrate-{evidence.REPO.resolve()}"):
+        _run_round(tasks, attempts, limit_usd, phase=phase, agents=agents)
+
+
+def _run_round(tasks: list[Path], attempts: int, limit_usd: float = LIMIT_USD, *, phase: str = "calibrate", agents: list[Agent] = AGENTS) -> None:
     every = evidence.load_all(evidence.EVIDENCE)
     for task in tasks:
         for agent in agents:

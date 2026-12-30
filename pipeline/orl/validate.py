@@ -221,6 +221,15 @@ def _record_lint(task: Path) -> None:
 
 def run(task: Path, only: list[str] | None = None, *, repeat: int | None = None,
         parallel: int | None = None, force: bool = False) -> list[Check]:
+    # One battery per task at a time across processes: variant folders
+    # are shared paths, and a second process copying over them mid-run
+    # would push partial or foreign variant content to the bench.
+    with bench.local_lock(f"validate-{task.resolve()}"):
+        return _run_battery(task, only, repeat=repeat, parallel=parallel, force=force)
+
+
+def _run_battery(task: Path, only: list[str] | None = None, *, repeat: int | None = None,
+                 parallel: int | None = None, force: bool = False) -> list[Check]:
     repeat = _setting(repeat, "ORL_VALIDATE_REPEAT", REPEAT)
     parallel = _setting(parallel, "ORL_VALIDATE_PARALLEL", PARALLEL)
     steps = plan(task, repeat)

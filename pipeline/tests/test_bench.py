@@ -87,3 +87,33 @@ def test_repo_digest_sees_directories(tmp_path):
     before = bench.repo_digest(tmp_path)
     (tmp_path / "empty").mkdir()
     assert bench.repo_digest(tmp_path) != before
+
+
+def test_repo_digest_tells_an_empty_file_from_an_empty_directory(tmp_path):
+    # Same path, same mode, same empty bytes: without the entry kind
+    # in the fingerprint, replacing one with the other would skip
+    # the push that mirrors the change (Greptile, PR #77).
+    (tmp_path / "thing").write_text("")
+    (tmp_path / "thing").chmod(0o755)
+    before = bench.repo_digest(tmp_path)
+    (tmp_path / "thing").unlink()
+    (tmp_path / "thing").mkdir()
+    (tmp_path / "thing").chmod(0o755)
+    assert bench.repo_digest(tmp_path) != before
+
+
+def test_local_lock_serializes_across_handles():
+    import threading
+
+    order = []
+    with bench.local_lock("test-serializes"):
+        def second():
+            with bench.local_lock("test-serializes"):
+                order.append("second")
+        thread = threading.Thread(target=second)
+        thread.start()
+        thread.join(timeout=0.3)
+        assert thread.is_alive()  # still waiting its turn
+        order.append("first")
+    thread.join(timeout=5)
+    assert order == ["first", "second"]

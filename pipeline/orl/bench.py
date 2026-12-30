@@ -1,12 +1,37 @@
 """Runs jobs on the shared Docker bench, detached from the SSH session."""
 
+import fcntl
 import hashlib
 import os
 import re
 import shlex
 import subprocess
+import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
+
+@contextmanager
+def local_lock(name: str):
+    """Serializes one orchestration step across local processes.
+
+    Validation variants, the push marker, and calibration's attempt
+    counting are all shared local state: two processes working the
+    same task at once would copy over each other's variant folders,
+    interleave rsync with the marker write, or both spend past the
+    attempt/cost limits on stale snapshots. An flock in the temp
+    directory (never mirrored, never in evidence) makes the second
+    process wait its turn instead. It does not coordinate across
+    machines — the bench flock in START is that layer.
+    """
+    path = Path(tempfile.gettempdir()) / f"orl-{re.sub(r'[^A-Za-z0-9_.-]', '_', name)}.lock"
+    with path.open("a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
 
 HOST = os.environ.get("ORL_BENCH", "bench@bench.example.com")  # set ORL_BENCH=user@your-docker-host
 PROJECT = "/srv/projects/agent-replay-evals"
@@ -86,14 +111,18 @@ def repo_digest(repo: Path) -> str:
     for rel, path in _mirrored(repo):
         # A symlink mirrors as a symlink (rsync -a), so its target is the
         # content that matters, not the bytes behind it.
+        kind = "link" if path.is_symlink() else "dir" if path.is_dir() else "file"
         data = (os.readlink(path).encode() if path.is_symlink()
                 else b"" if path.is_dir() else path.read_bytes())
         content = hashlib.sha256(data).hexdigest()
-        digest.update(f"{rel}\0{oct(path.lstat().st_mode & 0o777)}\0{content}\n".encode())
+        # Kind too: an empty file and an empty directory with the same
+        # mode must not fingerprint alike, or replacing one with the
+        # other would skip the push that mirrors the change.
+        digest.update(f"{rel}\0{kind}\0{oct(path.lstat().st_mode & 0o777)}\0{content}\n".encode())
     return digest.hexdigest()
 
 
-def push(repo: Path) -> bool:
+def _push(repo: Path) -> bool:
     """Mirrors the repository, leaving the bench's own job folders alone.
 
     Skips the rsync when the bench already holds this exact tree: the last
@@ -115,6 +144,12 @@ def push(repo: Path) -> bool:
     if written.returncode:
         raise BenchError(f"pushed, but could not record the push digest: {written.stderr.strip()}")
     return True
+
+
+def push(repo: Path) -> bool:
+    """_push under the local lock: rsync and marker must not interleave."""
+    with local_lock(f"push-{repo.resolve()}"):
+        return _push(repo)
 
 
 def start(job: str, argv: list[str], secrets: dict[str, str], measure: bool = False) -> None:

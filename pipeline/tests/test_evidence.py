@@ -80,3 +80,16 @@ def test_writing_down_the_measured_difficulty_keeps_the_results(task_dir):
     assert evidence.task_digest(task_dir) == before
     toml.write_text('[metadata]\ndifficulty = "hard"\n[agent]\ntimeout_sec = 900\n')
     assert evidence.task_digest(task_dir) != before
+
+
+def test_folder_digest_sees_bytes_behind_a_file_symlink(tmp_path):
+    # copytree copies the bytes behind a file link into a variant, so
+    # editing the target is editing the variant (Greptile, PR #77).
+    target = tmp_path / "target.sh"
+    target.write_text("echo one\n")
+    folder = tmp_path / "solution"
+    folder.mkdir()
+    (folder / "solve.sh").symlink_to(target)
+    before = evidence.folder_digest(folder)
+    target.write_text("echo two\n")
+    assert evidence.folder_digest(folder) != before

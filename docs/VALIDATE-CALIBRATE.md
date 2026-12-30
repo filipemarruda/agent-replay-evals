@@ -91,7 +91,14 @@ summary line — runs on the bench, checks from evidence, wall time, and
 bench's load average (`uptime`): healthy is load near the core count
 with runs/hour still rising; load far above the core count with flat or
 falling runs/hour means oversubscription — lower `--parallel`, do not
-raise it.
+raise it. Measured on the reference bench (12 cores, 4-CPU/5 GB
+containers, heavy test suites): sequential ≈ 8 runs/hour at load
+near the core count; `--parallel 2` ≈ 12 runs/hour; `--parallel 3`
+with uncapped runner workers ≈ 18 runs/hour at load ≈ 109 — faster
+on paper, flake-prone in practice; `--parallel 3` with workers
+capped at the container's CPUs ≈ **27 runs/hour at load ≈ 42**,
+with each trial also shorter (≈ 9.5 → 6.6 min). The worker cap is
+the optimization; parallelism without it mostly buys contention.
 
 Naming checks on the command line (`orl validate <task> nop oracle`)
 runs only those checks — useful while iterating on one failure — but

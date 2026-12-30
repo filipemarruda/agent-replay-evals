@@ -78,7 +78,10 @@ def folder_entries(folder: Path | None) -> dict[str, tuple[str, str]]:
     Directory symlinks are followed — copytree follows them when a
     variant is built, so the digest must see the bytes behind the link,
     not just the link — with a visited set so a link cycle terminates.
-    File symlinks digest by target path, like rsync -a mirrors them.
+    File symlinks digest by the bytes behind the link, because
+    copytree copies those bytes into a variant; digesting only the
+    target path would keep a changed linked solution cached. A
+    dangling link digests by its target path.
     """
     entries: dict[str, tuple[str, str]] = {}
     if folder is None or not folder.exists():
@@ -100,7 +103,10 @@ def folder_entries(folder: Path | None) -> dict[str, tuple[str, str]]:
                 # target with that prefix by re-rooting through the link.
                 stack.append(path)
             elif path.is_symlink() or path.is_file():
-                data = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
+                try:
+                    data = path.read_bytes()
+                except OSError:
+                    data = os.readlink(path).encode()
                 entries[rel] = (oct(path.lstat().st_mode & 0o777),
                                 hashlib.sha256(data).hexdigest())
     return entries

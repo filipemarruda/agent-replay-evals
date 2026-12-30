@@ -5,7 +5,10 @@ task environment can run.
 
 Which paths count as runnable code, and which files count as tests, is
 target-specific: override with ORL_PATH_FILTER / ORL_TEST_PATTERN (regexes),
-or pass them to select(). The defaults are generic; the Orca case study used
+or pass them to select(). Commit-subject conventions differ per project too:
+override with ORL_SUBJECT_PATTERN (a regex whose last group captures the PR
+number; an earlier group may capture the change kind). The defaults are
+generic; the Orca case study used
 ORL_PATH_FILTER='^(src/(main|shared|cli|relay)|config/scripts)/.*\.[cm]?[jt]s$|^\.github/workflows/'.
 """
 
@@ -34,7 +37,8 @@ class Candidate:
     tests: list[str]
 
 
-def select(log: str, path_filter: re.Pattern = RUNNABLE, test_pattern: re.Pattern = TEST) -> list[Candidate]:
+def select(log: str, path_filter: re.Pattern = RUNNABLE, test_pattern: re.Pattern = TEST,
+           subject_pattern: re.Pattern = SUBJECT) -> list[Candidate]:
     """`log` is git's output with "<hash><tab><subject>" and then the changed files of each commit."""
     found = []
     for block in re.split(r"^(?=[0-9a-f]{40}\t)", log, flags=re.M)[1:]:
@@ -43,16 +47,25 @@ def select(log: str, path_filter: re.Pattern = RUNNABLE, test_pattern: re.Patter
         files = [line.split("\t")[-1] for line in lines]
         tests = [f for f in files if test_pattern.search(f)]
         sources = [f for f in files if f not in tests]
-        match = SUBJECT.match(subject)
-        if match and tests and 0 < len(sources) <= MAX_SOURCES and all(path_filter.match(f) for f in files):
-            found.append(Candidate(commit, match[1], int(match[3]), subject, sources, tests))
+        match = subject_pattern.match(subject)
+        # The path filter constrains sources; tests only need to look like
+        # tests (many projects keep them in a separate tests/ tree).
+        if match and tests and 0 < len(sources) <= MAX_SOURCES and all(path_filter.match(f) for f in sources):
+            groups = [g for g in match.groups() if g is not None]
+            kind = groups[0] if len(groups) > 1 else "change"
+            found.append(Candidate(commit, kind, int(groups[-1]), subject, sources, tests))
     return found
 
 
 def main() -> None:
     log = subprocess.run(["git", "-C", sys.argv[1], "log", "--no-merges", "--no-renames", "--name-status", "--format=%H%x09%s"],
                          check=True, capture_output=True, text=True).stdout
-    for c in select(log):
+    overrides = {}
+    for env, key in [("ORL_PATH_FILTER", "path_filter"), ("ORL_TEST_PATTERN", "test_pattern"),
+                     ("ORL_SUBJECT_PATTERN", "subject_pattern")]:
+        if os.environ.get(env):
+            overrides[key] = re.compile(os.environ[env])
+    for c in select(log, **overrides):
         print(f"{c.commit[:10]}  {c.kind:8} #{c.pull_request:<6} {len(c.sources)} sources, {len(c.tests)} tests  {c.subject}")
 
 

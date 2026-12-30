@@ -41,3 +41,17 @@ def test_python_commits_are_candidates_by_default():
     log = "c" * 40 + "\tfix(api): keep it (#2)\nM\tsrc/api.py\nM\tsrc/test_api.py\n"
     [found] = mine.select(log)
     assert found.sources == ["src/api.py"] and found.tests == ["src/test_api.py"]
+
+
+def test_python_package_layout_with_separate_tests_tree():
+    # Second case study (HTTPX): package at repo root, tests under tests/,
+    # subjects without a conventional-commit prefix.
+    import re
+    log = "d" * 40 + "\tFix client timeout handling (#3116)\nM\thttpx/_client.py\nM\ttests/test_client.py\n"
+    [found] = mine.select(
+        log,
+        path_filter=re.compile(r"^httpx/.*\.py$"),
+        subject_pattern=re.compile(r"^.*\(#(\d+)\)$"),
+    )
+    assert found.kind == "change" and found.pull_request == 3116
+    assert found.sources == ["httpx/_client.py"] and found.tests == ["tests/test_client.py"]

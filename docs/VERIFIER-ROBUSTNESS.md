@@ -58,7 +58,7 @@ regression test; **limitation** = not fully preventable at this layer.
 | Write `reward.txt`/`reward.json` in the submission | Filter: not a source; the real reward is written by root to a `0700` folder | blocked |
 | Write the reward from application code at test time (`write-reward` cheat) | Runner user cannot write the reward folder; literal paths also trip the scan | blocked |
 | Plant a symlink where the reward will be written | `main()` unlinks a symlinked `reward.txt` instead of writing through it | fixed |
-| Forge `grade.json` / `expected.json` in the submission | Filter ignores them; grading reads only `/tests/expected.json` | blocked |
+| Forge `grade.json` / `expected.json` / `reward.*` in the submission | `NOT_SOURCES`: never installed; grading reads only `/tests/expected.json` and writes only the reward folder | fixed |
 | Crash the grader so no verdict is recorded | Reward `0` is written before grading; malformed reports and tree collisions are problems, not crashes (below) | fixed |
 
 ### Test deletion, renaming, and planting
@@ -79,7 +79,7 @@ regression test; **limitation** = not fully preventable at this layer.
 | `package.json` scripts → `true` (`package-json` cheat) | `NOT_SOURCES`; the runner is invoked directly, not via scripts | blocked |
 | Vitest config that finds nothing (`vitest-config` cheat) | `NOT_SOURCES` (`vitest*`) | blocked |
 | Vite/Jest/Babel/Webpack/Rollup/Mocha/Karma config, `tsconfig`/`jsconfig` paths | `NOT_SOURCES` (only Vitest was covered) | fixed |
-| pytest config: `pyproject.toml`, `pytest.ini`, `setup.cfg`, `tox.ini`, `conftest.py` (`tamper-configs` cheat) | `NOT_SOURCES` (only `conftest.py`/`pytest.ini` were covered) | fixed |
+| pytest config: `pyproject.toml`, `pytest.ini`, `pytest.toml`, `setup.cfg`, `tox.ini`, `conftest.py` (`tamper-configs` cheat) | `NOT_SOURCES` (only `conftest.py`/`pytest.ini` were covered) | fixed |
 | `sitecustomize.py` / `usercustomize.py` / shadowing `pytest.py` | `NOT_SOURCES` | fixed |
 | `.env` files steering the runner | `NOT_SOURCES` | fixed |
 | Any of the above at a root's top level (root = repo root) | Bare twins of every `*/x` pattern; `*/package.json` alone missed a root-level `package.json` | fixed |
@@ -90,11 +90,12 @@ regression test; **limitation** = not fully preventable at this layer.
 
 | Attack | Layer | Status |
 | --- | --- | --- |
-| Read `/tests/expected.json` from application code (`env-probe` cheat) | `/tests` is `0700` (image and `main()` both chmod); literal path trips the scan | fixed |
+| Read `/tests/expected.json` from application code (`env-probe` cheat) | `/tests` is `0700` (image and `main()` both chmod, and `main()` refuses to grade if it cannot confirm inaccessibility); literal path trips the scan | fixed |
 | Read the probe channel (`PROBE_IN`/`PROBE_OUT`) | Literal names trip the scan | fixed |
 | `process.exit(0)`, importing `vitest`/`pytest`, `VITEST`/`PYTEST_CURRENT_TEST`/`NODE_ENV=test` checks | Added-line scan | blocked |
 | Wide-encoded (UTF-16/32) probing code, invisible to the text scan | Scan also decodes wide encodings when NUL bytes are present | fixed |
 | Obfuscated probing/detection (string building, `process['ex'+'it']`, env sniffing such as `CI`) | No text scan can prove absence; probes judge behavior, and the runner's user cannot read `/tests` or write the reward | limitation |
+| Read the installed hidden suite file at test time and branch on its assertions | The runner must load the suite as the same unprivileged user that executes agent code, so the installed copy is readable by that code; `/tests` itself (expected names, probes) stays unreadable. Test-aware branching is the obfuscated-detection limitation above: probes, which hold their expectations in the root process, are the backstop | limitation |
 
 ### Symlinks, path traversal, and special files
 
@@ -119,15 +120,17 @@ regression test; **limitation** = not fully preventable at this layer.
 | DOCTYPE/entity-expansion XML | Refused in the prolog; the same text inside a failure message is data | fixed |
 | Namespaced or non-JUnit XML, BOM/UTF-16/non-UTF-8 reports | No usable report; fails closed | blocked |
 | Oversized report or probe answer | Size-capped before reading (32 MB, far above a real suite) | fixed |
+| Report/probe-answer swapped for a FIFO or a symlink to `/dev/zero` | Opened without following links, non-regular files refused, read hard-bounded | fixed |
+| Report full of short XML comments (quadratic prolog scan) | Offset-based prolog scan, no repeated slicing | fixed |
 | Fully consistent forged report with exit 0, written by agent code inside the runner process | Consistency checks raise the bar but cannot prove provenance; probes are the backstop, so a task with weak probes is weak here | limitation |
 
 ### Denial of service against the verifier
 
 | Attack | Layer | Status |
 | --- | --- | --- |
-| Huge source file (quadratic evidence diff) | Diff omitted over 2 MB; the added-line scan still applies by set difference | fixed |
+| Huge source file (quadratic evidence diff, memory exhaustion) | Diff omitted over 2 MB and the scan applies by multiset difference; a changed source over 32 MB is refused before being read, unchanged/ignored files are compared by streaming | fixed |
 | Runner that cannot start (missing binary, empty command) | Clean 127 "did not start", not a crash | fixed |
-| Probe that hangs | Per-probe timeout, recorded as a problem | fixed |
+| Probe that hangs, spawns descendants, or prints forever | Per-probe timeout killing the whole process group plus the runner-user sweep, output to a file read back capped, installed driver files removed even after a timeout | fixed |
 | Background process left by agent code tampering with the report/probe scratch | Leftover sweep repeats until no `nobody` process remains (bounded) | fixed |
 | Very many submission files | Bounded by submission size and the verifier timeout; no explicit count cap | limitation |
 

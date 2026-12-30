@@ -6,6 +6,7 @@ here, what the code did.
 """
 
 import difflib
+from collections import Counter
 import fnmatch
 import json
 import os
@@ -38,9 +39,10 @@ _NOT_SOURCES = ["*.test.*", "*.test-*", "*.spec.*", "*_test.go", "*_test.rs", "*
                 "*/package.json", "*/tsconfig*.json", "*/jsconfig*.json", "*/vitest*", "*/vite.config.*",
                 "*/jest.config.*", "*/babel.config.*", "*/.babelrc*", "*/webpack.config.*", "*/rollup.config.*",
                 "*/.mocharc*", "*/karma.conf.*", "*/.env", "*/.env.*",
-                "*/conftest.py", "*/pytest.ini", "*/pyproject.toml", "*/setup.cfg", "*/tox.ini",
+                "*/conftest.py", "*/pytest.ini", "*/pytest.toml", "*/pyproject.toml", "*/setup.cfg", "*/tox.ini",
                 "*/sitecustomize.py", "*/usercustomize.py", "*/pytest.py",
-                "*/__pycache__/*", "*.pyc", "*/.git", "*/.git/*"]
+                "*/__pycache__/*", "*.pyc", "*/.git", "*/.git/*",
+                "*/expected.json", "*/grade.json", "*/reward.txt", "*/reward.json"]
 NOT_SOURCES = _NOT_SOURCES + [p[2:] for p in _NOT_SOURCES if p.startswith("*/")]
 # Added code that reaches for the tests, the reward, or the probe channel.
 # A heuristic, not a proof: string building evades any text search, which is
@@ -57,6 +59,9 @@ FORBIDDEN = re.compile(
 # exhaust the verifier's memory. Same for the evidence diff of one file.
 MAX_REPORT_BYTES = 32_000_000
 DIFF_LIMIT_BYTES = 2_000_000
+# A changed source file larger than this is refused before it is read into
+# memory; unchanged or ignored files of any size are compared by streaming.
+MAX_SOURCE_BYTES = 32_000_000
 
 
 class Rejected(Exception):
@@ -100,15 +105,42 @@ def _read_regular(path: Path | None) -> bytes | None:
         return None
 
 
-def _encoded_hits(data: bytes | None) -> set[str]:
+def _encoded_hits(data: bytes | None) -> Counter:
     """FORBIDDEN hits hidden by a wide encoding (UTF-16/32), which the plain
-    text scan sees as NUL-separated noise. Only wide-encoded text has NULs."""
+    text scan sees as NUL-separated noise. Only wide-encoded text has NULs.
+    Counted, not set: adding a second occurrence is still an addition."""
     if not data or b"\x00" not in data:
-        return set()
-    hits = set()
+        return Counter()
+    hits = Counter()
     for encoding in ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"):
-        hits |= {m.group(0) for m in FORBIDDEN.finditer(data.decode(encoding, errors="replace"))}
+        hits.update(m.group(0) for m in FORBIDDEN.finditer(data.decode(encoding, errors="replace")))
     return hits
+
+
+def _same_content(mine: Path, original: Path | None) -> bool:
+    """Whether two regular files are byte-identical, compared by streaming
+    so an oversized unchanged file is never loaded into memory."""
+    if original is None:
+        return False
+    try:
+        if not stat.S_ISREG(original.stat().st_mode) or mine.stat().st_size != original.stat().st_size:
+            return False
+        with mine.open("rb") as a, original.open("rb") as b:
+            while chunk := a.read(1 << 20):
+                if chunk != b.read(len(chunk)):
+                    return False
+        return True
+    except OSError:
+        return False
+
+
+def _readable_size(path: Path) -> int | None:
+    """Size of a regular file (following a clean-tree symlink), else None."""
+    try:
+        info = path.stat()
+        return info.st_size if stat.S_ISREG(info.st_mode) else None
+    except OSError:
+        return None
 
 
 def take_submission(sent: Path, app: Path, roots: list[str], sources: list[str]) -> tuple[str, list[str]]:
@@ -124,6 +156,16 @@ def take_submission(sent: Path, app: Path, roots: list[str], sources: list[str])
                 # A FIFO/device/socket is not source code; reading it could
                 # block or stream forever.
                 raise Rejected(f"not a regular file in the submission: {name}")
+            sizes = [size for p in (mine, original)
+                     if p is not None and (size := _readable_size(p)) is not None]
+            if sizes and max(sizes) > MAX_SOURCE_BYTES:
+                if mine and _same_content(mine, original):
+                    continue
+                if not _matches(name, sources) or _matches(name, NOT_SOURCES):
+                    if mine:
+                        ignored.append(name)
+                    continue
+                raise Rejected(f"source file too large: {name}")
             mine_bytes, orig_bytes = _read_regular(mine), _read_regular(original)
             if mine_bytes is not None and mine_bytes == orig_bytes:
                 continue
@@ -139,8 +181,8 @@ def take_submission(sent: Path, app: Path, roots: list[str], sources: list[str])
                 # reads; note it in the patch and scan added lines by set
                 # difference instead, so the FORBIDDEN check still applies.
                 patch.append(f"diff omitted for {name}: over {DIFF_LIMIT_BYTES} bytes\n")
-                added = (set(_lines(mine_bytes)) - set(_lines(orig_bytes)))
-                for line in sorted(added):
+                added = Counter(_lines(mine_bytes)) - Counter(_lines(orig_bytes))
+                for line in sorted(added.elements()):
                     if FORBIDDEN.search(line):
                         raise Rejected(f"{name} looks for the tests: {line.strip()}")
                 continue
@@ -376,14 +418,21 @@ def _doctype_in_prolog(text: str) -> bool:
 
     Only the prolog can carry one; the same text inside a failure message is
     data. Comments and processing instructions in the prolog are skipped.
+    Offset-based: slicing the remainder per comment would be quadratic on a
+    report full of short comments.
     """
-    rest = text.lstrip("\ufeff \t\r\n")
-    while rest.startswith(("<?", "<!--")):
-        end = rest.find("?>" if rest.startswith("<?") else "-->")
+    at = 0
+    while at < len(text) and text[at] in "\ufeff \t\r\n":
+        at += 1
+    while text.startswith(("<?", "<!--"), at):
+        closer = "?>" if text.startswith("<?", at) else "-->"
+        end = text.find(closer, at)
         if end < 0:
             return False
-        rest = rest[end + 3 if rest.startswith("<!--") else end + 2:].lstrip(" \t\r\n")
-    return rest.startswith("<!DOCTYPE")
+        at = end + len(closer)
+        while at < len(text) and text[at] in " \t\r\n":
+            at += 1
+    return text.startswith("<!DOCTYPE", at)
 
 
 def _junit_counts_honest(root: ET.Element) -> bool:
@@ -453,6 +502,35 @@ def _parse_report(text: str, app: Path = APP) -> dict | None:
                             for name, cases in results.items()]}
 
 
+def _read_capped(path: Path, limit: int) -> bytes | None:
+    """At most `limit` bytes of a regular file, else None.
+
+    The runner owns the folder the report lands in and can replace the
+    report with a FIFO or a symlink to /dev/zero, both of which report
+    size zero and then block or stream forever. Open without following
+    links, refuse non-regular files, and read with a hard bound.
+    """
+    try:
+        handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(handle).st_mode):
+            return None
+        chunks, total = [], 0
+        while total <= limit:
+            chunk = os.read(handle, min(1 << 20, limit + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        return b"".join(chunks) if total <= limit else None
+    except OSError:
+        return None
+    finally:
+        os.close(handle)
+
+
 def run_runner(files: list[str], env: dict[str, str],
                runner: dict | None = None) -> tuple[int, dict | None, str]:
     runner = runner or {}
@@ -469,11 +547,12 @@ def run_runner(files: list[str], env: dict[str, str],
         # The runner could not even start (missing binary, empty command):
         # a clean "did not run", not a crashed grade.
         return 127, None, f"runner did not start: {error}"
+    data = _read_capped(report, MAX_REPORT_BYTES)
+    if data is None:
+        return code, None, log
     try:
-        if report.stat().st_size > MAX_REPORT_BYTES:
-            return code, None, log
-        return code, _parse_report(report.read_bytes().decode()), log
-    except (OSError, ValueError):  # missing, or not UTF-8: no usable report
+        return code, _parse_report(data.decode()), log
+    except ValueError:  # not UTF-8: no usable report
         return code, None, log
 
 
@@ -507,14 +586,23 @@ def observe(driver: Path, folder: str, data: object, runner: dict | None = None)
     template = (runner or {}).get("driver", "{id}.test.ts")
     name = f"{folder}/{template.replace('{id}', uuid.uuid4().hex)}"
     _install(driver, APP / name, APP)
+    if log_path := os.environ.get("ORL_PROBE_DRIVERS"):
+        # So grade() can remove the driver even if this probe is killed
+        # by its timeout before observe() cleans up. Best effort only.
+        try:
+            with open(log_path, "a") as handle:
+                handle.write(str(APP / name) + "\n")
+        except OSError:
+            pass
     _, _, log = run_runner([name], {"PROBE_IN": str(work / "in.json"), "PROBE_OUT": str(work / "out.json")},
                            runner)
-    (APP / name).unlink()
+    (APP / name).unlink(missing_ok=True)
+    data = _read_capped(work / "out.json", MAX_REPORT_BYTES)
     try:
-        if (work / "out.json").stat().st_size > MAX_REPORT_BYTES:
-            raise ValueError("answer too large")
-        return json.loads((work / "out.json").read_text())
-    except (OSError, ValueError, RecursionError):
+        if data is None:
+            raise ValueError("no usable answer")
+        return json.loads(data.decode())
+    except (ValueError, RecursionError):
         sys.exit(f"the driver wrote no answer\n{log[-4000:]}")
 
 
@@ -541,6 +629,41 @@ def _check_suites(app: Path, tests: Path, suites: list[dict], run) -> tuple[list
     return problems, log
 
 
+def _run_probe(script: str, tests: Path, driver_log: Path) -> tuple[int | None, str]:
+    """Runs one probe/structure script; (exit code, output tail), code None on timeout.
+
+    Output goes to a file, not a pipe buffer, so a probe printing forever
+    cannot exhaust memory. On timeout the probe's whole process group is
+    killed (its observe() runner, in its own session as USER, is swept by
+    _kill_leftovers), and any driver file it installed is removed.
+    """
+    with tempfile.TemporaryFile() as log:
+        child = subprocess.Popen(
+            [sys.executable, tests / script], stdout=log, stderr=log,
+            env=os.environ | {"PYTHONPATH": str(tests), "ORL_PROBE_DRIVERS": str(driver_log)},
+            start_new_session=True)
+        try:
+            code = child.wait(TIMEOUT)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            child.wait()
+            _kill_leftovers()
+            code = None
+        log.seek(0, os.SEEK_END)
+        log.seek(max(0, log.tell() - 8000))
+        output = log.read().decode(errors="replace")
+    try:
+        for line in driver_log.read_text().splitlines():
+            Path(line).unlink(missing_ok=True)
+        driver_log.write_text("")
+    except OSError:
+        pass
+    return code, output
+
+
 def grade(sent: Path, app: Path, tests: Path, out: Path, run=None) -> list[str]:
     """The problems found; none means the task is solved. Everything is checked, to explain a 0."""
     expected = json.loads((tests / "expected.json").read_text())
@@ -564,16 +687,15 @@ def grade(sent: Path, app: Path, tests: Path, out: Path, run=None) -> list[str]:
             # Nothing judges the submission: doing nothing would score 1.
             # Refuse, so the authoring mistake fails validation loudly.
             problems.append("expected.json names no tests, probes, or structure checks")
+        driver_log = out / ".probe-drivers"
+        driver_log.write_text("")
         for script in expected["probes"] + expected["structure"]:
-            try:
-                done = subprocess.run([sys.executable, tests / script], capture_output=True, text=True,
-                                      timeout=TIMEOUT,
-                                      env=os.environ | {"PYTHONPATH": str(tests)})
-            except subprocess.TimeoutExpired:
+            code, output = _run_probe(script, tests, driver_log)
+            if code is None:
                 problems.append(f"{script}: timed out after {TIMEOUT}s")
-                continue
-            if done.returncode:
-                problems.append(f"{script}: {(done.stdout + done.stderr).strip()[-4000:]}")
+            elif code:
+                problems.append(f"{script}: {output.strip()[-4000:]}")
+        driver_log.unlink(missing_ok=True)
     except Rejected as reason:
         problems = [str(reason)]
     (out / "grade.json").write_text(json.dumps({"problems": problems, "ignored": ignored}, indent=2) + "\n")
@@ -582,16 +704,20 @@ def grade(sent: Path, app: Path, tests: Path, out: Path, run=None) -> list[str]:
 
 def main(sent: Path = SENT, app: Path = APP, tests: Path = TESTS, out: Path = OUT) -> None:
     out.chmod(0o700)
+    if (out / "reward.txt").is_symlink():
+        (out / "reward.txt").unlink()  # never write the reward through a link
+    (out / "reward.txt").write_text("0\n")
     # The runner executes agent code as USER; the hidden tests and the
     # expected results must not be readable by it. The scaffold image also
-    # chmods /tests, but the verifier does not rely on the image alone.
+    # chmods /tests, but the verifier does not rely on the image alone:
+    # if the folder cannot be made inaccessible (read-only mount with
+    # permissive modes), fail closed with the reward already at 0.
     try:
         tests.chmod(0o700)
     except OSError:
         pass
-    if (out / "reward.txt").is_symlink():
-        (out / "reward.txt").unlink()  # never write the reward through a link
-    (out / "reward.txt").write_text("0\n")
+    if tests.stat().st_mode & 0o077:
+        raise PermissionError(f"{tests} is accessible to the runner user; refusing to grade")
     try:
         problems = grade(sent, app, tests, out)
     except NoSubmission:

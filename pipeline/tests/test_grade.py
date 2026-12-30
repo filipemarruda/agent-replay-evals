@@ -319,3 +319,16 @@ def test_observe_names_the_driver_for_the_runner(monkeypatch, tmp_path, runner, 
     assert grade.observe(driver, "src", {"in": 1}, runner) == {"answer": 42}
     assert re.fullmatch(pattern, seen["file"])
     assert not (app / seen["file"]).exists()  # cleaned up afterwards
+
+
+def test_junit_nested_project_paths_match_their_suites(tmp_path):
+    # With the preset's --rootdir=. pin, a nested project's testcase file
+    # stays relative to /app, where the suite was installed.
+    xml = ('<testsuites><testsuite>'
+           '<testcase classname="subproject.tests.test_a" name="test_a" '
+           'file="subproject/tests/test_a.py" />'
+           '</testsuite></testsuites>')
+    report = grade._parse_report(xml, tmp_path)
+    assert report["testResults"][0]["name"] == str(tmp_path / "subproject/tests/test_a.py")
+    assert report["testResults"][0]["assertionResults"] == [
+        {"fullName": "test_a", "status": "passed"}]

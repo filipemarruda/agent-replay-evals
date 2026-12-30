@@ -31,6 +31,9 @@ def test_presets_carry_the_placeholders_the_verifier_needs():
         assert any("{report}" in arg for arg in runner.command)
     assert "pytest" in PYTEST_RUNNER.command
     assert "--junitxml={report}" in PYTEST_RUNNER.command
+    # Report file paths must stay relative to the runner cwd (/app),
+    # not a nested project rootdir.
+    assert "--rootdir=." in PYTEST_RUNNER.command
     assert dict(PYTEST_RUNNER.env) == {"PYTHONDONTWRITEBYTECODE": "1"}
 
 

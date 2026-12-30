@@ -129,6 +129,7 @@ def test_python_suites_scaffold_the_pytest_runner(tmp_path, monkeypatch):
     runner = _expected_runner(task)
     assert runner["command"][:3] == ["python", "-m", "pytest"]
     assert "--junitxml={report}" in runner["command"] and "{files}" in runner["command"]
+    assert "--rootdir=." in runner["command"]
     assert runner["env"] == {"PYTHONDONTWRITEBYTECODE": "1"}
     assert runner["driver"] == "test_{id}.py"
 

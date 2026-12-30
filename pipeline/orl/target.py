@@ -45,12 +45,15 @@ VITEST_RUNNER = Runner(command=(
     "--outputFile.json={report}", "{files}"))
 
 # junit_family=xunit1 is what puts a `file` attribute on each testcase, which
-# is how the verifier matches results back to suites. The cache provider and
-# bytecode writes are off because the verifier runs tests as a user that owns
-# nothing in /app.
+# is how the verifier matches results back to suites, and --rootdir=. (the
+# runner's working directory, /app) keeps that attribute relative to /app
+# instead of a nested project's rootdir. The cache provider and bytecode
+# writes are off because the verifier runs tests as a user that owns
+# nothing in /app. A hand-written pytest command needs the same two flags.
 PYTEST_RUNNER = Runner(
     command=("python", "-m", "pytest", "-q", "-p", "no:cacheprovider",
-             "-o", "junit_family=xunit1", "--junitxml={report}", "{files}"),
+             "--rootdir=.", "-o", "junit_family=xunit1",
+             "--junitxml={report}", "{files}"),
     env=(("PYTHONDONTWRITEBYTECODE", "1"),),
     driver="test_{id}.py")
 

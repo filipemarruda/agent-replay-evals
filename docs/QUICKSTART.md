@@ -29,9 +29,9 @@ Target-specific settings are environment variables, not code edits:
 |---|---|---|
 | `ORL_TARGET_REPO` | Clone URL baked into task images | `https://github.com/encode/httpx` |
 | `ORL_TASK_NAMESPACE` | Task name prefix | `httpx` |
-| `ORL_BASE_IMAGE` | Docker base image for task environments | `python:3.13-slim` |
+| `ORL_BASE_IMAGE` | Docker base image for task environments | `python:3.12-slim` |
 | `ORL_APP_USER` | User inside the task image | `root` |
-| `ORL_INSTALL_COMMAND` | Dependency install inside the image | `pip install -e .[test]` |
+| `ORL_INSTALL_COMMAND` | Dependency install inside the image | `pip install -r requirements.txt` |
 | `ORL_RUNNER` | Test-runner preset written into `expected.json` (`vitest` or `pytest`) | `pytest` |
 | `ORL_RUNNER_COMMAND` | Custom runner command, shell-split; needs `{report}` and `{files}` | (preset) |
 | `ORL_RUNNER_ENV` | Runner env as a JSON object of strings, replacing the preset's (written into the task files: configuration only, never credentials) | (preset) |
@@ -47,13 +47,22 @@ mismatch, not a lack of history.
 ```bash
 export ORL_TARGET_REPO=https://github.com/encode/httpx
 export ORL_TASK_NAMESPACE=httpx
-export ORL_BASE_IMAGE=python:3.13-slim
+export ORL_BASE_IMAGE=python:3.12-slim
 export ORL_APP_USER=root
-export ORL_INSTALL_COMMAND='pip install -e .[test]'
+export ORL_INSTALL_COMMAND='pip install -r requirements.txt'
 export ORL_RUNNER=pytest
 export ORL_PATH_FILTER='^httpx/.*\.py$'
 export ORL_SUBJECT_PATTERN='^.*\(#([0-9]+)\)$'
 ```
+
+Two HTTPX specifics worth copying as a pattern, not as values: it has no
+`test` extra, so the install command takes its `requirements.txt` (the
+project's own dev/test environment — pytest, async and certificate test
+support, a test server) instead of an extras install that would leave the
+image without pytest; and the base image matches the candidate's era
+(3.12 for a February 2024 commit), because that file's pins predate 3.13.
+In general: install whatever makes the target's own test suite runnable,
+on a Python the target supported at the candidate commit.
 
 ## 2. Mine candidates
 

@@ -117,3 +117,20 @@ def test_local_lock_serializes_across_handles():
         order.append("first")
     thread.join(timeout=5)
     assert order == ["first", "second"]
+
+
+def test_local_lock_windows_fallback(monkeypatch):
+    # fcntl is Unix-only; on Windows the lock must go through msvcrt
+    # and importing bench must not break the CLI (Greptile, PR #77).
+    import sys
+    import types
+
+    calls = []
+    fake = types.SimpleNamespace(
+        LK_LOCK=1, LK_UNLCK=2,
+        locking=lambda fd, mode, size: calls.append(mode))
+    monkeypatch.setitem(sys.modules, "fcntl", None)  # import raises
+    monkeypatch.setitem(sys.modules, "msvcrt", fake)
+    with bench.local_lock("test-windows"):
+        pass
+    assert calls == [1, 2]

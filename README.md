@@ -84,11 +84,23 @@ It proves the validation battery on a toy bug: doing nothing scores 0, the
 oracle solution scores 1, and a plausible-but-wrong patch is rejected.
 See [`examples/synthetic-task/`](examples/synthetic-task/).
 
+To check a published report rather than a toy: one command re-runs the
+zustand row of the validation matrix end to end (pinned clone, mining,
+scaffolding, gates) and compares counts and outcomes with the published
+numbers — about a minute cold, seconds warm, no Docker or credentials:
+
+```bash
+uv run --directory pipeline orl reproduce
+```
+
+Requirements, expected runtime, and what it deliberately does not
+reproduce: [`docs/REPRODUCE.md`](docs/REPRODUCE.md).
+
 ## What's here
 
 | Folder | Contents |
 |---|---|
-| `pipeline/orl/` | The `orl` package: candidate commit mining (`mine`), task scaffolding (`scaffold`), validation (`validate`), agent calibration (`calibrate`), evidence and reporting (`evidence`, `report`), remote execution on a Docker bench (`bench`, `harbor`) |
+| `pipeline/orl/` | The `orl` package: candidate commit mining (`mine`), task scaffolding (`scaffold`), validation (`validate`), agent calibration (`calibrate`), evidence and reporting (`evidence`, `report`), one-command reproduction of a published report (`reproduce`), remote execution on a Docker bench (`bench`, `harbor`) |
 | `pipeline/verifier/` | The grader shared across tasks: runs with no network, accepts only source code, judges by probes beyond the test report |
 | `pipeline/cheats/` | Generic attacks every verifier must block |
 | `pipeline/tests/` | Pipeline tests |

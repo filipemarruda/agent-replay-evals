@@ -225,11 +225,13 @@ study's exact values are kept as the `ORCA` preset in `orl/target.py`
 (pinned Node image, pnpm install, `config/vitest.config.ts` runner with its
 isolate env).
 
-Agent credentials never live in the repository: they're read from a local vault outside it, passed to the bench over stdin (never in argv or on disk), and redacted from any saved evidence. Calibration has a spending cap and resumes where it left off.
+Agent credentials never live in the repository: they're read from a local vault outside it, passed to the bench over stdin (never in argv or on disk), and redacted from any saved evidence. Calibration has a US$5 stopping threshold on the prepaid side (not a cap) and resumes where it left off. Bench requirements, vault setup, the fixed agent pair, and troubleshooting: [`docs/VALIDATE-CALIBRATE.md`](docs/VALIDATE-CALIBRATE.md).
 
 ## Reading the docs
 
 In order: [`docs/QUICKSTART.md`](docs/QUICKSTART.md) (run it) →
+[`docs/VALIDATE-CALIBRATE.md`](docs/VALIDATE-CALIBRATE.md) (bench,
+vault, and agent setup for the last two steps) →
 [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md) (how tasks are chosen,
 built, and validated) → [`docs/RESULTS.md`](docs/RESULTS.md) and
 [`docs/COSTS.md`](docs/COSTS.md) (what the first batches found and

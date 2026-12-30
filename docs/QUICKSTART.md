@@ -34,8 +34,10 @@ verifier, calibration, and bench.
   command without a clone — see [`PUBLISHING.md`](PUBLISHING.md). The
   commands below run it from the checkout.)
 - Validating and calibrating tasks additionally need a Docker bench
-  reachable over SSH (`ORL_BENCH`) — see the README. Everything up to
-  scaffolding works without one.
+  reachable over SSH (`ORL_BENCH`) and, for calibration, agent
+  credentials in a local vault — setup, requirements, and
+  troubleshooting in [`VALIDATE-CALIBRATE.md`](VALIDATE-CALIBRATE.md).
+  Everything up to scaffolding works without one.
 
 ```bash
 git clone https://github.com/filipemarruda/agent-replay-evals
@@ -392,7 +394,9 @@ part that must stay private. Scaffold does not create
 ## 4. Validate, then calibrate
 
 With a Docker bench configured (`ORL_BENCH=user@your-docker-host`, agent
-credentials in a local vault outside the repo — see the README):
+credentials in a local vault outside the repo — bench requirements,
+vault setup including `orl save-token`, the fixed agent pair, and
+first-run time/cost in [`VALIDATE-CALIBRATE.md`](VALIDATE-CALIBRATE.md)):
 
 ```bash
 uv run --directory pipeline orl validate httpx-example
@@ -406,11 +410,12 @@ fresh public clone's workflow.)
 Validation runs the battery from the README: do-nothing must score 0,
 the oracle and a second correct solution must score 1, and every
 attack must be rejected. Only then does calibration
-against real agents mean anything. Honest gap: setting up the bench,
-the credential vault, and the (currently fixed) agent pair for
-calibration is not yet documented end to end for a newcomer — the
-pieces live in `pipeline/orl/bench.py`, `pipeline/orl/calibrate.py`,
-and `orl save-token`. Mining and scaffolding above need none of it.
+against real agents mean anything. Calibration runs a fixed agent
+pair today (Claude Code on a subscription token + Pi on prepaid
+quota); what each step does, how attempts are classified and resumed,
+and what a first round costs are in
+[`VALIDATE-CALIBRATE.md`](VALIDATE-CALIBRATE.md). Mining and
+scaffolding above need none of it.
 
 ## Rules that keep the evaluation honest
 

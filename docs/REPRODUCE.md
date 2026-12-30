@@ -64,7 +64,9 @@ the failure class the matrix found on other stacks (empty suites grade
   reproduced runs; the pinned Vitest requires `^22.12 || ^24 || >=26`.
   pnpm is taken from your PATH, else `corepack pnpm` (which honors
   zustand's `packageManager` pin, pnpm 11.3.0), else
-  `npx --yes pnpm@11.3.0`. No Docker, no bench, no credentials.
+  `npx --yes pnpm@11.3.0`. If the installed pnpm is a different
+  version, a pinned launcher takes over and the report says so. No
+  Docker, no bench, no credentials.
 - **Network**: to clone zustand from GitHub and to install its
   dependencies from the npm registry. The synthetic battery and
   `--skip-gates` mining/scaffolding after the clone need none.
@@ -82,9 +84,13 @@ reused on reruns so the clone is fetched once; delete it for a fully
 cold run). `--skip-gates` stops after mining, scaffolding, and the
 cheat check — no Node or pnpm needed. `--synthetic-only` runs just the
 offline battery (this is the CI smoke check; the heavy run is manual,
-not in CI).
+not in CI). Both partial modes say so in their report instead of
+claiming the full reproduction matched.
 
-The work directory is refused inside this repository: it contains
+The work directory is refused inside this repository (including when
+`XDG_CACHE_HOME` would put the default there), a marker file proves the
+command created the subpaths it deletes on reruns, and a lock keeps
+concurrent runs out of each other's gate tree. It contains
 generated task material (golden patch, hidden suites) derived from a
 public commit, and that must never land in the public tree where it
 could be committed by accident. Treat it as scratch; do not publish it.

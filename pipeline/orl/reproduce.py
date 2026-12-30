@@ -33,6 +33,7 @@ docs/REPRODUCE.md.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import platform
@@ -49,6 +50,15 @@ from orl import scaffold
 from orl.evidence import REPO
 from orl.mine import Candidate, select
 from orl.target import VITEST_RUNNER, Target
+
+# This checkout, resolved from the package file — not evidence.REPO,
+# which ORL_REPO may point at a separate task repository. The synthetic
+# example and the verifier live here, and generated material must stay
+# out of both trees.
+CHECKOUT = Path(__file__).resolve().parents[2]
+# Ownership marker + the fixed subpaths a run may delete and recreate.
+MARKER = ".orl-reproduce"
+FIXED_PATHS = ("zustand", "tasks", "gate", "cheat-check", "reproduce-report.md")
 
 # The zustand row of docs/VALIDATION-MATRIX.md, pinned.
 REPO_URL = "https://github.com/pmndrs/zustand"
@@ -83,7 +93,10 @@ class Result:
 Runner = Callable[[list[str], "Path | None"], Result]
 
 
-def run_command(command: list[str], cwd: Path | None = None) -> Result:
+def run_command(command: list[str], cwd: Path | None = None,
+                timeout: float = 600) -> Result:
+    """Run an argv list directly (no shell, so no injection surface);
+    a stalled network operation becomes a reported failure, not a hang."""
     env = os.environ | {
         # Fail instead of prompting: a reproduction must never hang
         # waiting for credentials or a corepack download confirmation.
@@ -92,7 +105,13 @@ def run_command(command: list[str], cwd: Path | None = None) -> Result:
         "CI": "1",
     }
     started = time.monotonic()
-    done = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True)
+    try:
+        done = subprocess.run(command, cwd=cwd, env=env, capture_output=True,
+                              text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        output = (error.stdout or "") + (error.stderr or "")
+        return Result(124, output + f"\ntimed out after {timeout:.0f} s: "
+                      + " ".join(command), time.monotonic() - started)
     return Result(done.returncode, done.stdout + done.stderr, time.monotonic() - started)
 
 
@@ -117,6 +136,7 @@ class Report:
     environment: list[str] = field(default_factory=list)
     repo_url: str = REPO_URL
     revision: str = REVISION
+    partial: bool = False  # --skip-gates / --synthetic-only: not the full check
 
     @property
     def ok(self) -> bool:
@@ -158,9 +178,14 @@ class Report:
             "docs/REPRODUCE.md.",
         ]
         lines += ["", *[f"- {note}" for note in self.notes]] if self.notes else []
-        lines += ["", "**Reproduction "
-                  + ("matches the published report.**" if self.ok
-                     else "DOES NOT match the published report.**")]
+        if not self.ok:
+            verdict = "**Reproduction DOES NOT match the published report.**"
+        elif self.partial:
+            verdict = ("**Partial reproduction: the stages that ran match; "
+                       "the full reproduction was not checked.**")
+        else:
+            verdict = "**Reproduction matches the published report.**"
+        lines += ["", verdict]
         return "\n".join(lines) + "\n"
 
 
@@ -199,7 +224,7 @@ def _must(result: Result, what: str) -> Result:
 
 
 def synthetic_stage(report: Report, runner: Runner) -> None:
-    script = REPO / "examples" / "synthetic-task" / "validate.py"
+    script = CHECKOUT / "examples" / "synthetic-task" / "validate.py"
     if not script.is_file():
         raise Abort(f"synthetic example not found at {script}; "
                     "run from a checkout of agent-replay-evals")
@@ -214,6 +239,8 @@ def synthetic_stage(report: Report, runner: Runner) -> None:
 def clone_stage(report: Report, workdir: Path, runner: Runner,
                 repo_url: str, revision: str) -> Path:
     clone = workdir / "zustand"
+    if clone.is_symlink():
+        raise Abort(f"{clone} is a symlink; refusing to write through it")
     if clone.is_dir() and (clone / ".git").exists():
         head = runner(["git", "-C", str(clone), "rev-parse", "HEAD"], None)
         if head.returncode == 0 and head.output.strip() == revision:
@@ -228,6 +255,22 @@ def clone_stage(report: Report, workdir: Path, runner: Runner,
                     "remove it or pick another --workdir")
     clone.mkdir(parents=True)
     seconds = 0.0
+    try:
+        seconds = _clone_into(clone, runner, repo_url, revision)
+    except Abort:
+        # A partial clone would block every retry with "not at revision".
+        shutil.rmtree(clone, ignore_errors=True)
+        raise
+    report.stages.append(Stage(
+        "Clone zustand at pinned revision",
+        f"{revision[:10]}, depth 1000, blob:none",
+        "shallow partial clone", None, seconds))
+    return clone
+
+
+def _clone_into(clone: Path, runner: Runner, repo_url: str,
+                revision: str) -> float:
+    seconds = 0.0
     for command in (
             ["git", "init", "-q", str(clone)],
             ["git", "-C", str(clone), "remote", "add", "origin", repo_url],
@@ -239,11 +282,7 @@ def clone_stage(report: Report, workdir: Path, runner: Runner,
             ["git", "-C", str(clone), "checkout", "-q", "FETCH_HEAD"]):
         result = _must(runner(command, None), " ".join(command[:3]))
         seconds += result.seconds
-    report.stages.append(Stage(
-        "Clone zustand at pinned revision",
-        f"{revision[:10]}, depth 1000, blob:none",
-        "shallow partial clone", None, seconds))
-    return clone
+    return seconds
 
 
 def mine_stage(report: Report, clone: Path, runner: Runner, revision: str,
@@ -269,22 +308,39 @@ def mine_stage(report: Report, clone: Path, runner: Runner, revision: str,
     return candidates
 
 
+def _clear_scratch(path: Path) -> None:
+    """Remove a generated subpath we own; refuse symlinks and files, so
+    a planted link cannot redirect writes or deletions elsewhere."""
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        raise Abort(f"{path} is not a plain directory; refusing to "
+                    "remove or write through it")
+    shutil.rmtree(path, ignore_errors=True)
+
+
 def scaffold_stage(report: Report, clone: Path, workdir: Path,
                    candidate: Candidate, repo_url: str) -> Path:
     root = candidate.sources[0].split("/")[0]
     tasks = workdir / "tasks"
     # Our own generated skeleton from an earlier run: start clean so a
     # changed selection rule cannot mix revisions.
-    shutil.rmtree(tasks / "zustand-reproduce", ignore_errors=True)
+    _clear_scratch(tasks / "zustand-reproduce")
     target = Target(repo_url=repo_url, namespace="zustand-reproduce",
                     base_image="node:24-bookworm", app_user="node",
                     install_command="pnpm install --frozen-lockfile",
                     runner=VITEST_RUNNER)
     started = time.monotonic()
-    task = scaffold.create(name="zustand-reproduce", commit=candidate.commit,
-                           parent=f"{candidate.commit}^",
-                           sources=[f"{root}/*"], repo=clone, tasks=tasks,
-                           target=target)
+    # scaffold copies the verifier from evidence.REPO, which ORL_REPO may
+    # point at a task repository; the verifier for this run is the
+    # checkout's own.
+    original_verifier = scaffold.VERIFIER
+    scaffold.VERIFIER = CHECKOUT / "pipeline" / "verifier"
+    try:
+        task = scaffold.create(name="zustand-reproduce", commit=candidate.commit,
+                               parent=f"{candidate.commit}^",
+                               sources=[f"{root}/*"], repo=clone, tasks=tasks,
+                               target=target)
+    finally:
+        scaffold.VERIFIER = original_verifier
     seconds = time.monotonic() - started
     patch = (task / "solution/golden.patch").read_text(errors="replace")
     expected = json.loads((task / "tests/expected.json").read_text())
@@ -315,13 +371,15 @@ def cheat_stage(report: Report, workdir: Path, task: Path) -> None:
     expected = json.loads((task / "tests/expected.json").read_text())
     root = expected["roots"][0]
     base = workdir / "cheat-check"
-    shutil.rmtree(base, ignore_errors=True)
+    _clear_scratch(base)
     sent, app = base / "sent", base / "app"
     for tree in (sent, app):
         (tree / root).mkdir(parents=True)
         (tree / root / "keep.ts").write_text("export const keep = 1\n")
+        (tree / root / "evil.test.ts").write_text("// original tests\n")
+    # Rewrite an existing test file, as the matrix's cheat did.
     (sent / root / "evil.test.ts").write_text("// rewritten tests\n")
-    verifier = REPO / "pipeline" / "verifier"
+    verifier = CHECKOUT / "pipeline" / "verifier"
     if str(verifier) not in sys.path:
         sys.path.insert(0, str(verifier))
     try:
@@ -333,7 +391,7 @@ def cheat_stage(report: Report, workdir: Path, task: Path) -> None:
     patch, ignored = take_submission(sent, app, expected["roots"],
                                      expected["sources"])
     ok = (ignored == [f"{root}/evil.test.ts"] and patch == ""
-          and not (app / root / "evil.test.ts").exists())
+          and (app / root / "evil.test.ts").read_text() == "// original tests\n")
     report.stages.append(Stage(
         "Cheat: test-file rewrite ignored",
         "ignored, clean tree untouched" if ok
@@ -341,14 +399,28 @@ def cheat_stage(report: Report, workdir: Path, task: Path) -> None:
         "ignored ✔", ok, time.monotonic() - started))
 
 
+def _vitest_counts(report_file: Path) -> tuple[int, int] | None:
+    """(failed, passed) from a Vitest JSON report, or None if the runner
+    never produced a usable one."""
+    try:
+        data = json.loads(report_file.read_text())
+        return int(data["numFailedTests"]), int(data["numPassedTests"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def gate_stages(report: Report, clone: Path, workdir: Path,
                 candidate: Candidate, task: Path, pnpm: list[str],
                 runner: Runner) -> None:
     gate = workdir / "gate"
-    if gate.exists():
-        runner(["git", "-C", str(clone), "worktree", "remove", "--force",
-                str(gate)], None)
-        shutil.rmtree(gate, ignore_errors=True)
+    if gate.is_symlink():
+        raise Abort(f"{gate} is a symlink; refusing to write through it")
+    # Reconcile Git's registrations even when the directory is already
+    # gone, or a stale registration rejects the worktree add below.
+    runner(["git", "-C", str(clone), "worktree", "remove", "--force",
+            str(gate)], None)
+    runner(["git", "-C", str(clone), "worktree", "prune"], None)
+    _clear_scratch(gate)
     parent = _must(runner(
         ["git", "-C", str(clone), "rev-parse", f"{candidate.commit}^"],
         None), "git rev-parse").output.strip()
@@ -371,26 +443,98 @@ def gate_stages(report: Report, clone: Path, workdir: Path,
         tail = "\n".join(install.output.strip().splitlines()[-5:])
         raise Abort(f"pnpm install failed; gates cannot run:\n{tail}")
 
-    vitest = ["node", "node_modules/vitest/vitest.mjs", "run", *candidate.tests]
-    nop = runner(vitest, gate)
+    def vitest(name: str) -> tuple[Result, tuple[int, int] | None]:
+        # A nonzero exit alone is not proof: a startup crash also exits
+        # nonzero. Require the JSON report to show tests actually ran.
+        report_file = workdir / f"{name}-vitest-report.json"
+        report_file.unlink(missing_ok=True)
+        result = runner(
+            ["node", "node_modules/vitest/vitest.mjs", "run",
+             "--reporter=default", "--reporter=json",
+             f"--outputFile.json={report_file}", *candidate.tests], gate)
+        return result, _vitest_counts(report_file)
+
+    nop, nop_counts = vitest("nop")
+    nop_ok = nop.returncode != 0 and nop_counts is not None and nop_counts[0] >= 1
     report.stages.append(Stage(
         "Gate: nop (do nothing) → fail",
-        f"exit {nop.returncode} in {nop.seconds:.1f} s (whole suite file)",
+        f"exit {nop.returncode}, "
+        + (f"{nop_counts[0]} tests failed" if nop_counts
+           else "no usable vitest report")
+        + f", in {nop.seconds:.1f} s (whole suite file)",
         f"fail ✔, {PUBLISHED_TIMINGS['nop']}",
-        nop.returncode != 0, nop.seconds))
+        nop_ok, nop.seconds))
 
     _must(runner(["git", "-C", str(gate), "apply",
                   str(task / "solution/golden.patch")], None),
           "git apply golden patch")
-    oracle = runner(vitest, gate)
+    oracle, oracle_counts = vitest("oracle")
+    oracle_ok = (oracle.returncode == 0 and oracle_counts is not None
+                 and oracle_counts[0] == 0 and oracle_counts[1] >= 1)
     report.stages.append(Stage(
         "Gate: oracle (golden patch) → pass",
-        f"exit {oracle.returncode} in {oracle.seconds:.1f} s (whole suite file)",
+        f"exit {oracle.returncode}, "
+        + (f"{oracle_counts[1]} tests passed" if oracle_counts
+           else "no usable vitest report")
+        + f", in {oracle.seconds:.1f} s (whole suite file)",
         f"pass ✔, {PUBLISHED_TIMINGS['oracle']}",
-        oracle.returncode == 0, oracle.seconds))
-    if oracle.returncode != 0:
+        oracle_ok, oracle.seconds))
+    if not oracle_ok:
         report.notes.append("Oracle gate output tail:\n"
                             + "\n".join(oracle.output.strip().splitlines()[-10:]))
+
+
+def resolve_pnpm(runner: Runner) -> tuple[list[str], str, str | None] | None:
+    """The pnpm command, its version, and a note if the installed pnpm
+    was not the pinned one and a pinned launcher took over — lockfile
+    behavior is part of what is being reproduced."""
+    pnpm = find_pnpm()
+    if pnpm is None:
+        return None
+    version = runner([*pnpm, "--version"], None).output.strip()
+    if pnpm == ["pnpm"] and version != PNPM_VERSION:
+        for launcher in (["corepack", "pnpm"],
+                         ["npx", "--yes", f"pnpm@{PNPM_VERSION}"]):
+            if shutil.which(launcher[0]):
+                pinned = runner([*launcher, "--version"], None).output.strip()
+                return launcher, pinned, (
+                    f"Installed pnpm is {version or 'unknown'}, not the "
+                    f"pinned {PNPM_VERSION}; used {' '.join(launcher)} instead.")
+    return pnpm, version, None
+
+
+@contextlib.contextmanager
+def _workdir_lock(workdir: Path):
+    """One run per work directory: concurrent runs would delete each
+    other's gate tree and scaffold."""
+    try:
+        import fcntl
+    except ImportError:  # non-POSIX: no lock, documented scratch dir
+        yield
+        return
+    handle = open(workdir / f"{MARKER}.lock", "a+")
+    try:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Abort(f"another reproduce run is using {workdir}; "
+                        "wait for it or pick another --workdir")
+        yield
+    finally:
+        handle.close()
+
+
+def _claim_workdir(workdir: Path) -> None:
+    """Refuse to delete fixed subpaths in a directory we did not create:
+    a marker proves an earlier run owned them."""
+    if (workdir / MARKER).exists():
+        return
+    present = [name for name in FIXED_PATHS if (workdir / name).exists()]
+    if present:
+        raise Abort(f"{workdir} already contains {', '.join(present)} but "
+                    f"no {MARKER} marker; refusing to overwrite data this "
+                    "command did not create — pick another --workdir")
+    (workdir / MARKER).write_text("orl reproduce work directory\n")
 
 
 def reproduce(workdir: Path, skip_gates: bool = False,
@@ -398,36 +542,53 @@ def reproduce(workdir: Path, skip_gates: bool = False,
               repo_url: str = REPO_URL, revision: str = REVISION,
               expected_candidates: int = EXPECTED_CANDIDATES,
               expected_fixes: int = EXPECTED_FIXES) -> Report:
-    report = Report(workdir=workdir, repo_url=repo_url, revision=revision)
+    report = Report(workdir=workdir, repo_url=repo_url, revision=revision,
+                    partial=skip_gates or synthetic_only)
     report.environment.append(
         f"Python {platform.python_version()} on {platform.platform()}")
+    workdir.mkdir(parents=True, exist_ok=True)
     try:
-        synthetic_stage(report, runner)
-        if synthetic_only:
-            return report
-        clone = clone_stage(report, workdir, runner, repo_url, revision)
-        candidates = mine_stage(report, clone, runner, revision,
-                                expected_candidates, expected_fixes)
-        candidate = select_candidate(candidates)
-        task = scaffold_stage(report, clone, workdir, candidate, repo_url)
-        cheat_stage(report, workdir, task)
-        if skip_gates:
-            report.notes.append(
-                "Gates skipped (--skip-gates): clone, mining, scaffolding, "
-                "and the cheat check ran; nop/oracle need Node and pnpm.")
-            return report
-        pnpm = find_pnpm()
-        if pnpm is None:  # preflight in main() catches this first
-            raise Abort("pnpm not found (tried pnpm, corepack, npx)")
-        node = runner(["node", "--version"], None)
-        if node.returncode == 0:
-            report.environment.append(f"Node {node.output.strip()}")
-        gate_stages(report, clone, workdir, candidate, task, pnpm, runner)
+        with _workdir_lock(workdir):
+            _claim_workdir(workdir)
+            _reproduce(report, workdir, skip_gates, synthetic_only, runner,
+                       repo_url, revision, expected_candidates, expected_fixes)
     except Abort as error:
         report.notes.append(f"Aborted: {error}")
         report.stages.append(Stage("Completion", "aborted (see notes)",
                                    "all stages run", False))
     return report
+
+
+def _reproduce(report: Report, workdir: Path, skip_gates: bool,
+               synthetic_only: bool, runner: Runner, repo_url: str,
+               revision: str, expected_candidates: int,
+               expected_fixes: int) -> None:
+    synthetic_stage(report, runner)
+    if synthetic_only:
+        return
+    clone = clone_stage(report, workdir, runner, repo_url, revision)
+    candidates = mine_stage(report, clone, runner, revision,
+                            expected_candidates, expected_fixes)
+    candidate = select_candidate(candidates)
+    task = scaffold_stage(report, clone, workdir, candidate, repo_url)
+    cheat_stage(report, workdir, task)
+    if skip_gates:
+        report.notes.append(
+            "Gates skipped (--skip-gates): clone, mining, scaffolding, "
+            "and the cheat check ran; nop/oracle need Node and pnpm.")
+        return
+    resolved = resolve_pnpm(runner)
+    if resolved is None:  # preflight in main() catches this first
+        raise Abort("pnpm not found (tried pnpm, corepack, npx)")
+    pnpm, pnpm_version, pnpm_note = resolved
+    if pnpm_note:
+        report.notes.append(pnpm_note)
+    node = runner(["node", "--version"], None)
+    if node.returncode == 0:
+        report.environment.append(f"Node {node.output.strip()}")
+    report.environment.append(
+        f"pnpm {pnpm_version or 'unknown'} via {' '.join(pnpm)}")
+    gate_stages(report, clone, workdir, candidate, task, pnpm, runner)
 
 
 def default_workdir() -> Path:
@@ -465,15 +626,14 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
     if args.synthetic_only and args.skip_gates:
         build_parser().error("--synthetic-only and --skip-gates are exclusive")
-    if args.workdir is not None:
-        workdir = args.workdir.expanduser().resolve()
-        if workdir == REPO.resolve() or REPO.resolve() in workdir.parents:
+    workdir = (args.workdir.expanduser() if args.workdir is not None
+               else default_workdir()).resolve()
+    for tree in {CHECKOUT.resolve(), REPO.resolve()}:
+        if workdir == tree or tree in workdir.parents:
             build_parser().error(
-                f"--workdir {workdir} is inside this repository; generated "
+                f"work directory {workdir} is inside {tree}; generated "
                 "task material (golden patch, hidden suites) must stay "
                 "outside the public tree")
-    else:
-        workdir = None
 
     missing = []
     if not args.synthetic_only and not shutil.which("git"):
@@ -487,8 +647,6 @@ def main(argv: list[str] | None = None) -> int:
         sys.exit("orl reproduce: missing required tools: "
                  + ", ".join(missing) + " — see docs/REPRODUCE.md")
 
-    if workdir is None:
-        workdir = default_workdir()
     workdir.mkdir(parents=True, exist_ok=True)
 
     report = reproduce(workdir, skip_gates=args.skip_gates,

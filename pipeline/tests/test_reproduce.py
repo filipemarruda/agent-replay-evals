@@ -8,6 +8,7 @@ The real end-to-end run is manual/one-command, not CI (docs/REPRODUCE.md).
 
 import json
 import subprocess
+from pathlib import Path
 import sys
 import types
 
@@ -49,13 +50,22 @@ def fake_runner(install_rc=0, vitest=None):
     the golden patch has been applied to the gate tree."""
     def runner(command, cwd=None):
         joined = " ".join(command)
+        if command == ["node", "--version"]:
+            return Result(0, "v24.0.0", 0.01)
+        if command[-1] == "--version":  # pnpm / corepack / npx launcher
+            return Result(0, reproduce.PNPM_VERSION, 0.01)
         if "--frozen-lockfile" in command:
             return Result(install_rc, "installed", 0.01)
         if "vitest.mjs" in joined:
-            if vitest is not None:
-                return Result(vitest, "vitest", 0.01)
             applied = "new" in (cwd / "src/a.ts").read_text()
-            return Result(0 if applied else 1, "vitest", 0.01)
+            rc = vitest if vitest is not None else (0 if applied else 1)
+            failed = 0 if rc == 0 else 2
+            for arg in command:
+                if arg.startswith("--outputFile.json="):
+                    Path(arg.split("=", 1)[1]).write_text(json.dumps(
+                        {"numFailedTests": failed,
+                         "numPassedTests": 3 - failed}))
+            return Result(rc, "vitest", 0.01)
         return reproduce.run_command(command, cwd)
     return runner
 
@@ -150,7 +160,7 @@ def test_existing_non_clone_workdir_is_refused(tmp_path, fixture, monkeypatch):
     (tmp_path / "work/zustand/file.txt").write_text("x")
     report = run_fixture(tmp_path, fixture, monkeypatch)
     assert not report.ok
-    assert any("not a git clone" in note for note in report.notes)
+    assert any("no .orl-reproduce marker" in note for note in report.notes)
 
 
 def test_clone_at_wrong_revision_is_refused(tmp_path, fixture, monkeypatch):
@@ -228,7 +238,7 @@ def test_cheat_check_catch_a_filter_that_lets_tests_through(tmp_path, monkeypatc
 def test_synthetic_only_via_main(tmp_path, capsys):
     workdir = tmp_path / "work"
     assert reproduce.main(["--synthetic-only", "--workdir", str(workdir)]) == 0
-    assert "matches the published report" in capsys.readouterr().out
+    assert "Partial reproduction" in capsys.readouterr().out
     assert (workdir / "reproduce-report.md").is_file()
 
 
@@ -251,6 +261,8 @@ def test_main_exits_nonzero_on_mismatch(tmp_path, monkeypatch, capsys):
         return report
 
     monkeypatch.setattr(reproduce, "reproduce", mismatched)
+    monkeypatch.setattr(reproduce.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(reproduce, "find_pnpm", lambda: ["pnpm"])
     with pytest.raises(SystemExit) as exit:
         reproduce.main(["--workdir", str(tmp_path / "work")])
     assert exit.value.code == 1
@@ -292,3 +304,100 @@ def test_run_command_captures_output_and_failure():
     assert ok.returncode == 0 and ok.output == "hi\n" and ok.seconds >= 0
     bad = reproduce.run_command([sys.executable, "-c", "raise SystemExit(3)"])
     assert bad.returncode == 3
+
+
+def test_nop_startup_crash_is_not_proof(tmp_path, fixture, monkeypatch):
+    """A nonzero exit with no vitest report (crash before tests ran)
+    must not count as the nop gate failing, even if oracle passes."""
+    inner = fake_runner()
+    calls = {"vitest": 0}
+
+    def crashing(command, cwd=None):
+        if "vitest.mjs" in " ".join(command):
+            calls["vitest"] += 1
+            if calls["vitest"] == 1:
+                return Result(1, "startup crash", 0.01)  # no report written
+        return inner(command, cwd)
+
+    report = run_fixture(tmp_path, fixture, monkeypatch, runner=crashing)
+    assert not report.ok
+    assert stage(report, "nop").verdict == "MISMATCH"
+    assert "no usable vitest report" in stage(report, "nop").reproduced
+    assert stage(report, "oracle").ok
+
+
+def test_failed_clone_can_be_retried(tmp_path, fixture, monkeypatch):
+    bad = run_fixture(tmp_path, fixture, monkeypatch,
+                      repo_url=str(tmp_path / "nope"))
+    assert not bad.ok
+    assert not (tmp_path / "work/zustand").exists()
+    assert run_fixture(tmp_path, fixture, monkeypatch).ok
+
+
+def test_symlinked_scratch_is_refused(tmp_path, fixture, monkeypatch):
+    work = tmp_path / "work"
+    (work / "tasks").mkdir(parents=True)
+    (work / reproduce.MARKER).write_text("x")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (work / "tasks/zustand-reproduce").symlink_to(elsewhere)
+    report = run_fixture(tmp_path, fixture, monkeypatch)
+    assert not report.ok
+    assert any("symlink" in note or "not a plain directory" in note
+               for note in report.notes)
+
+
+def test_concurrent_run_is_refused(tmp_path, fixture, monkeypatch):
+    fcntl = pytest.importorskip("fcntl")
+    work = tmp_path / "work"
+    work.mkdir()
+    handle = open(work / f"{reproduce.MARKER}.lock", "a+")
+    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        report = run_fixture(tmp_path, fixture, monkeypatch)
+    finally:
+        handle.close()
+    assert not report.ok
+    assert any("another reproduce run" in note for note in report.notes)
+
+
+def test_orl_repo_elsewhere_does_not_break_assets(tmp_path, fixture, monkeypatch):
+    monkeypatch.setattr(reproduce, "REPO", tmp_path / "task-repo")
+    report = run_fixture(tmp_path, fixture, monkeypatch)
+    assert report.ok, report.render()
+
+
+def test_unpinned_installed_pnpm_uses_pinned_launcher(tmp_path, fixture,
+                                                      monkeypatch):
+    inner = fake_runner()
+
+    def old_pnpm(command, cwd=None):
+        if command == ["pnpm", "--version"]:
+            return Result(0, "9.0.0", 0.01)
+        return inner(command, cwd)
+
+    monkeypatch.setattr(reproduce.shutil, "which",
+                        lambda name: "/bin/npx" if name == "npx" else None)
+    report = run_fixture(tmp_path, fixture, monkeypatch, runner=old_pnpm)
+    assert report.ok, report.render()
+    assert any("not the pinned" in note for note in report.notes)
+    assert any(f"pnpm {reproduce.PNPM_VERSION} via npx" in line
+               for line in report.environment)
+
+
+def test_default_workdir_inside_repository_is_refused(monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(reproduce.CHECKOUT / ".cache"))
+    with pytest.raises(SystemExit) as exit:
+        reproduce.main([])
+    assert exit.value.code == 2
+    assert not (reproduce.CHECKOUT / ".cache/agent-replay-evals").exists()
+
+
+def test_run_command_timeout_is_a_reported_failure(monkeypatch):
+    def stall(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"],
+                                        output="partial")
+    monkeypatch.setattr(reproduce.subprocess, "run", stall)
+    result = reproduce.run_command(["git", "fetch"], timeout=5)
+    assert result.returncode == 124
+    assert "timed out after 5 s" in result.output

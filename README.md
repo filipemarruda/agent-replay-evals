@@ -6,8 +6,9 @@
 **Turn your repository's own history into tests for coding agents**
 (AI tools that write code, such as Claude Code). This project mines real
 commits from **any repository**, replays each one as a task — the agent
-starts from the code as it was *before* the fix, gets an issue-style
-description of the symptom, and is graded by tests it never sees. The
+starts from the code as it was *before* the change (a bug fix, a
+feature, a refactor), gets an issue-style description of what is
+wanted — symptom only, no solution — and is graded by tests it never sees. The
 score is 0 or 1. It is a pipeline and methodology for building such
 eval tasks (the same task-plus-automatic-grader shape also works as an
 RL reward signal), in the [Harbor](https://www.harborframework.com/)
@@ -28,10 +29,12 @@ one takes human judgment (see [FAQ](#faq) for what that costs).
    `python3 examples/synthetic-task/validate.py`
    (after cloning this repository; details in
    [`examples/synthetic-task/`](examples/synthetic-task/)).
-2. **Mine your own repository** for candidate commits and scaffold a
-   task from one: [`docs/QUICKSTART.md`](docs/QUICKSTART.md).
+2. **Mine your own repository** for candidate commits (commits that
+   could become tasks) and scaffold a task from one (generate its
+   skeleton): [`docs/QUICKSTART.md`](docs/QUICKSTART.md).
 3. **Check a published number** instead of trusting it:
-   `uv run --directory pipeline orl reproduce`
+   `uv run --directory pipeline orl reproduce` (`uv` is a Python
+   package/tool runner)
    ([`docs/REPRODUCE.md`](docs/REPRODUCE.md)).
 
 Words used below: a **candidate** is a mined commit that could become

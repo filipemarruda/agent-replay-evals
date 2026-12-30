@@ -10,8 +10,10 @@ The path: configure a target (§1, a few environment variables) →
 mine candidate commits (§2, under a second on the example) → scaffold
 one candidate into a task skeleton (§3, seconds) → finish the task by
 hand and validate/calibrate it (§4, needs a Docker bench; the
-hand-finishing is the real authoring work, on the order of an hour
-per task in the first batch — see [`COSTS.md`](COSTS.md)). Steps
+hand-finishing is the real authoring work; in the first batch,
+authoring plus calibration together were on the order of an hour
+per task, authoring alone not measured separately — see
+[`COSTS.md`](COSTS.md)). Steps
 §1–§3 need no Docker and no credentials. New to the vocabulary?
 The README's "Start here" defines candidate, scaffold, oracle,
 verifier, calibration, and bench.

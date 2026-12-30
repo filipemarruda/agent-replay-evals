@@ -26,18 +26,19 @@ def clean_target_env(monkeypatch):
 def repo(tmp_path):
     root = tmp_path / "repo"
 
-    def commit(files):
+    def commit(files, message="x"):
         for name, text in files.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(text)
-        for argv in (["add", "-A"], ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "x"]):
+        for argv in (["add", "-A"], ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", message]):
             subprocess.run(["git", "-C", root, *argv], check=True)
         return subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
 
     root.mkdir()
     subprocess.run(["git", "init", "-q", root], check=True)
     parent = commit({"src/a.ts": "old\n", "src/a.test.ts": "old test\n"})
-    fixed = commit({"src/a.ts": "new\n", "src/a.test.ts": "new test\n"})
+    fixed = commit({"src/a.ts": "new\n", "src/a.test.ts": "new test\n"},
+                   message="fix: keep it (#7)")
     return root, fixed, parent
 
 
@@ -270,8 +271,8 @@ def test_scaffold_without_suites_warns(repo, tmp_path, capsys):
 
 
 def test_pull_request_flags_record_the_mining_result(repo, tmp_path):
-    # The fixture subject is "x" (no suffix): an explicit number is
-    # recorded, and --no-pull-request records the absence.
+    # The fixture subject ends in (#7): both flags must override the
+    # derivation, not merely agree with it.
     task = scaffold.main(argv(repo, tmp_path, "--pull-request", "9"))
     metadata = tomllib.loads((task / "task.toml").read_text())["metadata"]
     assert metadata["pull_request"] == 9

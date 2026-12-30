@@ -117,12 +117,17 @@ def test_a_required_pr_pattern_still_excludes_direct_commits():
     assert mine.select(log, subject_pattern=re.compile(r"^.*\(#(\d+)\)$")) == []
 
 
-def test_an_absurdly_long_pr_suffix_does_not_abort_mining():
-    # int() on thousands of digits hits Python's decimal-conversion
-    # limit; a suffix that long is not a PR number, not a crash.
-    log = "d" * 40 + "\tfix: keep it (#" + "9" * 5000 + ")\nM\tsrc/a.ts\nM\tsrc/a.test.ts\n"
+@pytest.mark.parametrize("suffix, pull_request", [
+    ("9" * 5000, None),                 # int() conversion limit: not a crash
+    ("1000000000000000000", 10**18),    # 19 digits, fits a TOML 64-bit int
+    ("9999999999999999999", None),      # 19 digits, past 2**63 - 1
+    ("0", None),                        # (#0) is not a PR reference
+    ("007", 7),
+], ids=["absurd length", "19 digits in range", "19 digits out of range", "zero", "leading zeros"])
+def test_pr_suffix_range_is_checked_before_conversion(suffix, pull_request):
+    log = "d" * 40 + f"\tfix: keep it (#{suffix})\nM\tsrc/a.ts\nM\tsrc/a.test.ts\n"
     [found] = mine.select(log)
-    assert (found.kind, found.pull_request) == ("fix", None)
+    assert (found.kind, found.pull_request) == ("fix", pull_request)
 
 
 def test_cli_dispatches_to_mine(tmp_path, capsys, monkeypatch):

@@ -155,6 +155,33 @@ def _validate_pull_request(pull_request: int | None | Literal["derive"]) -> None
             f"not {pull_request!r}")
 
 
+def _check_pull_request(task: Path,
+                        pull_request: int | None | Literal["derive"]) -> None:
+    """Refuse an explicit pull_request that disagrees with task.toml.
+
+    create() keeps an existing task.toml, so without this an explicit
+    mining result that conflicts with the recorded one would be
+    silently ignored — two answers to "which PR is this?" in one task.
+    "derive" never conflicts: the recorded value (hand edits included)
+    stands.
+    """
+    toml = task / "task.toml"
+    if pull_request == "derive" or not toml.exists():
+        return
+    try:
+        metadata = tomllib.loads(toml.read_text()).get("metadata", {})
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise ValueError(f"existing {toml} does not parse: {error}") from error
+    recorded = metadata.get("pull_request")
+    matches = (recorded is None if pull_request is None
+               else type(recorded) is int and recorded == pull_request)
+    if not matches:
+        raise ValueError(
+            f"{task} already exists with pull_request {recorded!r}; "
+            f"refusing to re-scaffold with pull_request {pull_request!r} "
+            "over it — pick another name, edit task.toml, or remove the task")
+
+
 def _pull_request_line(subject: str,
                        pull_request: int | None | Literal["derive"] = "derive") -> str:
     """The task.toml [metadata] line recording the change's PR, if any.
@@ -181,8 +208,9 @@ def _pull_request_line(subject: str,
                 "# Add pull_request = N here if the change came from a PR.")
     match = re.search(r"\(#([0-9]+)\)$", subject)
     # Length before int(): thousands of digits would hit Python's
-    # decimal-conversion limit and abort scaffolding.
-    if match and len(match[1]) <= 18 and int(match[1]) > 0:
+    # decimal-conversion limit and abort scaffolding. A PR number is
+    # positive and fits a TOML 64-bit integer (at most 19 digits).
+    if match and len(match[1]) <= 19 and 0 < int(match[1]) < 2**63:
         return f"pull_request = {int(match[1])}"
     return ("# No trailing (#N) PR reference in the commit subject; the commit "
             "above is the ground truth.\n"
@@ -355,6 +383,7 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
         raise ValueError(f"{commit} changes nothing that matches {sources}")
     roots = roots_for(sources)
     task = tasks / name
+    _check_pull_request(task, pull_request)  # before writing anything
     for folder in ("environment", "solution", "tests"):
         (task / folder).mkdir(parents=True, exist_ok=True)
 
@@ -494,18 +523,10 @@ def _check_existing(task: Path, repo: Path, commit: str, parent: str,
         metadata = tomllib.loads(toml.read_text()).get("metadata", {})
     except (OSError, tomllib.TOMLDecodeError) as error:
         sys.exit(f"orl scaffold: existing {toml} does not parse: {error}")
-    if pull_request != "derive":
-        # An explicit mining result must agree with what task.toml
-        # already records; silently keeping the old value would mix
-        # two answers to "which PR is this?" in one task.
-        recorded_pr = metadata.get("pull_request")
-        matches = (recorded_pr is None if pull_request is None
-                   else type(recorded_pr) is int and recorded_pr == pull_request)
-        if not matches:
-            sys.exit(f"orl scaffold: {task} already exists with pull_request "
-                     f"{recorded_pr!r}; refusing to re-scaffold with "
-                     f"pull_request {pull_request!r} over it — pick another "
-                     "--name, edit task.toml, or remove the task")
+    try:
+        _check_pull_request(task, pull_request)
+    except ValueError as error:
+        sys.exit(f"orl scaffold: {error}")
     recorded = (metadata.get("commit"), metadata.get("parent"))
     if not any(recorded):
         return

@@ -85,10 +85,13 @@ def _kind_and_pull_request(match: re.Match) -> tuple[str, int | None]:
     first = groups[0] if groups else None
     last = groups[-1] if groups else None
     # Length first: int() on a suffix with thousands of digits hits
-    # Python's decimal-conversion limit and would abort mining; a PR
-    # number has at most 18 digits (and fits a TOML 64-bit integer).
-    pull_request = (int(last) if last and len(last) <= 18
-                    and last.isascii() and last.isdigit() else None)
+    # Python's decimal-conversion limit and would abort mining. A PR
+    # number is positive and fits a TOML 64-bit integer (at most 19
+    # digits); (#0) and anything larger is not a PR reference.
+    pull_request = None
+    if last and len(last) <= 19 and last.isascii() and last.isdigit():
+        number = int(last)
+        pull_request = number if 0 < number < 2**63 else None
     kind = first if first and not (first.isascii() and first.isdigit()) else "change"
     return kind, pull_request
 

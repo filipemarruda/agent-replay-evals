@@ -39,7 +39,9 @@ The first batch was mined from Orca's history: six tasks (bug, feature, refactor
 - Running the original tests against the attacks also exposed gaps in the project's tests and three real problems in the upstream code, found along the way.
 
 Details in [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md); aggregate
-calibration findings in [`docs/RESULTS.md`](docs/RESULTS.md).
+calibration findings in [`docs/RESULTS.md`](docs/RESULTS.md). A second
+case study mined a Python repository (HTTPX) to check the pipeline is
+generic: [`docs/CASE-STUDY-PYTHON.md`](docs/CASE-STUDY-PYTHON.md).
 
 ## Quickstart: the synthetic example
 

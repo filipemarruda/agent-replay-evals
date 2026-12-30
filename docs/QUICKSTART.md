@@ -115,8 +115,13 @@ the actual task-authoring work, and the part that must stay private:
   proves the verifier accepts correct answers it has never seen.
 - `cheats/<name>/solve.sh` — at least one attack that must score 0.
   `orl.scaffold.common_cheats(task, target, test)` generates the generic
-  set (deleting tests, forging scores, detecting the test environment);
-  add task-specific plausible-but-wrong patches by hand.
+  set — note its templates target Node/Vitest projects; for Python (like
+  this walkthrough) write the equivalents by hand (deleting tests,
+  forging the score file, monkeypatching the test runner) plus
+  task-specific plausible-but-wrong patches.
+- Every hand-written `solve.sh` needs its executable bit
+  (`chmod +x alternative/solve.sh cheats/*/solve.sh`), or Harbor cannot
+  run it and validation fails for the wrong reason.
 
 ## 4. Validate, then calibrate
 

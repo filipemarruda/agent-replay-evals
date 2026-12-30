@@ -228,3 +228,11 @@ def test_mine_with_an_invalid_filter_regex_names_the_variable(monkeypatch, tmp_p
     monkeypatch.setenv("ORL_PATH_FILTER", "([")
     with pytest.raises(SystemExit, match="ORL_PATH_FILTER is not a valid regex"):
         mine.main()
+
+
+def test_mine_without_git_on_path_names_the_prerequisite(monkeypatch, tmp_path):
+    monkeypatch.setattr("sys.argv", ["orl mine", str(tmp_path)])
+    monkeypatch.setattr(mine.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError(2, "No such file or directory")))
+    with pytest.raises(SystemExit, match="cannot run git"):
+        mine.main()

@@ -210,6 +210,17 @@ def test_folders_created_by_install_ignore_a_restrictive_umask(bed):
     assert (installed.parent.stat().st_mode & 0o777, installed.stat().st_mode & 0o777) == (0o755, 0o644)
 
 
+def test_an_interrupted_installs_leftover_folders_recover(bed):
+    # A previous install interrupted between mkdir and chmod leaves
+    # 0o700 folders behind; the retry must make them traversable again
+    # instead of treating them as clean-tree folders (Sourcery, #67).
+    write(bed.sent, {"src/newdir/mod.ts": "export const mod = 1\n"})
+    (bed.app / "src/newdir").mkdir(parents=True)
+    (bed.app / "src/newdir").chmod(0o700)
+    assert bed.run() == []
+    assert (bed.app / "src/newdir").stat().st_mode & 0o777 == 0o755
+
+
 JUNIT = """<?xml version="1.0" encoding="utf-8"?>
 <testsuites><testsuite name="pytest" tests="6">
 <testcase classname="tests.test_demo" name="test_plain" file="tests/test_demo.py" />

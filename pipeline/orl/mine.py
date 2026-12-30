@@ -133,9 +133,13 @@ def main() -> None:
                 overrides[key] = re.compile(os.environ[env])
             except re.error as error:
                 sys.exit(f"orl mine: {env} is not a valid regex: {error}")
-    result = subprocess.run(["git", "-C", sys.argv[1], "log", "--no-merges", "--no-renames",
-                             "--name-status", "--format=%H%x09%s"],
-                            capture_output=True, text=True)
+    try:
+        result = subprocess.run(["git", "-C", sys.argv[1], "log", "--no-merges", "--no-renames",
+                                 "--name-status", "--format=%H%x09%s"],
+                                capture_output=True, text=True)
+    except OSError as error:
+        sys.exit(f"orl mine: cannot run git ({error.strerror or error}); "
+                 "git is a prerequisite — see docs/QUICKSTART.md")
     if result.returncode != 0:
         first = (result.stderr.strip().splitlines() or ["git log failed"])[0]
         sys.exit(f"orl mine: git failed in {sys.argv[1]}: {first}\n"

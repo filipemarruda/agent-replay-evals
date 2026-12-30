@@ -95,6 +95,11 @@ The `go`, `maven`, `gradle`, and `cargo` presets run offline in the
 verifier (no network, tests execute as a user that owns nothing in
 `/app`), so the
 image build must warm a dependency cache the verifier user can read.
+Every base image in the table below already contains git (the official
+Go/Rust images build on buildpack-deps; the official Maven and Gradle
+images install git explicitly), which the scaffolded Dockerfile needs
+for its fetch step — a `-slim` or `-alpine` variant of any of them
+would not, and the verifier setup cannot add it after the fact.
 The presets point at fixed cache locations; the install command's job
 is to populate them. `ORL_APP_USER=root` lets the install write under
 `/opt`:

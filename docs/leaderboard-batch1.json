@@ -1,0 +1,34 @@
+{
+  "rows": [
+    {
+      "agent": "not published (pair 1 of 2)",
+      "attempts_per_task": 3,
+      "batch": "Batch 1 (Orca case study)",
+      "date": null,
+      "discriminating_tasks": 1,
+      "mean_cost_usd_per_scored_attempt": null,
+      "mean_wall_time_seconds_per_scored_attempt": null,
+      "model": "not published",
+      "passed_attempts": null,
+      "pipeline_version": null,
+      "resolved_tasks": null,
+      "scored_attempts": null,
+      "tasks": 6
+    },
+    {
+      "agent": "not published (pair 2 of 2)",
+      "attempts_per_task": 3,
+      "batch": "Batch 1 (Orca case study)",
+      "date": null,
+      "discriminating_tasks": 1,
+      "mean_cost_usd_per_scored_attempt": null,
+      "mean_wall_time_seconds_per_scored_attempt": null,
+      "model": "not published",
+      "passed_attempts": null,
+      "pipeline_version": null,
+      "resolved_tasks": null,
+      "scored_attempts": null,
+      "tasks": 6
+    }
+  ]
+}

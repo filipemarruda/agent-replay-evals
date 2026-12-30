@@ -284,3 +284,88 @@ def test_compiled_suites_are_copied_and_scaffold_their_runner(
     assert (runner["files"], runner["report"], runner["driver"]) == (files, report, driver)
     patch = (task / "solution/golden.patch").read_text()
     assert source in patch and test not in patch
+
+
+def _root_repo(tmp_path):
+    """A gin-shaped repository: core package at the root, one subpackage."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", root], check=True)
+
+    def commit(files):
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        for argv in (["add", "-A"], ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", root, *argv], check=True)
+        return subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+
+    parent = commit({"context.go": "package gin\n// old\n",
+                     "context_test.go": "package gin\n// old test\n",
+                     "binding/binding.go": "package binding\n// old\n",
+                     "go.mod": "module example.com/gin\n"})
+    fixed = commit({"context.go": "package gin\n// new\n",
+                    "context_test.go": "package gin\n// new test\n",
+                    "binding/binding.go": "package binding\n// new\n",
+                    "go.mod": "module example.com/gin\n// bumped\n"})
+    return root, fixed, parent
+
+
+def test_root_package_scaffolds_with_the_root_artifact(tmp_path, monkeypatch):
+    # #38: gin's core package sits at the repository root. '*.go' grades
+    # top-level files only: the subpackage change and the go.mod bump in
+    # the same commit stay out of the golden patch, the root suite is
+    # copied, and the artifact is the whole tree through /submission.
+    for var in ("ORL_RUNNER", "ORL_RUNNER_COMMAND", "ORL_RUNNER_ENV"):
+        monkeypatch.delenv(var, raising=False)
+    root, fixed, parent = _root_repo(tmp_path)
+    task = scaffold.create("demo", fixed, parent, ["*.go"], root, tmp_path / "tasks")
+    expected = json.loads((task / "tests/expected.json").read_text())
+    assert expected["roots"] == ["."] and expected["sources"] == ["*.go"]
+    assert [s["file"] for s in expected["suites"]] == ["context_test.go"]
+    assert expected["runner"]["command"][:3] == ["go", "test", "-json"]
+    assert expected["runner"]["files"] == "go-packages"
+    patch = (task / "solution/golden.patch").read_text()
+    assert "context.go" in patch
+    assert "context_test.go" not in patch and "binding" not in patch
+    assert "go.mod" not in patch
+    agent = (task / "environment/Dockerfile").read_text()
+    assert "ln -s /app /submission" in agent
+    verifier = (task / "tests/Dockerfile").read_text()
+    assert "/submission" not in verifier
+    config = tomllib.loads((task / "task.toml").read_text())
+    [artifact] = config["artifacts"]
+    assert artifact["source"] == "/submission"
+    # The whole-tree artifact must not collect the agent's VCS history
+    # or the test files the verifier reinstalls itself.
+    assert ".git" in artifact["exclude"] and "*_test.go" in artifact["exclude"]
+
+
+def test_root_and_subpackage_globs_collapse_to_the_root_artifact(tmp_path):
+    root, fixed, parent = _root_repo(tmp_path)
+    task = scaffold.create("demo", fixed, parent, ["./*.go", "binding/*.go"],
+                           root, tmp_path / "tasks")
+    expected = json.loads((task / "tests/expected.json").read_text())
+    # './' is normalized away; the root artifact covers binding/, so it
+    # is not listed (and collected/graded) a second time.
+    assert expected["roots"] == ["."]
+    assert expected["sources"] == ["*.go", "binding/*.go"]
+    patch = (task / "solution/golden.patch").read_text()
+    assert "context.go" in patch and "binding/binding.go" in patch
+
+
+@pytest.mark.parametrize("glob", ["../*.go", "/etc/*.go", "src/../*.go", "**/*.go",
+                                  "*/x.go", "src//*.go", "", ".", "..", "src/",
+                                  "$(touch pwned)/*"])
+def test_normalize_sources_refuses_traversal_and_wildcard_folders(glob):
+    with pytest.raises(ValueError, match="root-level glob"):
+        scaffold.normalize_sources([glob])
+
+
+def test_is_source_scopes_a_root_glob_to_the_top_level():
+    assert scaffold.is_source("context.go", ["*.go"])
+    assert not scaffold.is_source("binding/binding.go", ["*.go"])
+    assert scaffold.is_source("binding/binding.go", ["*.go", "binding/*.go"])
+    # Build files are never sources, even under a bare '*' (#38).
+    for name in ("go.mod", "package.json", "pom.xml", "Cargo.toml", "Makefile"):
+        assert not scaffold.is_source(name, ["*"]), name

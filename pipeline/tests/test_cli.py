@@ -143,9 +143,13 @@ def test_name_must_be_a_plain_folder_name(repo, tmp_path, name):
     assert not (tmp_path / "evil").exists()
 
 
-@pytest.mark.parametrize("glob", ["", "*.py", "**/*.py", "$(touch pwned)/*",
-                                  "./src/*", "../src/*", "/src/*", "app.py"])
-def test_sources_glob_must_start_with_a_plain_folder(repo, tmp_path, glob):
+@pytest.mark.parametrize("glob", ["", "**/*.py", "$(touch pwned)/*", "*/x.py",
+                                  "../src/*", "/src/*", "src/../*.py", "src//*.py",
+                                  ".", "..", "src/"])
+def test_sources_glob_must_be_root_level_or_a_plain_folder(repo, tmp_path, glob):
+    # A slash-free glob ('*.py', 'app.py') is a root-package source
+    # (#38) and './src/*' normalizes; traversal, absolute, and
+    # wildcard-folder globs are still usage errors.
     with pytest.raises(SystemExit) as exit:
         scaffold.main(argv(repo, tmp_path, sources=(glob,)))
     assert exit.value.code == 2

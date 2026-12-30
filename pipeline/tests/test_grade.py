@@ -815,3 +815,30 @@ def test_junit_file_attribute_naming_nothing_is_refused(tmp_path):
            'file="tests/test_ghost.py" />'
            '</testsuite></testsuites>')
     assert grade._parse_report(xml, tmp_path) is None
+
+
+def test_observe_places_a_root_package_driver_at_the_top_level(monkeypatch, tmp_path):
+    # #38: a probe for a root package (gin) passes folder "."; the
+    # driver must land beside the root sources, where `go test .`
+    # collects it, not under a literal "./" prefix.
+    app = tmp_path / "app"
+    app.mkdir()
+    monkeypatch.setattr(grade, "APP", app)
+    monkeypatch.setattr(grade, "TESTS", tmp_path / "no-tests")
+    monkeypatch.setattr(grade, "_RUNNER", None)
+    monkeypatch.setattr(grade, "scratch", lambda: tmp_path)
+    seen = {}
+
+    def run_runner(files, env, _runner=None):
+        seen["file"] = files[0]
+        assert (app / files[0]).read_text() == "driver\n"
+        (tmp_path / "out.json").write_text('{"answer": 42}')
+        return 0, None, ""
+
+    monkeypatch.setattr(grade, "run_runner", run_runner)
+    driver = tmp_path / "driver.txt"
+    driver.write_text("driver\n")
+    runner = {"driver": "probe_{id}_test.go"}
+    assert grade.observe(driver, ".", {"in": 1}, runner) == {"answer": 42}
+    assert "/" not in seen["file"] and seen["file"].endswith("_test.go")
+    assert not (app / seen["file"]).exists()

@@ -87,7 +87,7 @@ def grade_with(tmp_path, sent_files, code=1, report="failed", **bed_kwargs):
     "src/webpack.config.js", "src/rollup.config.mjs", "src/.mocharc.yml", "src/karma.conf.js",
     "src/tsconfig.json", "src/jsconfig.json", "src/package.json", "src/vitest.setup.ts",
     "src/.env", "src/.env.test", "src/test_revert.py", "src/revert_test.py",
-    "src/__mocks__/revert.ts", "src/__snapshots__/revert.snap", "src/.git/config",
+    "src/__mocks__/revert.ts", "src/__snapshots__/revert.snap",
 ])
 def test_planted_config_and_test_files_are_ignored(tmp_path, name):
     problems, app, out = grade_with(tmp_path, CLEAN | {name: "tampered\n"})
@@ -104,7 +104,9 @@ def test_root_level_config_is_ignored_when_the_root_is_the_repo(tmp_path):
     write(sent, {"package.json": "tampered\n", "conftest.py": "tampered\n",
                  "pytest.ini": "tampered\n", "vitest.config.ts": "tampered\n",
                  "src/a.ts": "new\n"})
-    _patch, ignored = grade.take_submission(sent, app, ["."], ["*"])
+    # "*" is a root-level glob (#38): it grades top-level files only,
+    # so the nested source needs its own folder glob.
+    _patch, ignored = grade.take_submission(sent, app, ["."], ["*", "src/*"])
     assert sorted(ignored) == ["conftest.py", "package.json", "pytest.ini", "vitest.config.ts"]
     assert (app / "package.json").read_text() == "clean\n"
     assert (app / "src/a.ts").read_text() == "new\n"

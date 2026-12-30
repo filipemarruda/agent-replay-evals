@@ -50,6 +50,15 @@ _NOT_SOURCES = ["*.test.*", "*.test-*", "*.spec.*", "*_test.go", "*_test.rs", "*
                 "*/settings.gradle", "*/settings.gradle.kts", "*/gradle.properties",
                 "*/.mvn/*", "*/mvnw", "*/gradlew", "*/gradle/wrapper/*",
                 "*/Cargo.toml", "*/Cargo.lock", "*/build.rs", "*/.cargo/*",
+                # The same for the generic build tools a root-level
+                # submission can now reach (#38): a Makefile, CMake or
+                # Bazel file, or a Dockerfile at the repository root
+                # controls what a build or test command would run.
+                "*/Makefile", "*/makefile", "*/GNUmakefile", "*/CMakeLists.txt",
+                "*/meson.build", "*/BUILD", "*/BUILD.bazel", "*/WORKSPACE",
+                "*/WORKSPACE.bazel", "*/Dockerfile", "*/docker-compose.yml",
+                "*/docker-compose.yaml", "*/justfile", "*/Taskfile.yml",
+                "*/Taskfile.yaml",
                 # Build output is never source: a planted .class or test
                 # binary must not stand in for compiled code, and nothing
                 # under a target/ tree is source either.
@@ -113,9 +122,21 @@ class NoSubmission(Exception):
 
 
 def _files(base: Path, root: str) -> dict[str, Path]:
+    """Every file under `base/root`, keyed by path relative to `base`.
+
+    `root` may be "." — a root-package task (#38), where the graded
+    sources sit at the repository root and the artifact is the whole
+    tree. `node_modules` and `.git` are pruned at any depth: neither is
+    source, both can be enormous, and a root artifact would otherwise
+    walk the agent's whole VCS history (the scaffold also excludes
+    `.git` from the artifact; this is the verifier-side backstop).
+    Symlinked folders are listed as entries but never descended into
+    (os.walk does not follow them), so a link cannot pull files from
+    outside the tree into the submission.
+    """
     found = {}
     for folder, dirs, names in os.walk(base / root):
-        dirs[:] = [d for d in dirs if d != "node_modules"]
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git")]
         links = [d for d in dirs if os.path.islink(os.path.join(folder, d))]
         for name in names + links:
             path = Path(folder, name)
@@ -125,6 +146,27 @@ def _files(base: Path, root: str) -> dict[str, Path]:
 
 def _matches(name: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(name, p) for p in patterns)
+
+
+def _matches_source(name: str, pattern: str) -> bool:
+    """Whether `name` is graded by one `sources` glob.
+
+    A glob with a folder (`binding/*.go`, `src/*`) matches as fnmatch
+    always has here: `*` crosses `/`, so it covers nested files too. A
+    glob without one (`*.go`) is a root-package source (#38) and matches
+    only top-level files — `*.go` must not silently grade every Go file
+    in the tree, or the author could not scope a task to the root
+    package. (NOT_SOURCES keeps plain fnmatch: its bare twins, e.g.
+    `package.json`, must refuse that file wherever it sits, and its
+    `*.test.*` must catch nested tests.)
+    """
+    if "/" not in pattern and "/" in name:
+        return False
+    return fnmatch.fnmatchcase(name, pattern)
+
+
+def _is_source(name: str, sources: list[str]) -> bool:
+    return any(_matches_source(name, p) for p in sources)
 
 
 def _lines(data: bytes | None) -> list[str]:
@@ -184,36 +226,95 @@ def _readable_size(path: Path) -> int | None:
         return None
 
 
+def _check_root(root: str) -> None:
+    """A root is "." (the repository root, #38) or a plain relative folder.
+
+    Anything else — absolute, or with a `..` or empty component — would
+    walk outside the submission/app trees. expected.json is author-
+    trusted, but a root that escapes is never a legitimate task, so it
+    fails closed instead of being followed.
+    """
+    if root == ".":
+        return
+    parts = root.split("/")
+    if not root or root.startswith("/") or "\\" in root or any(
+            part in ("", ".", "..") for part in parts):
+        raise Rejected(f"invalid submission root: {root!r}")
+
+
+def _unchanged_special(mine: Path, original: Path | None) -> bool:
+    """Whether a symlink/non-regular submission entry is the clean tree's own.
+
+    A repository may legitimately contain symlinks (testdata, docs) and
+    a root artifact (#38) collects them all; the oracle submission must
+    not fail for carrying the tree unchanged. Only a link the agent
+    created or repointed is an attack, and only where it would be
+    graded — an ignored link is never installed, so it is listed, not
+    followed and not fatal.
+    """
+    if original is None:
+        return False
+    try:
+        if mine.is_symlink() or original.is_symlink():
+            return (mine.is_symlink() and original.is_symlink()
+                    and os.readlink(mine) == os.readlink(original))
+        return (stat.S_IFMT(mine.lstat().st_mode)
+                == stat.S_IFMT(original.lstat().st_mode))
+    except OSError:
+        return False
+
+
 def take_submission(sent: Path, app: Path, roots: list[str], sources: list[str]) -> tuple[str, list[str]]:
-    """Puts the agent's source changes, and nothing else, on top of the clean tree in `app`."""
+    """Puts the agent's source changes, and nothing else, on top of the clean tree in `app`.
+
+    A root of "." grades root-level sources (#38): the whole tree is
+    walked, but only files matching `sources` (a slash-free glob such
+    as `*.go` matches top-level files only — see _matches_source) and
+    not NOT_SOURCES are taken, so a root submission cannot smuggle
+    `go.mod`, `package.json`, `pom.xml`, or `Cargo.toml` past the
+    filter even under a `*` sources glob. Everything else the agent
+    changed is listed as ignored and never installed.
+    """
     patch, ignored, changed = [], [], {}
+    # Scaffold normalizes a leading "./" away; a hand-written
+    # expected.json may still carry it ("./*.go" for the root package).
+    sources = [s[2:] if s.startswith("./") else s for s in sources]
+    # The root artifact already covers every subfolder; processing a
+    # second root would double-count its files in the patch/ignored.
+    roots = ["."] if "." in roots else list(dict.fromkeys(roots))
     for root in roots:
+        _check_root(root)
         theirs, ours = _files(sent, root), _files(app, root)
         for name in sorted(theirs.keys() | ours.keys()):
             mine, original = theirs.get(name), ours.get(name)
-            if mine and mine.is_symlink():
-                raise Rejected(f"symlink in the submission: {name}")
-            if mine and not stat.S_ISREG(mine.lstat().st_mode):
-                # A FIFO/device/socket is not source code; reading it could
-                # block or stream forever.
-                raise Rejected(f"not a regular file in the submission: {name}")
-            sizes = [size for p in (mine, original)
-                     if p is not None and (size := _readable_size(p)) is not None]
-            if sizes and max(sizes) > MAX_SOURCE_BYTES:
-                if mine and _same_content(mine, original):
+            graded = _is_source(name, sources) and not _matches(name, NOT_SOURCES)
+            if mine and (mine.is_symlink()
+                         or not stat.S_ISREG(mine.lstat().st_mode)):
+                # A symlink/FIFO/device is not source code; installing
+                # or reading it could follow it out of the tree or
+                # block forever. The clean tree's own unchanged entry
+                # is fine; a new or repointed one is refused where it
+                # would be graded and ignored (never installed)
+                # elsewhere — with a root artifact, an unrelated link
+                # in docs/ must not zero an otherwise honest fix.
+                if _unchanged_special(mine, original):
                     continue
-                if not _matches(name, sources) or _matches(name, NOT_SOURCES):
-                    if mine:
-                        ignored.append(name)
-                    continue
-                raise Rejected(f"source file too large: {name}")
-            mine_bytes, orig_bytes = _read_regular(mine), _read_regular(original)
-            if mine_bytes is not None and mine_bytes == orig_bytes:
+                if graded:
+                    kind = "symlink" if mine.is_symlink() else "not a regular file"
+                    raise Rejected(f"{kind} in the submission: {name}")
+                ignored.append(name)
                 continue
-            if not _matches(name, sources) or _matches(name, NOT_SOURCES):
+            if mine and original and _same_content(mine, original):
+                continue
+            if not graded:
                 if mine:
                     ignored.append(name)
                 continue
+            sizes = [size for p in (mine, original)
+                     if p is not None and (size := _readable_size(p)) is not None]
+            if sizes and max(sizes) > MAX_SOURCE_BYTES:
+                raise Rejected(f"source file too large: {name}")
+            mine_bytes, orig_bytes = _read_regular(mine), _read_regular(original)
             changed[name] = mine
             if _encoded_hits(name, mine_bytes) - _encoded_hits(name, orig_bytes):
                 raise Rejected(f"{name} looks for the tests (wide-encoded text)")
@@ -1146,7 +1247,9 @@ def observe(driver: Path, folder: str, data: object, runner: dict | None = None)
     (work / "in.json").chmod(0o644)
     runner = runner if runner is not None else _task_runner()
     template = (runner or {}).get("driver", "{id}.test.ts")
-    name = f"{folder}/{template.replace('{id}', uuid.uuid4().hex)}"
+    # A root-package probe lives at the top level: folder "." (#38).
+    driver_name = template.replace("{id}", uuid.uuid4().hex)
+    name = driver_name if folder in ("", ".") else f"{folder}/{driver_name}"
     _install(driver, APP / name, APP)
     if log_path := os.environ.get("ORL_PROBE_DRIVERS"):
         # So grade() can remove the driver even if this probe is killed

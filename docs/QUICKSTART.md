@@ -89,9 +89,15 @@ so the verifier image installs it. Notes per stack:
   translates to the suites' packages, and a package runs whole — every
   test in it must be green at the parent commit except the fixed ones.
   The build cache lives under the runner's `/tmp` home, so the first
-  grade in a container pays the compile. A root-level package cannot
-  be a task yet ([#38](https://github.com/filipemarruda/agent-replay-evals/issues/38));
-  subpackages work.
+  grade in a container pays the compile. A root-level package (gin,
+  echo, cobra) works too: scaffold it with `--sources '*.go'` (see
+  "Root-package layouts" below). The whole package still runs: if
+  unrelated tests in it cannot pass as the verifier's unprivileged
+  user in a read-only `/app` (gin's root package has tests that write
+  into the working directory and bind unix sockets), scope the runner
+  to the fixed tests with `ORL_RUNNER=go` plus
+  `ORL_RUNNER_COMMAND='go test -json -count=1 -run ^TestName$ {files}'`,
+  which keeps the preset's package translation and report parsing.
 - **Java/Maven** (Surefire JUnit XML, collected by the verifier):
   `{files}` translates to fully-qualified class names from the
   `src/test/java/` layout, and a class runs whole. Maven runs from
@@ -144,6 +150,17 @@ Got zero candidates? Check, in order: subject convention
 (`ORL_TEST_PATTERN`). The HTTPX case study walks through exactly this
 funnel.
 
+The default path filter counts the conventional folders (`src/`, `lib/`,
+`app/`, `config/scripts/`) and root-level source files, so a
+root-package project (gin's `context.go`) mines by default — but its
+subpackages do not. For gin, widen the filter to the packages you are
+willing to grade, e.g.
+`ORL_PATH_FILTER='^[^/]+[.]go$|^(binding|render)/.*[.]go$'`, or simply
+`'.*[.]go$'` to count every Go path and accept example/`cmd/` noise.
+Root-level tool configuration (`vite.config.ts`, `conftest.py`,
+`setup.py`, `build.rs`) never counts as a default source: the verifier
+refuses those files, so such a candidate could not scaffold anyway.
+
 ## 3. Scaffold a candidate
 
 Scaffolding turns a candidate commit into a task skeleton: environment
@@ -174,6 +191,27 @@ refused. The test-runner preset
 comes from `ORL_RUNNER` (above); `--runner <preset>` overrides it for
 one scaffold, with `ORL_RUNNER_COMMAND` / `ORL_RUNNER_ENV` still
 layering on top. `orl scaffold --help` lists every option.
+
+### Root-package layouts
+
+When the graded package sits at the repository root — gin, echo, cobra,
+testify, zap all keep their core package there — pass a slash-free
+glob: `--sources '*.go'`. It matches top-level files only, so the task
+is scoped to the root package; add folder globs for subpackages the fix
+may also touch (`--sources '*.go' --sources 'binding/*.go'`). A leading
+`./` is accepted and normalized away (`./*.go`).
+
+Under the hood the task's artifact root is `.`: the agent image links
+`/submission` to `/app`, so Harbor collects the whole tree (minus the
+artifact excludes: `.git`, `node_modules`, test files, build output),
+and `tests/expected.json` records `"roots": ["."]`. Collection is not
+acceptance — the verifier installs only files matching `--sources`
+that are not on its never-take list, so a root submission cannot smuggle
+`go.mod`, `package.json`, `pom.xml`, `Cargo.toml`, or a `Makefile` past
+the filter, even if the author wrote `--sources '*'`. Everything else
+the agent changed is listed as ignored in `grade.json`. Probes for a
+root package pass folder `"."` to `grade.observe`, so the driver lands
+beside the root sources where the runner collects it.
 
 This writes `tasks/httpx-example/` with `environment/`, `solution/`,
 `tests/`, and `task.toml`. Two files are then finished by hand — this is

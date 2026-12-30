@@ -1,5 +1,8 @@
 # agent-replay-evals
 
+[![CI](https://github.com/filipemarruda/agent-replay-evals/actions/workflows/ci.yml/badge.svg)](https://github.com/filipemarruda/agent-replay-evals/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Replay evals for coding agents: a pipeline and methodology for building RL/eval tasks from **any repository's** real commit history, in the [Harbor](https://www.harborframework.com/) format (the one from Terminal-Bench 2). The first case study is [Orca](https://github.com/stablyai/orca); nothing in the method depends on it.
 
 Each task starts from the commit before a change that landed in the project, asks for that change in the tone of an issue (symptom only, no solution), and grades the answer with tests the agent never sees. The score is 0 or 1.

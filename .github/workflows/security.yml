@@ -20,27 +20,38 @@ permissions:
 jobs:
   secret-scan:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      # gitleaks-action lists the PR's commits through the API.
-      pull-requests: read
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          # Full history: on push/schedule the whole history is scanned,
-          # on pull_request the action scans the PR's commits.
+          # Full history on every event: the scan below always covers
+          # every commit, not just the PR's.
           fetch-depth: 0
-      # Personal-account repo: no GITLEAKS_LICENSE needed (that is only
-      # required for organization-owned repos). Comments, summary and the
-      # SARIF artifact are disabled so a finding is reported by file/rule
-      # in the job log only, never echoed back with the matched value.
-      - uses: gitleaks/gitleaks-action@v3.0.0
+      # The pinned gitleaks binary directly, not gitleaks-action: no
+      # license question at all, and --config/--gitleaks-ignore-path point
+      # OUTSIDE the checkout, so a PR cannot silence the scan by adding a
+      # suppressing .gitleaks.toml or .gitleaksignore (verified locally:
+      # auto-discovered config exits 0 on a planted secret, the trusted
+      # config below exits 1). --redact keeps matched values out of the
+      # log; findings are reported by file/rule only.
+      # Bump version + checksum together, by hand, from the release's
+      # checksums file; Dependabot does not cover this pin.
+      - name: Scan full history for secrets (gitleaks)
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_VERSION: "8.30.1"
-          GITLEAKS_ENABLE_COMMENTS: "false"
-          GITLEAKS_ENABLE_SUMMARY: "false"
-          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+          GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$work/$tarball" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$tarball"
+          echo "${GITLEAKS_SHA256}  $work/$tarball" | sha256sum -c -
+          tar -xzf "$work/$tarball" -C "$work" gitleaks
+          printf '[extend]\nuseDefault = true\n' > "$work/gitleaks.toml"
+          : > "$work/gitleaksignore"
+          "$work/gitleaks" git . --redact --no-banner \
+            --config "$work/gitleaks.toml" \
+            --gitleaks-ignore-path "$work/gitleaksignore"
 
   dependency-audit:
     runs-on: ubuntu-latest

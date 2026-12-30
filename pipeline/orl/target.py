@@ -15,25 +15,45 @@ from dataclasses import dataclass
 class Runner:
     """The test-runner command and env scaffold writes into `tests/expected.json`.
 
-    `{report}` expands to the report path the verifier reads back, `{files}`
-    to the suite files; both placeholders are required, or the verifier has
-    nothing to judge. The report may be a Vitest JSON report or a pytest
-    JUnit XML report (see `pipeline/verifier/grade.py`). `driver` names the
-    throwaway test file a probe runs through this runner (`{id}` is random),
-    so it must match what the runner collects. Env values are written into
-    the task files verbatim: configuration only, never credentials.
+    `{files}` expands to the suite files and is always required, or the
+    verifier has nothing to judge. `files` says how the verifier translates
+    suite paths before expanding: raw `paths` (Vitest, pytest), the packages
+    containing them (`go-packages`), the test class names they declare
+    (`java-classes`, one comma-joined `-Dtest=` value), or Cargo target
+    selectors (`cargo-targets`). `report` says where the verifier reads the
+    results back from: the `{report}` file the command writes (required in
+    the command for this mode; Vitest JSON or JUnit XML), the command's
+    stdout (`stdout`: `go test -json` events or Cargo's text output), or
+    Surefire's per-class XML under each module's `target/` (`surefire`).
+    See `pipeline/verifier/grade.py`. `driver` names the throwaway test
+    file a probe runs through this runner, so it must match what the runner
+    collects; `{id}` expands to a random hex string, and only a runner
+    whose collected name must equal a name inside the file (a Java public
+    class) may omit it, at the cost of a fixed, collision-prone name. Env
+    values are written into the task files verbatim: configuration only,
+    never credentials.
     """
 
     command: tuple[str, ...]
     env: tuple[tuple[str, str], ...] = ()
     driver: str = "{id}.test.ts"
+    files: str = "paths"
+    report: str = "file"
 
     def __post_init__(self) -> None:
-        if "{files}" not in self.command or not any("{report}" in arg for arg in self.command):
-            raise ValueError("runner command needs {files} and {report} placeholders: "
+        if self.files not in ("paths", "go-packages", "java-classes", "cargo-targets"):
+            raise ValueError(f"unknown runner files translation: {self.files!r}")
+        if self.report not in ("file", "stdout", "surefire"):
+            raise ValueError(f"unknown runner report mode: {self.report!r}")
+        if not any("{files}" in arg for arg in self.command):
+            raise ValueError("runner command needs a {files} placeholder: "
                              f"{' '.join(self.command)!r}")
-        if "{id}" not in self.driver or "/" in self.driver:
-            raise ValueError(f"runner driver needs an {{id}} placeholder and no path: {self.driver!r}")
+        if self.report == "file" and not any("{report}" in arg for arg in self.command):
+            raise ValueError("runner command needs a {report} placeholder "
+                             "(or a stdout/surefire report mode): "
+                             f"{' '.join(self.command)!r}")
+        if not self.driver or "/" in self.driver:
+            raise ValueError(f"runner driver must be a plain file name: {self.driver!r}")
         for key, value in self.env:
             if not key or "=" in key or "\0" in key or "\0" in value:
                 raise ValueError(f"runner env entry cannot reach a process environment: {key!r}")
@@ -57,7 +77,65 @@ PYTEST_RUNNER = Runner(
     env=(("PYTHONDONTWRITEBYTECODE", "1"),),
     driver="test_{id}.py")
 
-RUNNERS = {"vitest": VITEST_RUNNER, "pytest": PYTEST_RUNNER}
+# `go test` takes packages, not files, and reports as a JSON event stream
+# on stdout, so the verifier translates suite paths to their packages and
+# parses stdout. A package runs whole: every test in it must be green at
+# the parent commit except the fixed ones, the same assumption the other
+# presets make per file. -count=1 defeats the test cache (a cached pass
+# would not run the probe driver). The module cache must be readable by
+# the verifier's nobody user and populated at image build, because the
+# verifier has no network: the QUICKSTART pattern downloads into
+# /opt/gomodcache, which this env points at; GOPROXY=off and
+# GOTOOLCHAIN=local make a cache miss fail loudly instead of reaching for
+# the network. GOCACHE stays under the runner's HOME (/tmp, writable).
+GO_RUNNER = Runner(
+    command=("go", "test", "-json", "-count=1", "{files}"),
+    env=(("GOMODCACHE", "/opt/gomodcache"), ("GOPROXY", "off"),
+         ("GOTOOLCHAIN", "local")),
+    driver="probe_{id}_test.go",
+    files="go-packages",
+    report="stdout")
+
+# Surefire takes class names, not files, and writes one JUnit XML per
+# class under each module's target/surefire-reports — neither
+# -Dsurefire.reportsDirectory nor -Dproject.build.directory redirects it
+# (verified against Surefire 3.6.1), so the verifier clears stale reports,
+# makes target/ writable by its nobody user, and collects the XML itself.
+# -o is offline: dependencies come from the local repository the image
+# build warmed (the QUICKSTART pattern uses /opt/m2, world-readable),
+# never the network. failIfNoSpecifiedTests=false lets a multi-module
+# reactor pass modules that contain none of the named classes; a class
+# found in no module still yields no report cases, which fails grading.
+# The driver name is fixed because a Java public class must match its
+# file name and the author cannot know a random id; authors must not name
+# a real suite OrlProbeDriverTest.java.
+MAVEN_RUNNER = Runner(
+    command=("mvn", "-B", "-o", "-Dmaven.repo.local=/opt/m2",
+             "-Dsurefire.failIfNoSpecifiedTests=false",
+             "-DfailIfNoTests=false", "test", "-Dtest={files}"),
+    driver="OrlProbeDriverTest.java",
+    files="java-classes",
+    report="surefire")
+
+# Cargo takes target selectors, not files: an integration suite
+# tests/foo_test.rs becomes --test foo_test, a unit suite under src/
+# becomes --lib (the whole library's unit tests, like Go's package
+# granularity), scoped by --manifest-path to the suites' crate. Stable Cargo has no machine-readable test report (the
+# libtest JSON format is nightly-only), so the verifier parses the text
+# output's per-target sections and checks its counts. CARGO_HOME must be
+# the world-readable registry cache the image build warmed (QUICKSTART
+# pattern: /opt/cargo); CARGO_TARGET_DIR keeps build output out of the
+# read-only /app tree; offline makes a cache miss fail loudly.
+CARGO_RUNNER = Runner(
+    command=("cargo", "test", "--offline", "{files}"),
+    env=(("CARGO_HOME", "/opt/cargo"), ("CARGO_TARGET_DIR", "/tmp/orl-cargo-target"),
+         ("CARGO_NET_OFFLINE", "true")),
+    driver="orl_probe_{id}_test.rs",
+    files="cargo-targets",
+    report="stdout")
+
+RUNNERS = {"vitest": VITEST_RUNNER, "pytest": PYTEST_RUNNER, "go": GO_RUNNER,
+           "maven": MAVEN_RUNNER, "cargo": CARGO_RUNNER}
 
 
 def _runner_from_env(preset: str | None = None) -> Runner | None:
@@ -66,7 +144,8 @@ def _runner_from_env(preset: str | None = None) -> Runner | None:
     `preset` (the scaffold CLI's --runner) wins over ORL_RUNNER; the custom
     command/env variables still layer on top of whichever preset was picked.
     Unset means no opinion: `Target.runner_for` then guesses from the suites.
-    A custom command keeps the preset's env unless ORL_RUNNER_ENV replaces it;
+    A custom command keeps the preset's env, driver, and files/report modes
+    unless ORL_RUNNER_ENV replaces the env;
     ORL_RUNNER_ENV on its own pairs with the Vitest command, so Python targets
     set ORL_RUNNER=pytest alongside it.
     """
@@ -82,7 +161,9 @@ def _runner_from_env(preset: str | None = None) -> Runner | None:
         except ValueError as error:
             raise ValueError(f"ORL_RUNNER_COMMAND does not split like a shell line: {error}") from error
         runner = Runner(command=split, env=runner.env if runner else (),
-                        driver=runner.driver if runner else VITEST_RUNNER.driver)
+                        driver=runner.driver if runner else VITEST_RUNNER.driver,
+                        files=runner.files if runner else "paths",
+                        report=runner.report if runner else "file")
     if runner_env := env("ORL_RUNNER_ENV"):
         try:
             parsed = json.loads(runner_env)
@@ -94,7 +175,7 @@ def _runner_from_env(preset: str | None = None) -> Runner | None:
         base = runner or VITEST_RUNNER
         try:
             runner = Runner(command=base.command, env=tuple(sorted(parsed.items())),
-                            driver=base.driver)
+                            driver=base.driver, files=base.files, report=base.report)
         except ValueError as error:
             raise ValueError(f"ORL_RUNNER_ENV: {error}") from error
     return runner
@@ -111,16 +192,28 @@ class Target:
     verifier_setup: str = "install -d -m 1777 /tmp/task-temp"
     artifact_excludes: tuple[str, ...] = (
         "node_modules", "__pycache__", "*.test.*", "*.spec.*", "test_*.py", "*_test.py",
-        "*_test.go", "*_test.rs", "Test*.java", "*/Test*.java", "*Test.java", "*Tests.java", "*TestCase.java")
-    # None: guess from the scaffolded suites (all-Python -> pytest, else vitest).
+        "*_test.go", "*_test.rs", "Test*.java", "*/Test*.java", "*Test.java", "*Tests.java", "*TestCase.java",
+        "*.class", "*.test", "target")
+    # None: guess from the scaffolded suites (see runner_for).
     runner: Runner | None = None
 
     def runner_for(self, suites: list[str]) -> Runner:
-        """The configured runner, or a guess: pytest for all-Python suites, else vitest."""
+        """The configured runner, or a guess from the suites' stack.
+
+        All-Python suites get pytest, all-Go the go preset, all-Java Maven,
+        all-Rust Cargo; anything mixed or unknown keeps the historical
+        Vitest default, so configure those targets explicitly.
+        """
         if self.runner is not None:
             return self.runner
         if suites and all(suite.endswith(".py") for suite in suites):
             return PYTEST_RUNNER
+        if suites and all(suite.endswith("_test.go") for suite in suites):
+            return GO_RUNNER
+        if suites and all(suite.endswith(".java") for suite in suites):
+            return MAVEN_RUNNER
+        if suites and all(suite.endswith("_test.rs") for suite in suites):
+            return CARGO_RUNNER
         return VITEST_RUNNER
 
     @classmethod

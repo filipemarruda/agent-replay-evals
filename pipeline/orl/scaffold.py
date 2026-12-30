@@ -251,11 +251,18 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
         # Test-runner command/env for the verifier, from the target config:
         # an explicit Target.runner / ORL_RUNNER*, else guessed from the suites.
         runner = target.runner_for(suites)
+        runner_json = {"command": list(runner.command), "env": dict(runner.env),
+                       "driver": runner.driver}
+        # Non-default translation/report modes (go/maven/cargo presets);
+        # absent means raw suite paths and a {report} file, as before.
+        if runner.files != "paths":
+            runner_json["files"] = runner.files
+        if runner.report != "file":
+            runner_json["report"] = runner.report
         (task / "tests/expected.json").write_text(json.dumps({
             "roots": roots, "sources": sources,
             "suites": [{"file": f, "tests": [], "fixed": []} for f in suites],
-            "runner": {"command": list(runner.command), "env": dict(runner.env),
-                       "driver": runner.driver},
+            "runner": runner_json,
             "probes": [], "structure": []}, indent=2) + "\n")
     if not (task / "task.toml").exists():
         excludes = ", ".join(json.dumps(e) for e in target.artifact_excludes)

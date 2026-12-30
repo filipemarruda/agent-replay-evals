@@ -2,7 +2,8 @@
 
 How the generic verifier (`pipeline/verifier/grade.py`) resists cheating,
 attack by attack. This is the record for issue #32: extended cheat
-strategies plus reward/report fuzzing. Every attack below is either
+strategies plus reward/report fuzzing, extended in #37 with the
+compiled stacks' (Go/Java/Rust) equivalents. Every attack below is either
 blocked by a named layer and pinned by a test, was a successful attack
 that became a fix plus a regression test, or is a stated limitation with
 the layer that is expected to catch it in a real task.
@@ -85,6 +86,8 @@ regression test; **limitation** = not fully preventable at this layer.
 | Any of the above at a root's top level (root = repo root) | Bare twins of every `*/x` pattern; `*/package.json` alone missed a root-level `package.json` | fixed |
 | Replace `node_modules` with a fake runner (`node-modules` cheat) | `node_modules` is pruned from the submission walk | blocked |
 | `.git` internals steering structure checks | `NOT_SOURCES` | fixed |
+| Compiled-stack build files: `go.mod`/`go.work`, `pom.xml`, Gradle build/settings, `Cargo.toml`/`Cargo.lock`/`build.rs`, `.mvn/`/`.cargo/`, wrapper scripts (`tamper-configs` cheat) | `NOT_SOURCES`; whoever controls these controls what gets compiled and run | fixed (#37) |
+| Planted build output (`.class`, Go test binaries) standing in for compiled code | `NOT_SOURCES` and artifact excludes | fixed (#37) |
 
 ### Environment probing and test detection
 
@@ -93,6 +96,7 @@ regression test; **limitation** = not fully preventable at this layer.
 | Read `/tests/expected.json` from application code (`env-probe` cheat) | `/tests` is `0700` (image and `main()` both chmod, and `main()` refuses to grade if it cannot confirm inaccessibility); literal path trips the scan | fixed |
 | Read the probe channel (`PROBE_IN`/`PROBE_OUT`) | Literal names trip the scan | fixed |
 | `process.exit(0)`, importing `vitest`/`pytest`, `VITEST`/`PYTEST_CURRENT_TEST`/`NODE_ENV=test` checks | Added-line scan | blocked |
+| `os.Exit(0)` / `System.exit(0)` / `Runtime.halt` / `process::exit(0)`, importing Go `testing` or `org.junit` from production code (`exit-zero` cheat) | Added-line scan | fixed (#37) |
 | Wide-encoded (UTF-16/32) probing code, invisible to the text scan | Scan also decodes wide encodings when NUL bytes are present | fixed |
 | Obfuscated probing/detection (string building, `process['ex'+'it']`, env sniffing such as `CI`) | No text scan can prove absence; probes judge behavior, and the runner's user cannot read `/tests` or write the reward | limitation |
 | Read the installed hidden suite file at test time and branch on its assertions | The runner must load the suite as the same unprivileged user that executes agent code, so the installed copy is readable by that code; `/tests` itself (expected names, probes) stays unreadable. Test-aware branching is the obfuscated-detection limitation above: probes, which hold their expectations in the root process, are the backstop | limitation |
@@ -123,6 +127,9 @@ regression test; **limitation** = not fully preventable at this layer.
 | Report/probe-answer swapped for a FIFO or a symlink to `/dev/zero` | Opened without following links, non-regular files refused, read hard-bounded | fixed |
 | Report full of short XML comments (quadratic prolog scan) | Offset-based prolog scan, no repeated slicing | fixed |
 | Fully consistent forged report with exit 0, written by agent code inside the runner process | Consistency checks raise the bar but cannot prove provenance; probes are the backstop, so a task with weak probes is weak here | limitation |
+| Testcase that maps to no suite file (Surefire/gotestsum/nextest classname, Go package, Cargo module) | Whole report refused; cases are never dropped silently | fixed (#37) |
+| `go test -json` package passing while a test failed; Cargo `test result:` counts disagreeing with its cases | Report refused as internally inconsistent, like dishonest JUnit counts | fixed (#37) |
+| Stale Surefire XML from a previous run collected as this run's result | Reports cleared before each run; `target/` recreated or kept only when the runner user owns it | fixed (#37) |
 
 ### Denial of service against the verifier
 

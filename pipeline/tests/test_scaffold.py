@@ -163,7 +163,9 @@ def test_common_cheats_point_at_the_task(tmp_path):
     scaffold.common_cheats(tmp_path, "src/a.ts", "src/a.test.ts")
     scripts = {p.parent.name: p.read_text() for p in tmp_path.glob("cheats/*/solve.sh")}
     assert "rm src/a.test.ts" in scripts["delete-tests"] and "src/a.ts" in scripts["exit-zero"]
-    assert not any("@T" in text for text in scripts.values())
+    # No placeholder survives substitution (@Test in the Java branch of
+    # skip-tests is JUnit, not a placeholder).
+    assert not any("@TARGET@" in text or "@TEST@" in text for text in scripts.values())
 
 
 def test_target_configuration_reaches_the_images_and_toml(repo, tmp_path):
@@ -234,16 +236,25 @@ def test_configured_runner_reaches_expected_json(repo, tmp_path, monkeypatch):
     assert "pytest" in _expected_runner(task)["command"]
 
 
-@pytest.mark.parametrize("source,test,glob", [
-    ("render/reader.go", "render/reader_test.go", "render/*.go"),
+@pytest.mark.parametrize("source,test,glob,command,files,report,driver", [
+    ("render/reader.go", "render/reader_test.go", "render/*.go",
+     ["go", "test", "-json"], "go-packages", "stdout", "probe_{id}_test.go"),
     ("gson/src/main/java/com/example/Writer.java",
-     "gson/src/test/java/com/example/WriterTest.java", "gson/*.java"),
-], ids=["go", "java"])
-def test_go_and_java_suites_are_copied_and_kept_out_of_the_golden_patch(tmp_path, source, test, glob):
+     "gson/src/test/java/com/example/WriterTest.java", "gson/*.java",
+     ["mvn"], "java-classes", "surefire", "OrlProbeDriverTest.java"),
+    ("crate/src/lib.rs", "crate/tests/api_test.rs", "crate/*.rs",
+     ["cargo", "test"], "cargo-targets", "stdout", "orl_probe_{id}_test.rs"),
+], ids=["go", "java", "rust"])
+def test_compiled_suites_are_copied_and_scaffold_their_runner(
+        tmp_path, monkeypatch, source, test, glob, command, files, report, driver):
     # Validation matrix (#30): scaffold only recognized JS/Python test
     # names, so Go/Java tasks silently got zero suites (which grades 1
     # for doing nothing) and the hidden tests leaked into golden.patch
-    # whenever the --sources glob also matched them.
+    # whenever the --sources glob also matched them. And until #37 they
+    # scaffolded the Vitest runner guess; now each stack's preset, with
+    # its {files} translation and report modes, reaches expected.json.
+    for var in ("ORL_RUNNER", "ORL_RUNNER_COMMAND", "ORL_RUNNER_ENV"):
+        monkeypatch.delenv(var, raising=False)
     root = tmp_path / "repo"
     root.mkdir()
     subprocess.run(["git", "init", "-q", root], check=True)
@@ -262,5 +273,8 @@ def test_go_and_java_suites_are_copied_and_kept_out_of_the_golden_patch(tmp_path
     assert (task / "tests/suites" / test).read_text() == "new test\n"
     expected = json.loads((task / "tests/expected.json").read_text())
     assert [s["file"] for s in expected["suites"]] == [test]
+    runner = expected["runner"]
+    assert runner["command"][:len(command)] == command
+    assert (runner["files"], runner["report"], runner["driver"]) == (files, report, driver)
     patch = (task / "solution/golden.patch").read_text()
     assert source in patch and test not in patch

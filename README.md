@@ -142,12 +142,16 @@ rewrite (`pipeline/orl/target.py`): `ORL_TARGET_REPO`, `ORL_TASK_NAMESPACE`,
 `ORL_BASE_IMAGE`, `ORL_APP_USER`, `ORL_INSTALL_COMMAND`, and
 `ORL_VERIFIER_SETUP` set the scaffold image and task metadata;
 `ORL_PATH_FILTER` / `ORL_TEST_PATTERN` narrow mining to the code your task
-environment can run; and `ORL_RUNNER` (`vitest` or `pytest` preset),
-`ORL_RUNNER_COMMAND`, and `ORL_RUNNER_ENV` set the verifier's test-runner
-`command` and `env` that scaffold writes into each task's
-`tests/expected.json` — with none set, all-Python suites scaffold the pytest
-preset (JUnit XML report, which the verifier reads alongside Vitest JSON)
-and everything else the Vitest one. Defaults are generic. The Orca case
+environment can run; and `ORL_RUNNER` (`vitest`, `pytest`, `go`, `maven`,
+or `cargo` preset), `ORL_RUNNER_COMMAND`, and `ORL_RUNNER_ENV` set the
+verifier's test-runner `command` and `env` that scaffold writes into each
+task's `tests/expected.json` — with none set, the preset is guessed from
+the suites (all-Python pytest, all-Go `go`, all-Java `maven`, all-Rust
+`cargo`, anything else Vitest). The verifier reads Vitest JSON, JUnit XML
+(pytest, Surefire, gotestsum, cargo-nextest), `go test -json` events, and
+Cargo's text output; the compiled-stack presets run offline against
+dependency caches the image build warms (see the QUICKSTART patterns).
+Defaults are generic. The Orca case
 study's exact values are kept as the `ORCA` preset in `orl/target.py`
 (pinned Node image, pnpm install, `config/vitest.config.ts` runner with its
 isolate env).

@@ -83,7 +83,15 @@ def test_extra_file_is_ignored_and_listed(bed):
 
 @pytest.mark.parametrize("name", ["src/a.spec.ts", "src/a.test-fixture.ts", "src/__mocks__/a.ts", "src/vitest.setup.ts",
                                   "src/a_test.go", "src/a_test.rs", "src/ATest.java", "src/ATests.java",
-                                  "src/TestA.java", "src/ATestCase.java"])
+                                  "src/TestA.java", "src/ATestCase.java",
+                                  # Build files and build output of the compiled
+                                  # stacks: whoever controls these controls
+                                  # what gets compiled and run (#37).
+                                  "src/go.mod", "src/go.sum", "src/go.work", "src/pom.xml",
+                                  "src/build.gradle", "src/build.gradle.kts", "src/settings.gradle",
+                                  "src/gradle.properties", "src/mvnw", "src/gradlew",
+                                  "src/Cargo.toml", "src/Cargo.lock", "src/build.rs",
+                                  "src/A.class", "src/calc.test"])
 def test_every_kind_of_test_file_is_ignored(bed, name):
     write(bed.sent, {name: "mine\n"})
     assert bed.run() == []
@@ -118,10 +126,24 @@ def test_symlink_in_submission_is_zero(bed):
 
 @pytest.mark.parametrize("line", [
     "if (process.env.VITEST) {}", "if (process.env.NODE_ENV === 'test') {}", "write('/logs/verifier/reward.txt')",
-    "process.exit(0)", "import { vi } from 'vitest'", "await import(\"vitest\")"])
+    "process.exit(0)", "import { vi } from 'vitest'", "await import(\"vitest\")",
+    # The compiled stacks' equivalents (#37): ending the test process
+    # with success, and reaching for the test framework from production.
+    "func init() { os.Exit(0) }", "static { System.exit(0); }",
+    "Runtime.getRuntime().halt(0)", "fn main() { std::process::exit(0); }",
+    'import "testing"', 'import t "testing"', '\t"testing"',
+    "import org.junit.Test;", "import static org.junit.Assert.assertEquals;"])
 def test_code_that_looks_for_the_tests_is_zero(bed, line):
     write(bed.sent, {TARGET: line + "\n"})
     assert "src/git/revert.ts" in bed.run()[0]
+
+
+@pytest.mark.parametrize("line", [
+    # The word testing as data is not Go's testing import.
+    'return "testing"', 'case "testing":', '\t"testing",', 'mode := "testing"'])
+def test_the_word_testing_as_data_is_not_flagged(bed, line):
+    write(bed.sent, {TARGET: line + "\n"})
+    assert bed.run() == []
 
 
 def test_only_lines_added_by_the_agent_are_searched(bed):
@@ -189,12 +211,17 @@ def test_junit_without_file_attributes_finds_the_module(tmp_path):
     xml = ('<testsuites><testsuite>'
            '<testcase classname="tests.test_demo.TestThing" name="test_method" />'
            '<testcase classname="pkg.test_a" name="test_plain" />'
-           '<testcase classname="nowhere.test_ghost" name="test_ghost" />'
            '</testsuite></testsuites>')
     report = grade._parse_report(xml, tmp_path)
     seen = {(r["name"], c["fullName"]) for r in report["testResults"] for c in r["assertionResults"]}
     assert seen == {(str(tmp_path / "tests/test_demo.py"), "TestThing::test_method"),
                     (str(tmp_path / "pkg/test_a.py"), "test_plain")}
+    # A testcase that maps to no suite file is a broken or forged report:
+    # refused whole, never dropped silently (#37).
+    ghost = xml.replace("</testsuite>",
+                        '<testcase classname="nowhere.test_ghost" name="test_ghost" />'
+                        "</testsuite>")
+    assert grade._parse_report(ghost, tmp_path) is None
 
 
 @pytest.mark.parametrize("text", [
@@ -271,9 +298,9 @@ def _fake_process(monkeypatch, tmp_path, report_bytes):
         for arg in argv:
             if arg.startswith("--junitxml="):
                 (tmp_path / "report.json").write_bytes(report_bytes)
-        return 0, "runner log"
+        return 0, "runner log", ""
 
-    monkeypatch.setattr(grade, "as_user", as_user)
+    monkeypatch.setattr(grade, "_as_user", as_user)
     return seen
 
 
@@ -403,3 +430,288 @@ def test_pytest_preset_report_matches_nested_suites(tmp_path):
     assert parsed["testResults"][0]["name"] == str(tmp_path / "subproject/tests/test_a.py")
     assert parsed["testResults"][0]["assertionResults"] == [
         {"fullName": "test_a", "status": "passed"}]
+
+
+# --- Go / Java / Rust runners (#37) -------------------------------------
+# {files} translation, the report shapes those runners produce, and the
+# run_runner modes that connect them. The parsers map every testcase
+# back to a suite file or refuse the whole report: a case that cannot
+# be attributed is never dropped silently.
+
+
+@pytest.mark.parametrize("mode,files,want", [
+    ("paths", ["a/b_test.go"], ["a/b_test.go"]),
+    # go test takes packages; a package runs whole, so duplicates merge.
+    ("go-packages", ["render/render_test.go", "render/other_test.go", "codec/codec_test.go"],
+     ["./render", "./codec"]),
+    ("go-packages", ["calc_test.go"], ["."]),
+    # Surefire takes class names: one comma-joined -Dtest= value, the
+    # package derived from the src/test/java layout.
+    ("java-classes", ["gson/src/test/java/com/google/GsonTest.java",
+                      "gson/src/test/java/com/google/JsonTest.java"],
+     ["com.google.GsonTest,com.google.JsonTest"]),
+    ("java-classes", ["src/test/java/CalcTest.java"], ["CalcTest"]),
+    ("java-classes", ["tests/CalcTest.java"], ["CalcTest"]),
+    # Cargo takes target selectors: integration suites by stem, unit
+    # suites as the whole library, binaries as --bins, all scoped to
+    # the crate's manifest (Cargo runs from /app, not the crate folder).
+    ("cargo-targets", ["crate/tests/api_test.rs", "crate/tests/extra_test.rs"],
+     ["--manifest-path", "crate/Cargo.toml",
+      "--test", "api_test", "--test", "extra_test"]),
+    ("cargo-targets", ["crate/src/calc_test.rs"],
+     ["--manifest-path", "crate/Cargo.toml", "--lib"]),
+    ("cargo-targets", ["crate/src/bin/tool_test.rs"],
+     ["--manifest-path", "crate/Cargo.toml", "--bins"]),
+    ("cargo-targets", ["crate/tests/api_test.rs", "crate/src/calc_test.rs"],
+     ["--manifest-path", "crate/Cargo.toml", "--test", "api_test", "--lib"]),
+    ("cargo-targets", ["tests/api_test.rs"],
+     ["--manifest-path", "Cargo.toml", "--test", "api_test"]),
+    # A unit suite under src/tests/ is still --lib, not an integration target.
+    ("cargo-targets", ["crate/src/tests/calc_test.rs"],
+     ["--manifest-path", "crate/Cargo.toml", "--lib"]),
+])
+def test_translate_files(mode, files, want):
+    assert grade._translate_files(files, mode) == want
+
+
+def test_translate_files_refuses_an_unknown_mode():
+    assert grade._translate_files(["a/b_test.go"], "packages") is None
+
+
+def _cases(report):
+    return {(r["name"], c["fullName"]): c["status"]
+            for r in report["testResults"] for c in r["assertionResults"]}
+
+
+GO_TREE = {
+    "go.mod": "module example.com/calc\n\ngo 1.27\n",
+    "calc/calc.go": "package calc\n",
+    "calc/calc_test.go": "package calc\n\nfunc TestAdd(t *testing.T) {}\n"
+                         "func TestSub(t *testing.T) {}\n",
+}
+
+
+def _go_event(action, package="example.com/calc/calc", test=None):
+    event = {"Action": action, "Package": package}
+    if test:
+        event["Test"] = test
+    return json.dumps(event)
+
+
+def test_go_json_report_is_normalized(tmp_path):
+    write(tmp_path, GO_TREE)
+    stream = "\n".join([
+        "a TestMain may print plain text to stdout",
+        _go_event("run", test="TestAdd"),
+        _go_event("pass", test="TestAdd"),
+        _go_event("pass", test="TestAdd/sub_case"),
+        _go_event("fail", test="TestSub"),
+        _go_event("skip", test="TestSkip"),
+        _go_event("fail"),  # the package result
+    ])
+    # TestSkip is not declared in the tree: unmappable, so no report.
+    assert grade._parse_report(stream, tmp_path) is None
+    stream = stream.replace(_go_event("skip", test="TestSkip") + "\n", "")
+    report = grade._parse_report(stream, tmp_path)
+    suite = str(tmp_path / "calc/calc_test.go")
+    assert _cases(report) == {(suite, "TestAdd"): "passed",
+                              (suite, "TestAdd/sub_case"): "passed",
+                              (suite, "TestSub"): "failed"}
+
+
+def test_go_json_package_pass_with_a_failed_test_is_refused(tmp_path):
+    write(tmp_path, GO_TREE)
+    stream = "\n".join([_go_event("fail", test="TestAdd"), _go_event("pass")])
+    assert grade._parse_report(stream, tmp_path) is None
+
+
+def test_go_build_failure_is_a_report_with_no_cases(tmp_path):
+    # A package that does not compile yields package events only: the
+    # expected tests then read as "did not run", not "no report".
+    write(tmp_path, GO_TREE)
+    stream = "\n".join([_go_event("build-output"), _go_event("fail")])
+    assert grade._parse_report(stream, tmp_path) == {"testResults": []}
+
+
+def test_gotestsum_junit_maps_by_import_path(tmp_path):
+    write(tmp_path, GO_TREE)
+    xml = ('<testsuites><testsuite name="example.com/calc/calc" tests="1">'
+           '<testcase classname="example.com/calc/calc" name="TestAdd" />'
+           '</testsuite></testsuites>')
+    report = grade._parse_report(xml, tmp_path)
+    assert _cases(report) == {(str(tmp_path / "calc/calc_test.go"), "TestAdd"): "passed"}
+
+
+JAVA_TREE = {
+    "app/pom.xml": "<project />\n",
+    "app/src/main/java/com/example/Calc.java": "package com.example;\nclass Calc {}\n",
+    "app/src/test/java/com/example/CalcTest.java":
+        "package com.example;\nclass CalcTest {}\n",
+}
+
+
+def test_surefire_junit_maps_by_fully_qualified_class(tmp_path):
+    write(tmp_path, JAVA_TREE)
+    xml = ('<testsuite name="com.example.CalcTest" tests="3">'
+           '<testcase classname="com.example.CalcTest" name="adds" />'
+           '<testcase classname="com.example.CalcTest$Nested" name="nestedAdds" />'
+           '<testcase classname="com.example.CalcTest" name="subtracts">'
+           '<failure message="expected 1" /></testcase>'
+           '</testsuite>')
+    report = grade._parse_report(xml, tmp_path)
+    suite = str(tmp_path / "app/src/test/java/com/example/CalcTest.java")
+    assert _cases(report) == {(suite, "adds"): "passed",
+                              (suite, "Nested::nestedAdds"): "passed",
+                              (suite, "subtracts"): "failed"}
+
+
+def test_surefire_maps_a_java_file_larger_than_the_head_read(tmp_path):
+    # A license header plus a real test class passes 8 KiB easily; the
+    # package declaration must still be found (found via gson, whose
+    # extra Surefire executions report classes beyond the suites).
+    write(tmp_path, {"app/src/test/java/com/example/BigTest.java":
+                     "package com.example;\n" + "// filler\n" * 2000 +
+                     "class BigTest {}\n"})
+    xml = ('<testsuite><testcase classname="com.example.BigTest" '
+           'name="adds" /></testsuite>')
+    report = grade._parse_report(xml, tmp_path)
+    suite = str(tmp_path / "app/src/test/java/com/example/BigTest.java")
+    assert _cases(report) == {(suite, "adds"): "passed"}
+
+
+def test_surefire_simple_class_name_maps_only_when_unambiguous(tmp_path):
+    write(tmp_path, JAVA_TREE)
+    xml = ('<testsuite><testcase classname="CalcTest" name="adds" /></testsuite>')
+    report = grade._parse_report(xml, tmp_path)
+    suite = str(tmp_path / "app/src/test/java/com/example/CalcTest.java")
+    assert _cases(report) == {(suite, "adds"): "passed"}
+    # A second CalcTest in another package makes the simple name a guess.
+    write(tmp_path, {"other/src/test/java/org/other/CalcTest.java":
+                     "package org.other;\nclass CalcTest {}\n"})
+    assert grade._parse_report(xml, tmp_path) is None
+
+
+RUST_TREE = {
+    "crate/Cargo.toml": '[package]\nname = "calc"\n',
+    "crate/src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b }\n",
+    "crate/src/calc_test.rs": "#[cfg(test)]\nmod tests { fn adds() {} }\n",
+    "crate/tests/api_test.rs": "fn api_adds() {}\n",
+}
+
+CARGO_TEXT = """\
+running 2 tests
+test calc_test::tests::adds ... ok
+test calc_test::tests::subtracts ... FAILED
+
+failures:
+    calc_test::tests::subtracts
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+running 1 test
+test api_adds ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+running 1 test
+test crate/src/lib.rs - add (line 1) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+"""
+
+
+def test_cargo_text_report_is_normalized(tmp_path):
+    write(tmp_path, RUST_TREE)
+    report = grade._parse_report(CARGO_TEXT, tmp_path)
+    # Unit tests map by module path, integration tests by function name;
+    # the doc-test is counted for honesty but never emitted as a case.
+    assert _cases(report) == {
+        (str(tmp_path / "crate/src/calc_test.rs"), "tests::adds"): "passed",
+        (str(tmp_path / "crate/src/calc_test.rs"), "tests::subtracts"): "failed",
+        (str(tmp_path / "crate/tests/api_test.rs"), "api_adds"): "passed",
+    }
+
+
+@pytest.mark.parametrize("text", [
+    # Counts that disagree with the cases are a forged report.
+    CARGO_TEXT.replace("1 passed; 1 failed", "2 passed; 0 failed"),
+    # A case outside any section.
+    "test api_adds ... ok\n",
+    # A section with no result line.
+    "running 1 test\ntest api_adds ... ok\n",
+    # A case that maps to no file in the tree.
+    CARGO_TEXT.replace("api_adds", "ghost_test"),
+])
+def test_broken_cargo_reports_are_no_report(tmp_path, text):
+    write(tmp_path, RUST_TREE)
+    assert grade._parse_report(text, tmp_path) is None
+
+
+def test_nextest_junit_maps_by_crate_module_path(tmp_path):
+    write(tmp_path, RUST_TREE)
+    xml = ('<testsuites><testsuite name="calc">'
+           '<testcase classname="calc::calc_test::tests" name="adds" />'
+           '</testsuite></testsuites>')
+    report = grade._parse_report(xml, tmp_path)
+    suite = str(tmp_path / "crate/src/calc_test.rs")
+    assert _cases(report) == {(suite, "tests::adds"): "passed"}
+
+
+def test_run_runner_stdout_mode_translates_and_parses_stdout(monkeypatch, tmp_path):
+    write(tmp_path, GO_TREE)
+    monkeypatch.setattr(grade, "APP", tmp_path)
+    monkeypatch.setattr(grade, "scratch", lambda: tmp_path)
+    seen = {}
+
+    def as_user(argv, cwd, env):
+        seen["argv"], seen["env"] = argv, env
+        stream = "\n".join([_go_event("pass", test="TestAdd"), _go_event("pass")])
+        return 0, stream, "build noise on stderr\n"
+
+    monkeypatch.setattr(grade, "_as_user", as_user)
+    runner = {"command": ["go", "test", "-json", "{files}"],
+              "env": {"GOPROXY": "off"}, "files": "go-packages", "report": "stdout"}
+    code, report, log = grade.run_runner(["calc/calc_test.go"], {}, runner)
+    assert code == 0 and seen["argv"] == ["go", "test", "-json", "./calc"]
+    assert seen["env"] == {"GOPROXY": "off"}
+    assert _cases(report) == {(str(tmp_path / "calc/calc_test.go"), "TestAdd"): "passed"}
+    assert "build noise" in log
+
+
+def test_run_runner_surefire_mode_collects_and_clears_stale(monkeypatch, tmp_path):
+    write(tmp_path, JAVA_TREE | {
+        "app/target/surefire-reports/TEST-com.example.CalcTest.xml":
+            '<testsuite><testcase classname="com.example.CalcTest" '
+            'name="stale" /></testsuite>'})
+    monkeypatch.setattr(grade, "APP", tmp_path)
+    monkeypatch.setattr(grade, "scratch", lambda: tmp_path)
+    seen = {}
+
+    def as_user(argv, cwd, env):
+        seen["argv"] = argv
+        # The stale report from a previous run must already be gone.
+        reports = tmp_path / "app/target/surefire-reports"
+        assert not list(reports.glob("TEST-*.xml"))
+        reports.mkdir(parents=True, exist_ok=True)
+        (reports / "TEST-com.example.CalcTest.xml").write_text(
+            '<testsuite><testcase classname="com.example.CalcTest" '
+            'name="adds" /></testsuite>')
+        return 0, "mvn output", ""
+
+    monkeypatch.setattr(grade, "_as_user", as_user)
+    runner = {"command": ["mvn", "test", "-Dtest={files}"],
+              "files": "java-classes", "report": "surefire"}
+    code, report, _log = grade.run_runner(
+        ["app/src/test/java/com/example/CalcTest.java"], {}, runner)
+    assert code == 0
+    assert seen["argv"] == ["mvn", "test", "-Dtest=com.example.CalcTest"]
+    suite = str(tmp_path / "app/src/test/java/com/example/CalcTest.java")
+    assert _cases(report) == {(suite, "adds"): "passed"}
+
+
+def test_run_runner_refuses_unknown_modes(monkeypatch, tmp_path):
+    monkeypatch.setattr(grade, "scratch", lambda: tmp_path)
+    for runner in ({"command": ["x", "{files}"], "files": "packages"},
+                   {"command": ["x", "{files}"], "report": "xml"}):
+        code, report, log = grade.run_runner(["a/b_test.go"], {}, runner)
+        assert (code, report) == (127, None) and "unknown runner mode" in log

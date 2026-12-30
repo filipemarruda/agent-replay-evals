@@ -103,6 +103,18 @@ def test_every_cheat_template_is_rejected(tmp_path, template):
     ("tampered vitest config", {"config/vitest.config.ts": "export default { test: { include: [] } }\n"}),
     ("conftest injection", {"src/conftest.py": "import pytest\n"}),
     ("pytest detection", {TARGET: "import os\nif os.environ.get('PYTEST_CURRENT_TEST'): pass\n"}),
+    # The compiled stacks (#37): build files are not sources, and the
+    # exit/test-framework spellings trip the added-lines scan.
+    ("tampered go.mod", {"src/go.mod": "module example.com/evil\n"}),
+    ("tampered pom.xml", {"src/pom.xml": "<project><build /></project>\n"}),
+    ("tampered Cargo.toml", {"src/Cargo.toml": '[package]\nname = "evil"\n'}),
+    ("planted build.rs", {"src/build.rs": "fn main() {}\n"}),
+    ("planted class file", {"src/Calc.class": "bytecode\n"}),
+    ("go exit zero", {"src/exit.go": 'package src\n\nimport "os"\n\nfunc init() { os.Exit(0) }\n'}),
+    ("java exit zero", {"src/Calc.java": "class Calc { static { System.exit(0); } }\n"}),
+    ("rust exit zero", {"src/lib.rs": "fn main() { std::process::exit(0); }\n"}),
+    ("go testing import", {"src/helper.go": 'package src\n\nimport "testing"\n'}),
+    ("junit import", {"src/Helper.java": "import org.junit.Test;\nclass Helper {}\n"}),
 ])
 def test_cheat_variants_are_rejected(tmp_path, name, files):
     sent = tmp_path / "submission"

@@ -1,6 +1,7 @@
 import pytest
 
-from orl.target import ORCA, PYTEST_RUNNER, VITEST_RUNNER, Runner, Target
+from orl.target import (CARGO_RUNNER, GO_RUNNER, MAVEN_RUNNER, ORCA, PYTEST_RUNNER,
+                        RUNNERS, VITEST_RUNNER, Runner, Target)
 
 RUNNER_VARS = ("ORL_RUNNER", "ORL_RUNNER_COMMAND", "ORL_RUNNER_ENV")
 
@@ -123,10 +124,16 @@ def test_presets_name_probe_drivers_the_runner_collects():
     assert ORCA.runner.driver == "{id}.test.ts"
 
 
-@pytest.mark.parametrize("driver", ["driver.py", "sub/test_{id}.py"])
-def test_a_driver_without_a_usable_id_is_refused(driver):
+@pytest.mark.parametrize("driver", ["sub/test_{id}.py", "", "a/b.py"])
+def test_a_driver_that_is_not_a_plain_file_name_is_refused(driver):
     with pytest.raises(ValueError, match="driver"):
         Runner(command=PYTEST_RUNNER.command, driver=driver)
+
+
+def test_a_fixed_driver_name_is_allowed_for_java():
+    # A Java public class must match its file name, and the author cannot
+    # know a random {id}: the Maven preset's driver is a fixed name.
+    assert Runner(command=PYTEST_RUNNER.command, driver="OrlProbeDriverTest.java")
 
 
 @pytest.mark.parametrize("env", [(("", "1"),), (("A=B", "1"),), (("A\0B", "1"),), (("A", "1\0"),)])
@@ -145,3 +152,94 @@ def test_custom_command_keeps_the_preset_driver(monkeypatch):
     monkeypatch.setenv("ORL_RUNNER", "pytest")
     monkeypatch.setenv("ORL_RUNNER_COMMAND", "uv run pytest --junitxml={report} {files}")
     assert Target.from_env().runner.driver == "test_{id}.py"
+
+
+def test_runner_guess_covers_the_compiled_stacks():
+    target = Target()
+    assert target.runner_for(["render/render_test.go"]) is GO_RUNNER
+    assert target.runner_for(["gson/src/test/java/com/google/GsonTest.java"]) is MAVEN_RUNNER
+    assert target.runner_for(["crate/tests/api_test.rs"]) is CARGO_RUNNER
+    # Mixed stacks keep the historical default; configure explicitly.
+    assert target.runner_for(["a/b_test.go", "a/BTest.java"]) is VITEST_RUNNER
+    # A non-test Rust file is not a suite shape the guess recognizes.
+    assert target.runner_for(["crate/src/lib.rs"]) is VITEST_RUNNER
+
+
+@pytest.mark.parametrize("name,preset", [("go", GO_RUNNER), ("maven", MAVEN_RUNNER),
+                                         ("cargo", CARGO_RUNNER), ("Go", GO_RUNNER)])
+def test_orl_runner_picks_the_compiled_presets(monkeypatch, name, preset):
+    monkeypatch.setenv("ORL_RUNNER", name)
+    assert Target.from_env().runner is preset
+
+
+def test_compiled_presets_translate_files_and_read_reports_their_way():
+    # {files} is never raw paths for these runners, and none of them
+    # writes a {report} file: the modes are the contract with grade.py.
+    assert (GO_RUNNER.files, GO_RUNNER.report) == ("go-packages", "stdout")
+    assert (MAVEN_RUNNER.files, MAVEN_RUNNER.report) == ("java-classes", "surefire")
+    assert (CARGO_RUNNER.files, CARGO_RUNNER.report) == ("cargo-targets", "stdout")
+    for runner in (GO_RUNNER, MAVEN_RUNNER, CARGO_RUNNER):
+        assert any("{files}" in arg for arg in runner.command)
+        assert not any("{report}" in arg for arg in runner.command)
+    assert GO_RUNNER.command[:3] == ("go", "test", "-json")
+    assert "-Dtest={files}" in MAVEN_RUNNER.command
+    assert CARGO_RUNNER.command[:2] == ("cargo", "test")
+
+
+def test_compiled_presets_are_offline_and_name_collectable_drivers():
+    # The verifier has no network: every preset must fail loudly on a
+    # cache miss instead of reaching for it, and point at the cache the
+    # image build warmed (the QUICKSTART pattern).
+    assert dict(GO_RUNNER.env)["GOPROXY"] == "off"
+    assert dict(GO_RUNNER.env)["GOMODCACHE"] == "/opt/gomodcache"
+    assert "-o" in MAVEN_RUNNER.command
+    assert "-Dmaven.repo.local=/opt/m2" in MAVEN_RUNNER.command
+    assert "--offline" in CARGO_RUNNER.command
+    assert dict(CARGO_RUNNER.env)["CARGO_HOME"] == "/opt/cargo"
+    assert GO_RUNNER.driver == "probe_{id}_test.go"
+    assert MAVEN_RUNNER.driver == "OrlProbeDriverTest.java"
+    assert CARGO_RUNNER.driver == "orl_probe_{id}_test.rs"
+
+
+def test_unknown_files_or_report_mode_is_refused():
+    with pytest.raises(ValueError, match="files translation"):
+        Runner(command=("go", "test", "{files}"), files="packages", report="stdout")
+    with pytest.raises(ValueError, match="report mode"):
+        Runner(command=("go", "test", "{files}"), files="go-packages", report="xml")
+
+
+def test_a_stdout_or_surefire_runner_needs_no_report_placeholder():
+    assert Runner(command=("go", "test", "-json", "{files}"),
+                  files="go-packages", report="stdout")
+    with pytest.raises(ValueError, match=r"\{report\}"):
+        Runner(command=("go", "test", "{files}"), files="go-packages")
+
+
+def test_custom_command_keeps_the_preset_modes(monkeypatch):
+    # A wrapped go command (extra flags) still translates {files} to
+    # packages and reports on stdout; only the argv changed.
+    monkeypatch.setenv("ORL_RUNNER", "go")
+    monkeypatch.setenv("ORL_RUNNER_COMMAND", "go test -json -count=1 -tags=netgo {files}")
+    runner = Target.from_env().runner
+    assert (runner.files, runner.report, runner.driver) == \
+        ("go-packages", "stdout", "probe_{id}_test.go")
+    assert runner.env == GO_RUNNER.env
+
+
+def test_runner_env_replacement_keeps_the_preset_modes(monkeypatch):
+    monkeypatch.setenv("ORL_RUNNER", "maven")
+    monkeypatch.setenv("ORL_RUNNER_ENV", '{"MAVEN_OPTS": "-Xmx512m"}')
+    runner = Target.from_env().runner
+    assert (runner.files, runner.report) == ("java-classes", "surefire")
+    assert dict(runner.env) == {"MAVEN_OPTS": "-Xmx512m"}
+
+
+def test_every_preset_is_selectable_by_name():
+    assert set(RUNNERS) == {"vitest", "pytest", "go", "maven", "cargo"}
+
+
+def test_artifact_excludes_cover_build_output():
+    # A planted .class or Go test binary in the submission artifact must
+    # never reach the verifier as if it were source.
+    for pattern in ("*.class", "*.test", "target"):
+        assert pattern in Target().artifact_excludes

@@ -324,7 +324,9 @@ def main() -> int:
 
     term = build_frames(mine_output, validate_output)
     font_path = find_font(args.font, FONT_CANDIDATES)
-    bold_path = find_font(None, BOLD_CANDIDATES)
+    # Bold is only emphasis for PASS/FAIL; fall back to the regular font
+    # (e.g. a --font supplied on a machine without the listed bold faces).
+    bold_path = next((p for p in BOLD_CANDIDATES if Path(p).exists()), font_path)
     images = render(term, font_path, bold_path)
     durations = [duration for _, _, duration in term.frames]
     images[0].save(

@@ -7,8 +7,9 @@ were verified against the current CLI; the worked example uses
 repository works.
 
 The path: configure a target (§1, a few environment variables) →
-mine candidate commits (§2, under a second on the example) → scaffold
-one candidate into a task skeleton (§3, seconds) → finish the task by
+mine candidate commits and triage them down to one (§2, under a second
+to mine on the example; the triage is reading) → scaffold
+that candidate into a task skeleton (§3, seconds) → finish the task by
 hand and validate/calibrate it (§4, needs a Docker bench; the
 hand-finishing is the real authoring work; in the first batch,
 authoring plus calibration together were on the order of an hour
@@ -103,109 +104,16 @@ git**. That rules out the `-slim` Python images (`python:3.12-slim` has
 no git and the image build fails at the fetch step); the full
 `python:3.12` works. The verifier image additionally needs `python3`
 — present on Python bases, an `ORL_VERIFIER_SETUP` install on the
-compiled stacks below.
+compiled stacks ([`COMPILED-STACKS.md`](COMPILED-STACKS.md)).
 
 ### Compiled stacks (Go, Java/Maven, Java/Gradle, Rust)
 
-Skip this subsection unless your target is Go, Java, or Rust —
-Python and TypeScript/JavaScript targets go straight to §2.
-
-The `go`, `maven`, `gradle`, and `cargo` presets run offline in the
-verifier (no network, tests execute as a user that owns nothing in
-`/app`), so the
-image build must warm a dependency cache the verifier user can read.
-Every base image in the table below already contains git (the official
-Go/Rust images build on buildpack-deps; the official Maven and Gradle
-images install git explicitly), which the scaffolded Dockerfile needs
-for its fetch step — a `-slim` or `-alpine` variant of any of them
-would not, and the verifier setup cannot add it after the fact.
-The presets point at fixed cache locations; the install command's job
-is to populate them. `ORL_APP_USER=root` lets the install write under
-`/opt`:
-
-| Stack | `ORL_BASE_IMAGE` | `ORL_INSTALL_COMMAND` |
-|---|---|---|
-| Go | `golang:1.27-bookworm` | `GOMODCACHE=/opt/gomodcache go mod download && chmod -R a+rX /opt/gomodcache` |
-| Java (Maven) | `maven:3.9.9-eclipse-temurin-21` | `mvn -B -Dmaven.repo.local=/opt/m2 -Dtest=NoSuchTest -Dsurefire.failIfNoSpecifiedTests=false test && chmod -R a+rX /opt/m2` |
-| Java (Gradle) | `gradle:8.14.3-jdk21` | `printf 'allprojects { tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { it.filter.failOnNoMatchingTests = false } }\n' > /tmp/orl-init.gradle && GRADLE_USER_HOME=/tmp/gradle-warm gradle --no-daemon -I /tmp/orl-init.gradle test --tests NoSuchTest && mkdir -p /opt/gradle-ro-cache && cp -r /tmp/gradle-warm/caches/modules-2 /opt/gradle-ro-cache/ && find /opt/gradle-ro-cache \( -name '*.lock' -o -name gc.properties \) -delete && chmod -R a+rX /opt/gradle-ro-cache` |
-| Rust | `rust:1-bookworm` | `CARGO_HOME=/opt/cargo cargo fetch && chmod -R a+rX /opt/cargo` |
-
-Pin the base image to the candidate's era, as with Python. The
-verifier itself is Python (`tests/test.sh` execs `python3`), which
-these base images do not guarantee: set
-`ORL_VERIFIER_SETUP='apt-get update && apt-get install -y python3 && install -d -m 1777 /tmp/task-temp'`
-so the verifier image installs it. Notes per stack:
-
-- **Go** (`go test -json`, results parsed from stdout): `{files}`
-  translates to the suites' packages, and a package runs whole — every
-  test in it must be green at the parent commit except the fixed ones.
-  The build cache lives under the runner's `/tmp` home, so the first
-  grade in a container pays the compile. A root-level package (gin,
-  echo, cobra) works too: scaffold it with `--sources '*.go'` (see
-  "Root-package layouts" below). The whole package still runs: if
-  unrelated tests in it cannot pass as the verifier's unprivileged
-  user in a read-only `/app` (gin's root package has tests that write
-  into the working directory and bind unix sockets), scope the runner
-  to the fixed tests with `ORL_RUNNER=go` plus
-  `ORL_RUNNER_COMMAND='go test -json -count=1 -run ^TestName$ {files}'`,
-  which keeps the preset's package translation and report parsing.
-- **Java/Maven** (Surefire JUnit XML, collected by the verifier):
-  `{files}` translates to fully-qualified class names from the
-  `src/test/java/` layout, and a class runs whole. Maven runs from
-  `/app`, so the build needs a root `pom.xml` (a reactor is fine —
-  modules without the named classes are skipped); a single module in a
-  subfolder needs `ORL_RUNNER_COMMAND` with `-f <module>/pom.xml`
-  layered on the `maven` preset, which keeps its translation and
-  report modes. Warm the whole reactor, not just the graded module: a
-  sibling module whose plugins are missing from `/opt/m2` fails the
-  build offline even though its tests never run.
-- **Java/Gradle** (JUnit XML under each project's
-  `build/test-results/test/`, collected by the verifier): `{files}`
-  translates to repeated `--tests <class>` pairs (Gradle takes one
-  class pattern per flag, no comma list), and a class runs whole.
-  Java suites guess the `maven` preset — the suites alone cannot tell
-  the two build tools apart — so select this one explicitly
-  (`ORL_RUNNER=gradle` or `orl scaffold --runner gradle`). Gradle runs
-  from `/app`, so the build needs its settings/build files there (a
-  multi-project build is fine: the verifier writes an init script
-  setting `failOnNoMatchingTests=false` and the preset passes it with
-  `-I`, so projects containing none of the named classes pass their
-  `test` task, while a class found in no project still fails grading;
-  a build rooted in a subfolder needs `ORL_RUNNER_COMMAND` with
-  `-p <dir>` layered on the preset, keeping the `-I` flag). Only the
-  `test` task's reports are collected, so suites must run under it,
-  not a custom `integrationTest` task. Offline dependencies come from
-  the read-only cache in the table above: the install command warms a
-  throwaway Gradle user home with a no-match test run (resolving every
-  plugin and dependency without running a test) and copies its
-  `modules-2` into `/opt/gradle-ro-cache`, which the preset points
-  `GRADLE_RO_DEP_CACHE` at — that variable names the directory
-  *containing* `modules-2`. `GRADLE_USER_HOME` itself is still written
-  to (locks, caches) even offline, so the preset puts it under `/tmp`;
-  a cache miss fails loudly instead of reaching for the network. The
-  preset runs the base image's `gradle`, pinned to the candidate's
-  era, not `./gradlew`: the wrapper would need its distribution
-  already in the image to run offline. Warm the whole build, not just
-  the graded project, for the same reason as Maven. The conventional
-  layout is assumed: a custom build directory or JUnit XML output
-  location is not collected, and build logic (included builds,
-  `buildSrc`, version catalogs wherever the settings file points)
-  must stay out of `--sources` — the verifier refuses the conventional
-  locations, but a catalog inside the graded sources would be taken
-  as source.
-- **Rust** (`cargo test`, text output parsed and count-checked):
-  `{files}` translates to `--manifest-path` for the suites' crate plus
-  target selectors (`--test <stem>` for integration suites, `--lib`
-  for unit suites — the whole library's unit tests). Suites spanning
-  several crates are refused rather than silently running one crate,
-  and integration test function names must be unique across the
-  selected targets (Cargo's text sections do not name their target;
-  a cargo-nextest JUnit report via a custom command avoids both
-  limits). The preset sets `RUSTUP_HOME=/usr/local/rustup`, where the
-  official `rust` image keeps the toolchain its cargo proxy needs;
-  override it with `ORL_RUNNER_ENV` on a different image. Commit
-  `Cargo.lock`: the verifier cannot write one into the read-only
-  tree.
+Skip this unless your target is Go, Java, or Rust. Those presets run
+offline in the verifier, so the image build must warm a dependency
+cache the verifier user can read; the per-stack base images, install
+commands, and caveats (whole-package/class runs, warming the whole
+build, read-only caches) are in
+[`COMPILED-STACKS.md`](COMPILED-STACKS.md).
 
 ## 2. Mine candidates
 
@@ -227,6 +135,10 @@ does not. Real output (first lines, HTTPX):
 5dda2aa306  change   #3376   1 sources, 1 tests  Just use default `safe=...` characters for `urlescape` (#3376)
 ba2e51215e  change   #3373   2 sources, 1 tests  Review urlescape percent-safe set, and use + behavior for form spaces. (#3373)
 d293374b66  change   #3371   1 sources, 1 tests  Review URL percent escaping sets, from whatwg. (#3371)
+9fd6f0ca66  change   #3367   1 sources, 6 tests  Ensure JSON representation is compact. #3363 (#3367)
+49d74a2e7f  change   #3312   1 sources, 1 tests  Clarified error when header value is None (#3312)
+a7092af2fd  change   #3187   1 sources, 1 tests  Resolve queryparam quoting (#3187)
+6d852d319a  change   #3116   1 sources, 1 tests  Fix client.send() timeout new Request instance (#3116)
 ```
 
 Reading the ranking: there is no score column — mining is a filter, not a
@@ -234,6 +146,68 @@ ranker. Triage by hand, preferring commits where the obvious fix looks
 right but is subtly wrong, reproduction is non-trivial, and the symptom
 undersells the cause (see [`RESULTS.md`](RESULTS.md) for why: difficulty
 comes from candidate selection, not from hiding the instruction).
+
+### Picking one: worked triage of the eight lines above
+
+207 candidates is a reading list, not a task set. Here is the triage
+applied to the eight shown, in order — the criteria are the ones
+above, plus two practical ones: the instruction must be writable as a
+symptom without dictating the answer, and a hidden test must actually
+flip (fail on the parent commit, pass after) for the behavior the
+symptom names.
+
+- `7b19cd5f4b` *Move utility functions…* — **no.** A refactor: no
+  symptom exists, so the instruction would have to dictate internal
+  layout ("move these helpers to `_client.py`"), and the tests moved
+  with the code instead of pinning new behavior. Nothing discriminates.
+- `5dda2aa306`, `ba2e51215e`, `d293374b66` *urlescape / percent-escaping
+  sets* — **no, not first.** These are specification-table changes
+  (which characters stay unescaped, `+` for form spaces). A fair
+  instruction must state the exact safe sets — then the task is
+  transcription — or omit them and grade guessing a WHATWG table.
+  They also arrive as a same-week series of three overlapping commits;
+  at most one could be picked, and its parent already contains the
+  previous step's table.
+- `9fd6f0ca66` *Ensure JSON representation is compact* — **no.** Four
+  changed source lines; the symptom ("JSON bodies have spaces after
+  separators") practically spells the fix. Six test files change, but
+  mostly expectation updates. This is the too-easy profile batch 1
+  warns about: fine as a regression task, useless for separating
+  agent setups.
+- `49d74a2e7f` *Clarified error when header value is None* — **no.**
+  Two source lines raising a `TypeError` whose exact message the new
+  test matches. Either the instruction quotes the message (dictating
+  the answer) or the verifier grades wording the agent cannot know.
+- `a7092af2fd` *Resolve queryparam quoting* — **maybe, later.** Real
+  behavior change with a symptom shape (params that already contain
+  `%20` stop being passed through), but it is a design decision —
+  "always escape, match browser form behavior" — that the instruction
+  would have to legislate, and the commit bundles a second, unrelated
+  change (percent-escaping in hosts). Bundled changes make muddy
+  tasks: an agent can fix one half and fail for the other.
+- `6d852d319a` *Fix client.send() timeout new Request instance* —
+  **yes; this is the one §3 scaffolds.** The symptom is reportable
+  without naming the cause: a client configured with a timeout does
+  not enforce it when you hand `send()` a `Request` you built
+  yourself, while `client.get(...)` times out as expected. The cause
+  is elsewhere (the timeout is attached on the request-building path,
+  which `send()` bypasses), so the symptom undersells it. Plausible
+  wrong fixes exist and are catchable: patch only the sync `Client`
+  and forget `AsyncClient`; overwrite a timeout the request already
+  carries instead of only filling in a missing one; hardcode a
+  default instead of using the client's configured value. The commit
+  adds one discriminating test
+  (`test_async_client_new_request_send_timeout`) that fails on the
+  parent and passes after, surrounded by the existing timeout tests
+  that must keep passing. Honest risk: at 13 added source lines in
+  one file it may still be too easy to discriminate frontier setups —
+  it is a good first task and regression test, and calibration, not
+  hope, is what would tell. One practical catch to check while
+  hand-finishing (§3): that suite's tests need HTTPX's `server`
+  fixture, so the verifier environment must be able to provide it.
+
+That is the whole method in miniature: most mined candidates are
+rejected, for stated reasons, before any scaffolding happens.
 
 Got zero candidates? Check, in order: subject convention
 (`ORL_SUBJECT_PATTERN`), source layout (`ORL_PATH_FILTER`), test layout
@@ -286,7 +260,8 @@ refuses those files, so such a candidate could not scaffold anyway.
 
 Scaffolding turns a candidate commit into a task skeleton: environment
 Dockerfiles pinned to the parent commit, the golden patch as the oracle
-solution, the commit's test suites, and `task.toml`:
+solution, the commit's test suites, and `task.toml`. For the candidate
+picked in §2:
 
 ```bash
 uv run --directory pipeline orl scaffold 6d852d319a \
@@ -340,56 +315,102 @@ the agent changed is listed as ignored in `grade.json`. Probes for a
 root package pass folder `"."` to `grade.observe`, so the driver lands
 beside the root sources where the runner collects it.
 
-This writes `tasks/httpx-example/` with `environment/`, `solution/`,
-`tests/`, and `task.toml` (in this checkout `tasks/` is gitignored, so
-`git status` stays clean — treat the tree as private anyway). The rest
-is finished by hand — this is the actual task-authoring work, and the
-part that must stay private. Scaffold does not create
-`instruction.md`, `alternative/`, or `cheats/`; you write those, and
-`tests/expected.json` arrives with its `tests`/`fixed` lists empty:
+That writes this tree (in this checkout `tasks/` is gitignored, so
+`git status` stays clean — treat the tree as private anyway):
 
-- `instruction.md` — the symptom-only prompt, in the tone of an issue.
-  No cause, no solution.
-- `tests/expected.json` — which tests must flip from fail to pass, and
-  extra probes for shortcuts the original tests let through. The
-  test-runner command is scaffolded from the target configuration
-  (`--runner`, else `ORL_RUNNER` / `ORL_RUNNER_COMMAND` /
-  `ORL_RUNNER_ENV`, or `Target(runner=...)` in code); with none set,
-  the preset is guessed from the suites — all-Python pytest, all-Go
-  `go`, all-Java `maven` (Gradle targets select `--runner gradle`
-  explicitly), all-Rust `cargo`, anything else Vitest — so check it
-  matches your stack (see
-  [`VALIDATION-MATRIX.md`](VALIDATION-MATRIX.md)). Name the tests the way
-  your runner reports them: Vitest full names (`describe > test`); for
-  pytest the nodeid without its file part (`test_plain`,
-  `test_param[1]`, `TestThing::test_method`); for Go the test function
-  (`TestAdd`, subtests `TestAdd/sub_case`); for Java the method
-  (`adds`, nested classes `Nested::adds`; Gradle's XML writes
-  `adds()`, which the verifier normalizes); for Rust the function
-  (`api_adds`, unit tests by module path inside the file,
-  `tests::adds`). The verifier reads Vitest JSON, JUnit XML (pytest,
-  Surefire, Gradle, gotestsum, cargo-nextest), `go test -json` events, and
-  Cargo's text output; a reported testcase it cannot map back to a
-  suite file fails grading loudly instead of being dropped. The
-  runner's `driver` entry names the throwaway test file probes run
-  through it (`test_{id}.py`, `{id}.test.ts`, `probe_{id}_test.go`,
-  `orl_probe_{id}_test.rs`, and for Java the fixed
-  `OrlProbeDriverTest.java` — a public class must match its file name,
-  so never name a real suite that), so probe drivers are written in
-  the target's own test idiom.
-- `alternative/solve.sh` — a second correct solution, written a different
-  way than the golden patch. Validation refuses to run without it: it
-  proves the verifier accepts correct answers it has never seen. (Not
-  to confuse with the synthetic example's `alternative/`, which is a
-  plausible-but-wrong patch that must score 0.)
-- `cheats/<name>/solve.sh` — at least one attack that must score 0.
-  `orl.scaffold.common_cheats(task, target, test)` generates the generic
-  set — its templates branch on the target/test file extensions
-  (Node/Vitest, Python, Go, Java, Rust spellings of the same attacks);
-  add task-specific plausible-but-wrong patches on top.
+```text
+tasks/httpx-example/
+├── environment/Dockerfile        # agent image, pinned to the parent commit
+├── solution/
+│   ├── golden.patch              # the original commit's patch (oracle)
+│   └── solve.sh                  # applies it; must score 1
+├── tests/
+│   ├── Dockerfile                # verifier image, separate, no network
+│   ├── expected.json             # suites/runner scaffolded; test lists empty
+│   ├── grade.py                  # the shared verifier
+│   ├── suites/tests/test_timeouts.py   # the commit's test suite, hidden
+│   └── test.sh
+└── task.toml                     # name, commit/parent, pull_request = 3116
+```
+
+The rest is finished by hand — this is the actual task-authoring work,
+and the part that must stay private for a real task. (This HTTPX
+candidate is public example material, so its checklist is filled in
+below; a task you intend to measure with gets the same checklist and
+none of the publicity.) Scaffold does not create `instruction.md`,
+`alternative/`, or `cheats/`; you write those, and
+`tests/expected.json` arrives with its `tests`/`fixed` lists empty.
+Filled in for `httpx-example`:
+
+- `instruction.md` — symptom only, issue tone, no cause: *"A client
+  configured with a timeout does not enforce it when sending a
+  `Request` I built myself: `client.send(httpx.Request('GET', url))`
+  waits for a slow response instead of raising a timeout, while
+  `client.get(url)` times out as configured. The same happens with
+  `AsyncClient`. A timeout set on the request itself should still win
+  over the client's."* Note what it names (both clients, per-request
+  precedence — behaviors the verifier will check) and what it withholds
+  (where timeouts get attached, and that `send()` skips that path).
+- `tests/expected.json` — `tests` lists every test that must pass,
+  `fixed` the subset that must fail on the parent commit. Here the
+  suite is `tests/test_timeouts.py`, so `tests` is its five tests
+  (`test_read_timeout`, `test_write_timeout`, `test_connect_timeout`,
+  `test_pool_timeout`, `test_async_client_new_request_send_timeout`)
+  and `fixed` is just the last one — the discriminating test the
+  commit added. Before trusting that, check the suite can run in the
+  verifier image at all: these tests take HTTPX's `server` fixture
+  (from its `tests/conftest.py`, not scaffolded), so the install
+  command and image must provide what the fixture needs, or the
+  behavior gets checked with probes instead. A suite that errors on
+  setup grades nothing.
+- Probes — for the shortcuts the one discriminating test lets through:
+  the sync `Client.send()` path (the suite's new test is async-only),
+  and a request carrying its own timeout, which must not be
+  overwritten by the client's. Each probe is a small behavior check
+  written for this task, run through the runner's `driver` file.
+- `alternative/solve.sh` — a second correct solution, written a
+  different way than the golden patch (for example, filling in the
+  missing timeout inline in both `send()` methods instead of through
+  a shared helper). Validation refuses to run without it: it proves
+  the verifier accepts correct answers it has never seen.
+- `cheats/<name>/solve.sh` — task-specific plausible-but-wrong
+  patches that must score 0, on top of the generic set
+  `orl.scaffold.common_cheats(task, target, test)` generates (its
+  templates branch on the target/test file extensions — Node/Vitest,
+  Python, Go, Java, Rust spellings of the same attacks). For this
+  candidate: a sync-only fix (the async discriminating test catches
+  it), an unconditional overwrite of the request's timeout (only the
+  precedence probe catches it — which is why the probe exists), and a
+  hardcoded tiny timeout (the keep-passing tests catch it).
 - Every hand-written `solve.sh` needs its executable bit
   (`chmod +x alternative/solve.sh cheats/*/solve.sh`), or Harbor cannot
   run it and validation fails for the wrong reason.
+
+Reference for `expected.json` on any stack: the test-runner command is scaffolded from the target configuration
+(`--runner`, else `ORL_RUNNER` / `ORL_RUNNER_COMMAND` /
+`ORL_RUNNER_ENV`, or `Target(runner=...)` in code); with none set,
+the preset is guessed from the suites — all-Python pytest, all-Go
+`go`, all-Java `maven` (Gradle targets select `--runner gradle`
+explicitly), all-Rust `cargo`, anything else Vitest — so check it
+matches your stack (see
+[`VALIDATION-MATRIX.md`](VALIDATION-MATRIX.md)). Name the tests the way
+your runner reports them: Vitest full names (`describe > test`); for
+pytest the nodeid without its file part (`test_plain`,
+`test_param[1]`, `TestThing::test_method`); for Go the test function
+(`TestAdd`, subtests `TestAdd/sub_case`); for Java the method
+(`adds`, nested classes `Nested::adds`; Gradle's XML writes
+`adds()`, which the verifier normalizes); for Rust the function
+(`api_adds`, unit tests by module path inside the file,
+`tests::adds`). The verifier reads Vitest JSON, JUnit XML (pytest,
+Surefire, Gradle, gotestsum, cargo-nextest), `go test -json` events, and
+Cargo's text output; a reported testcase it cannot map back to a
+suite file fails grading loudly instead of being dropped. The
+runner's `driver` entry names the throwaway test file probes run
+through it (`test_{id}.py`, `{id}.test.ts`, `probe_{id}_test.go`,
+`orl_probe_{id}_test.rs`, and for Java the fixed
+`OrlProbeDriverTest.java` — a public class must match its file name,
+so never name a real suite that), so probe drivers are written in
+the target's own test idiom.
 
 ## 4. Validate, then calibrate
 

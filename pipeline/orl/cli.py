@@ -27,8 +27,12 @@ def main(argv: list[str] | None = None) -> None:
     if command not in COMMANDS:
         sys.exit(f"orl: unknown command {command!r}\n\n{USAGE}")
     module = __import__(f"orl.{command.replace('-', '_')}", fromlist=["main"])
+    original = sys.argv
     sys.argv = [f"orl {command}", *rest]
-    module.main()
+    try:
+        module.main()
+    finally:
+        sys.argv = original
 
 
 if __name__ == "__main__":

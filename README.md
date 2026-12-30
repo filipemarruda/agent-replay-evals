@@ -107,6 +107,8 @@ uv run --directory pipeline orl mine <clone of the target project>
 uv run --directory pipeline orl validate <task>
 uv run --directory pipeline orl calibrate <task> --attempts 3
 uv run --directory pipeline orl report --check
+# Installed as a package instead of run from a checkout? Point ORL_REPO
+# at the task repository so validate/calibrate/report find tasks/evidence.
 ```
 
 Pointing the pipeline at a new target repository is configuration, not a

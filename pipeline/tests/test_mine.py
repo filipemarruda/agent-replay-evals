@@ -57,7 +57,9 @@ def test_python_package_layout_with_separate_tests_tree():
     assert found.sources == ["httpx/_client.py"] and found.tests == ["tests/test_client.py"]
 
 
-def test_cli_dispatches_to_mine(tmp_path, capsys):
+def test_cli_dispatches_to_mine(tmp_path, capsys, monkeypatch):
+    for var in ("ORL_PATH_FILTER", "ORL_TEST_PATTERN", "ORL_SUBJECT_PATTERN"):
+        monkeypatch.delenv(var, raising=False)
     import subprocess
     from orl import cli
     repo = tmp_path / "target"

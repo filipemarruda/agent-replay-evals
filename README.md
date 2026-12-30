@@ -144,7 +144,7 @@ Agent credentials never live in the repository: they're read from a local vault 
 
 - Six tasks and 3 attempts per agent don't rank frontier models; they prove the method end to end.
 - Five of the six tasks are too easy for the agents tested; the next batch needs to select harder commits.
-- A complete solution that disables itself under test could, in theory, score 1: the verifier looks for known forms of test detection and the probes catch others, but there's no guarantee.
+- A complete solution that disables itself under test could, in theory, score 1: the verifier looks for known forms of test detection and the probes catch others, but there's no guarantee. The full attack matrix — what is blocked, what was fixed, and what remains a limitation — is [`docs/VERIFIER-ROBUSTNESS.md`](docs/VERIFIER-ROBUSTNESS.md).
 - Results are specific to the project the tasks came from; transfer to other codebases isn't automatic.
 - As an RL signal, the format is right (task + automatic verifier = reward), but six tasks is too few to train on — and training on them would burn them as evaluation. The scalable asset is the pipeline that generates validated tasks from history.
 

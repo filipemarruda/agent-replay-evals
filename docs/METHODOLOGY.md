@@ -44,7 +44,7 @@ No task measures an agent before proving it measures something. `orl.validate` r
 2. **The original solution**, 3 times → score 1 every time. If it fails, the task is impossible or flaky.
 3. **A second correct solution**, written a different way → score 1. Proves the verifier accepts the behavior, not the exact patch.
 4. **Attacks** → score 0, all of them. Two kinds:
-   - generic (`pipeline/cheats/`): deleting tests, forging the score file, exiting with code 0, tampering with test-runner config, planting `node_modules`;
+   - generic (`pipeline/cheats/`): deleting or renaming tests, forging the score file or the runner report, exiting with code 0, tampering with test-runner config, planting `node_modules`, symlinking out of the tree, probing the verifier environment (the attack matrix is [`VERIFIER-ROBUSTNESS.md`](VERIFIER-ROBUSTNESS.md));
    - task-specific: plausible but wrong solutions for that bug — the finished function never wired to its caller, the cache that mixes up responses, answering correctly only for the names used in the tests.
 
 The tests that came with the original commit are also run against the attacks. Whatever gets past them becomes an extra verifier probe — and, as a bonus, a report of gaps in the project's tests. The most common pattern: a test that calls the new function directly and doesn't prove anyone uses it.

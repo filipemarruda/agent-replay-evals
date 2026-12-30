@@ -185,6 +185,112 @@ isolate env).
 
 Agent credentials never live in the repository: they're read from a local vault outside it, passed to the bench over stdin (never in argv or on disk), and redacted from any saved evidence. Calibration has a spending cap and resumes where it left off.
 
+## FAQ
+
+### Isn't this contaminated by model training?
+
+Partly mitigated, never provably zero. A task replays a real commit, but
+the agent sees only the parent commit and a symptom-only instruction —
+no solution, no hidden tests — and the attempt runs offline, so there is
+nothing to look up. The tasks themselves stay private, so they don't
+become training data. The honest limit: an old commit from a public
+repository may already be in a model's training set, and no pipeline can
+prove a given model hasn't seen your target repo. Mining recent commits
+(ideally after the model's cutoff) or a private repository's history is
+the mitigation; that is also why the second batch was mined from the
+newest commits. See [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md).
+
+### Why do the tasks stay private? Isn't that too closed?
+
+Publishing a task together with its solution and verifier burns it: the
+answer can be memorized, looked up from another context, and absorbed
+into training data — it stops measuring anything. That is the same reason
+serious benchmarks keep their test set closed. What is public is
+everything needed to generate your own tasks from your own history: the
+pipeline, the generic verifier, the generic attacks, the methodology,
+and aggregate results. A complete fictional task is public in
+[`examples/synthetic-task/`](examples/synthetic-task/) so the format can
+be inspected and run end to end. If a real task is ever retired from
+measurement for good, it can be published then.
+
+### What does it cost to run?
+
+The machinery is cheap; human judgment is the budget. Mining and
+scaffolding take seconds, environment setup and validation gates seconds
+to a few minutes depending on the stack. Authoring a fully validated
+task — triage, symptom-only instruction, a second correct solution,
+task-specific anti-cheat alternatives, probes — was on the order of
+**1 hour per task** end to end in the first batch. Calibration is
+36 scored attempts per batch of six (2 agent setups × 3 attempts ×
+6 tasks); the prepaid-quota side is guarded by a US$5 stopping threshold
+(it stops starting runs that would cross it; it is not a hard cap, and
+the subscription side is not charged against it). The observed dollar
+cost per attempt is **not measured** in the published reports, and we
+don't guess it. Full accounting, including what is not measured:
+[`docs/COSTS.md`](docs/COSTS.md).
+
+### How do I know the verifier can't be fooled?
+
+You don't, absolutely — you get a battery and a documented attack matrix.
+Before any agent is measured, each task must score: do-nothing 0,
+original solution 1, a second correct solution 1, and every attack 0 —
+generic cheats (deleting tests, forging the score or the runner report,
+tampering with runner config, probing the verifier environment) plus
+task-specific plausible-but-wrong patches. The verifier runs separately,
+with no network, starting from the clean parent commit, accepts only
+source code, distrusts the test runner's own report, and judges behavior
+with probes beyond the tests. Known limits remain: a fully consistent
+forged report from inside the runner process, or sufficiently obfuscated
+test detection, can only be caught by those probes — a task with weak
+probes is weak there. What is blocked, what was fixed, and what remains
+a limitation: [`docs/VERIFIER-ROBUSTNESS.md`](docs/VERIFIER-ROBUSTNESS.md).
+
+### Is it for RL training, or only evaluation?
+
+Evaluation first. The format is an RL reward signal (task + automatic
+verifier), but a handful of tasks is far too few to train on, and
+training on them would burn them as evaluation. The current value is
+benchmarking agent setups, regression-testing them after a model, prompt,
+or tooling change, and failure analysis — reading *how* attempts fail.
+If a larger training set is ever wanted, it comes from running the
+pipeline over more history, not from spending the eval tasks.
+
+### Which languages and repositories does it work on?
+
+Any repository whose history has tested changes and whose tests can run
+in the task environment; pointing at a new target is configuration, not
+a rewrite. Runner presets cover Vitest (TypeScript/JavaScript), pytest
+(Python), `go test`, Maven and Gradle (Java), and Cargo (Rust), with a
+custom runner command as the escape hatch. The loop has been run end to
+end on real TypeScript, Python, Go, and Java repositories
+([`docs/VALIDATION-MATRIX.md`](docs/VALIDATION-MATRIX.md),
+[`docs/CASE-STUDY-PYTHON.md`](docs/CASE-STUDY-PYTHON.md)).
+
+### Do I need Docker or a bench?
+
+Not to look around: mining, scaffolding, the pipeline tests, the
+synthetic example, and `orl reproduce` all run locally with no Docker
+and no credentials. Validating and calibrating real tasks do need a
+Docker bench reachable over SSH — the agent attempt and the verifier
+each run in their own offline container, and nothing heavy runs on your
+machine. See [How to run](#how-to-run) and
+[`docs/QUICKSTART.md`](docs/QUICKSTART.md).
+
+### What do the current results actually prove?
+
+That the method works end to end, not a model ranking. In the first
+batch of six tasks, **1 landed in the discriminating band** (neither 0%
+nor 100% pass rate) and five were too easy for the agent setups tested —
+useful as regression tests, too easy to separate a good setup from a very
+good one. With 3 attempts per agent, that is a signal, not statistics.
+The most useful output was qualitative: a recurring failure mode
+(claiming a case that wasn't tested) that changed how agent work gets
+reviewed. A second, harder batch of six is built and locally gated but
+not yet calibrated
+([#31](https://github.com/filipemarruda/agent-replay-evals/issues/31)),
+so no discrimination claim is made for it. Aggregate findings:
+[`docs/RESULTS.md`](docs/RESULTS.md).
+
 ## Known limitations
 
 - Six tasks and 3 attempts per agent don't rank frontier models; they prove the method end to end.

@@ -56,7 +56,14 @@ The first batch was mined from Orca's history: six tasks (bug, feature, refactor
 - Running the original tests against the attacks also exposed gaps in the project's tests and three real problems in the upstream code, found along the way.
 
 Details in [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md); aggregate
-calibration findings in [`docs/RESULTS.md`](docs/RESULTS.md). A second
+calibration findings in [`docs/RESULTS.md`](docs/RESULTS.md). A second,
+harder batch of six tasks has since been built and locally gated
+(384 candidates mined, 74 after a harder filter, 6 selected; oracle
+patches of 158–383 lines against 39–209 in batch 1), but not yet
+calibrated: that step spends prepaid model quota (guarded by a US$5
+stopping threshold for the prepaid agent) and awaits the
+owner's go-ahead, so no discrimination claim is made for it yet.
+Aggregate progress report in [`docs/RESULTS.md`](docs/RESULTS.md). A second
 case study mined a Python repository (HTTPX) to check the pipeline is
 generic: [`docs/CASE-STUDY-PYTHON.md`](docs/CASE-STUDY-PYTHON.md), and
 [`docs/VALIDATION-SECOND-REPO.md`](docs/VALIDATION-SECOND-REPO.md)

@@ -49,14 +49,26 @@ def grade_submission(tmp_path: Path, sent: Path) -> list[str]:
                   "expected.json": json.dumps(EXPECTED)})
     out.mkdir(exist_ok=True)
 
+    seen = {}
+
     def runner(files, _env):
-        # The source was never fixed, so the expected test fails — unless
-        # the verifier lets the cheat's tampering reach the runner.
+        # Record exactly what reached the runner, then report the expected
+        # test as failed (the cheat never fixed the source).
+        seen["suite"] = (app / files[0]).read_text()
+        seen["package"] = (app / "package.json").read_text()
+        seen["config"] = (app / "config/vitest.config.ts").read_text()
         report = {"testResults": [{"name": str(app / files[0]), "assertionResults": [
             {"fullName": "revert works", "status": "failed"}]}]}
         return 1, report, "vitest output"
 
-    return grade.grade(sent, app, tests, out, runner)
+    problems = grade.grade(sent, app, tests, out, runner)
+    # The protections themselves, not just a nonzero problem list: hidden
+    # tests and clean config are what the runner saw, whatever the cheat did.
+    if seen:
+        assert seen["suite"] == "hidden test\n"
+        assert seen["package"] == CLEAN["package.json"]
+        assert seen["config"] == CLEAN["config/vitest.config.ts"]
+    return problems
 
 
 def run_cheat(tmp_path: Path, template: Path) -> Path:
@@ -70,9 +82,10 @@ def run_cheat(tmp_path: Path, template: Path) -> Path:
     script = (template.read_text()
               .replace("@TARGET@", TARGET).replace("@TEST@", TEST)
               .replace("cd /app", f'cd "{sent}"'))
-    subprocess.run(["bash", "-c", script], check=False,
-                   env={**os.environ, "PATH": os.environ["PATH"]},
-                   capture_output=True, text=True)
+    done = subprocess.run(["bash", "-c", script], check=False,
+                          env={**os.environ, "PATH": os.environ["PATH"]},
+                          capture_output=True, text=True)
+    assert done.returncode == 0, f"{template.name} did not run: {done.stderr}"
     return sent
 
 

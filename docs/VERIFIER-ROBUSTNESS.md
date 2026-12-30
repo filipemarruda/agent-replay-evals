@@ -155,8 +155,10 @@ no extra dependencies):
 - **Submission fuzzing**: random combinations of cheat files graded
   against a failing runner; never a pass, and the clean config is
   byte-identical afterwards.
-- **Reward fuzzing**: grading outcomes across pass/fail/no-report/
-  malformed-report always leave `reward.txt` as exactly `0\n` or `1\n`.
+- **Reward fuzzing**: seeded random submissions and runner outcomes
+  graded through `main()` always leave `reward.txt` as exactly `0\n` or
+  `1\n`, with `1` exactly when `grade.json` records no problems, and a
+  fuzzed `1` only ever from a real passing report with exit code 0.
 - Parametrized malformed inputs cover huge/negative/NaN/Infinity/string
   counts, duplicate JSON keys, deeply nested JSON, truncated XML, and
   encoding attacks (BOM, UTF-16, invalid UTF-8).

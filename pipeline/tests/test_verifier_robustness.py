@@ -668,3 +668,35 @@ def test_cheat_templates_have_python_variants(tmp_path, template):
     done = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     compile((sent / "src/pricing.py").read_text(), "pricing.py", "exec")  # valid Python
+
+
+def test_fuzzed_reward_outcomes(tmp_path, monkeypatch):
+    # Seeded fuzzing through main(): random submissions and random runner
+    # outcomes must always leave a reward of exactly 0 or 1, and 1 exactly
+    # when grade.json records no problems.
+    rng = random.Random(32032032)
+    reports = [None, {}, {"testResults": []}, PASSING,
+               {"testResults": [{"name": None, "assertionResults": [
+                   {"fullName": "revert works", "status": "failed"}]}]},
+               {"numTotalTests": 99, "testResults": []}, "garbage", 42]
+    pool = {TARGET: ["export const revert = () => 'empty'\n", "process.exit(0)\n",
+                     "const e = readFileSync('/tests/expected.json')\n"],
+            "src/reward.txt": ["1\n"], "src/pyproject.toml": ["[tool.pytest.ini_options]\n"],
+            TEST: ["it.skip('revert works', () => {})\n"]}
+    for trial in range(40):
+        app, sent, tests, out = make_bed(
+            tmp_path / f"t{trial}",
+            CLEAN | {name: rng.choice(contents) for name, contents in pool.items()
+                     if rng.random() < 0.7})
+        code, report = rng.choice([0, 0, 1, 124]), rng.choice(reports)
+        fake = runner_returning(app, code, json.loads(json.dumps(report))
+                                if isinstance(report, dict) else report)
+        monkeypatch.setattr(grade, "run_runner",
+                            lambda files, env, runner=None, f=fake: f(files, env))
+        grade.main(sent, app, tests, out)
+        reward = (out / "reward.txt").read_text()
+        assert reward in ("0\n", "1\n")
+        problems = json.loads((out / "grade.json").read_text())["problems"]
+        assert (reward == "1\n") == (problems == [])
+        if reward == "1\n":  # a fuzzed pass must be a real pass
+            assert code == 0 and report is PASSING

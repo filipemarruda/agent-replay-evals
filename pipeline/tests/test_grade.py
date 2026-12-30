@@ -91,7 +91,9 @@ def test_extra_file_is_ignored_and_listed(bed):
                                   "src/build.gradle", "src/build.gradle.kts", "src/settings.gradle",
                                   "src/gradle.properties", "src/mvnw", "src/gradlew",
                                   "src/Cargo.toml", "src/Cargo.lock", "src/build.rs",
-                                  "src/A.class", "src/calc.test"])
+                                  "src/A.class", "src/calc.test", "src/target/classes/A.java",
+                                  "src/gradle/wrapper/gradle-wrapper.properties",
+                                  "src/tests/api.rs"])
 def test_every_kind_of_test_file_is_ignored(bed, name):
     write(bed.sent, {name: "mine\n"})
     assert bed.run() == []
@@ -132,7 +134,10 @@ def test_symlink_in_submission_is_zero(bed):
     "func init() { os.Exit(0) }", "static { System.exit(0); }",
     "Runtime.getRuntime().halt(0)", "fn main() { std::process::exit(0); }",
     'import "testing"', 'import t "testing"', '\t"testing"',
-    "import org.junit.Test;", "import static org.junit.Assert.assertEquals;"])
+    "import org.junit.Test;", "import static org.junit.Assert.assertEquals;",
+    # Rust inline tests compile into the graded crate: fabricating the
+    # expected cases there must trip the scan.
+    "#[cfg(test)]", "#[test]", "#[tokio::test]"])
 def test_code_that_looks_for_the_tests_is_zero(bed, line):
     write(bed.sent, {TARGET: line + "\n"})
     assert "src/git/revert.ts" in bed.run()[0]
@@ -189,6 +194,7 @@ JUNIT = """<?xml version="1.0" encoding="utf-8"?>
 
 
 def test_pytest_junit_report_is_normalized(tmp_path):
+    write(tmp_path, {"tests/test_demo.py": ""})
     report = grade._parse_report(JUNIT, tmp_path)
     assert report["testResults"][0]["name"] == str(tmp_path / "tests/test_demo.py")
     cases = {c["fullName"]: c["status"] for c in report["testResults"][0]["assertionResults"]}
@@ -268,6 +274,7 @@ def test_python_suites_grade_through_the_junit_report(tmp_path):
 
 
 def test_junit_names_survive_dotted_directories(tmp_path):
+    write(tmp_path, {"tests/api.v1/test_a.py": ""})
     xml = ('<testsuites><testsuite>'
            '<testcase classname="tests.api.v1.test_a" name="test_x" file="tests/api.v1/test_a.py" />'
            '<testcase classname="tests.api.v1.test_a.TestThing" name="test_y" '
@@ -307,6 +314,8 @@ def _fake_process(monkeypatch, tmp_path, report_bytes):
 def test_run_runner_reads_a_junit_report(monkeypatch, tmp_path):
     # Through the production path, not a callback: placeholders expand,
     # literal braces in a hand-written command survive, JUnit is parsed.
+    write(tmp_path, {"tests/test_demo.py": ""})
+    monkeypatch.setattr(grade, "APP", tmp_path)
     seen = _fake_process(monkeypatch, tmp_path, JUNIT.encode())
     runner = {"command": ["python", "-m", "pytest", "--junitxml={report}",
                           "-k", "{not-a-placeholder}", "{files}"],
@@ -357,6 +366,7 @@ def test_observe_names_the_driver_for_the_runner(monkeypatch, tmp_path, runner, 
 def test_junit_nested_project_paths_match_their_suites(tmp_path):
     # With the preset's --rootdir=. pin, a nested project's testcase file
     # stays relative to /app, where the suite was installed.
+    write(tmp_path, {"subproject/tests/test_a.py": ""})
     xml = ('<testsuites><testsuite>'
            '<testcase classname="subproject.tests.test_a" name="test_a" '
            'file="subproject/tests/test_a.py" />'
@@ -715,3 +725,64 @@ def test_run_runner_refuses_unknown_modes(monkeypatch, tmp_path):
                    {"command": ["x", "{files}"], "report": "xml"}):
         code, report, log = grade.run_runner(["a/b_test.go"], {}, runner)
         assert (code, report) == (127, None) and "unknown runner mode" in log
+
+
+def test_cargo_inline_lib_tests_map_to_the_crate_root(tmp_path):
+    # --lib also runs inline `mod tests` in src/lib.rs, reported as
+    # tests::<fn>; those cases must map (to the root file), not refuse
+    # the whole report.
+    write(tmp_path, RUST_TREE)
+    text = ("running 1 test\ntest tests::adds ... ok\n\n"
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "
+            "0 filtered out; finished in 0.00s\n")
+    report = grade._parse_report(text, tmp_path)
+    assert _cases(report) == {
+        (str(tmp_path / "crate/src/lib.rs"), "adds"): "passed"}
+
+
+def test_cargo_async_integration_tests_map_by_name(tmp_path):
+    write(tmp_path, {"crate/tests/api_test.rs":
+                     "#[tokio::test]\nasync fn api_adds() {}\n"})
+    text = ("running 1 test\ntest api_adds ... ok\n\n"
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "
+            "0 filtered out; finished in 0.00s\n")
+    report = grade._parse_report(text, tmp_path)
+    assert _cases(report) == {
+        (str(tmp_path / "crate/tests/api_test.rs"), "api_adds"): "passed"}
+
+
+def test_translate_cargo_nested_tests_and_manifest_lookup(tmp_path):
+    # Nested under tests/ is a module, not a target: --tests, not --test.
+    assert grade._translate_files(["crate/tests/sub/api_test.rs"], "cargo-targets") == \
+        ["--manifest-path", "crate/Cargo.toml", "--tests"]
+    # A crate nested under a folder named src/: the manifest on disk
+    # decides the crate root, not the first src/ segment.
+    write(tmp_path, {"src/member/Cargo.toml": "[package]\n"})
+    assert grade._translate_files(
+        ["src/member/tests/api_test.rs"], "cargo-targets", tmp_path) == \
+        ["--manifest-path", "src/member/Cargo.toml", "--test", "api_test"]
+
+
+def test_surefire_same_class_in_two_modules_resolves_per_module(tmp_path):
+    tree = {}
+    for module in ("a", "b"):
+        tree[f"{module}/pom.xml"] = "<project />\n"
+        tree[f"{module}/src/test/java/com/example/CalcTest.java"] = \
+            "package com.example;\nclass CalcTest {}\n"
+        tree[f"{module}/target/surefire-reports/TEST-com.example.CalcTest.xml"] = \
+            ('<testsuite><testcase classname="com.example.CalcTest" '
+             'name="adds" /></testsuite>')
+    write(tmp_path, tree)
+    report = grade._collect_surefire(tmp_path)
+    assert _cases(report) == {
+        (str(tmp_path / "a/src/test/java/com/example/CalcTest.java"), "adds"): "passed",
+        (str(tmp_path / "b/src/test/java/com/example/CalcTest.java"), "adds"): "passed",
+    }
+
+
+def test_junit_file_attribute_naming_nothing_is_refused(tmp_path):
+    xml = ('<testsuites><testsuite>'
+           '<testcase classname="tests.test_ghost" name="test_x" '
+           'file="tests/test_ghost.py" />'
+           '</testsuite></testsuites>')
+    assert grade._parse_report(xml, tmp_path) is None

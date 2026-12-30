@@ -392,6 +392,7 @@ def test_forged_or_malformed_junit_is_refused(text, tmp_path):
 
 
 def test_junit_doctype_inside_failure_text_is_data(tmp_path):
+    (tmp_path / "t.py").write_text("")
     cases = ('<testcase classname="t" name="test_x" file="t.py">'
              "<failure><![CDATA[expected <!DOCTYPE html>]]></failure></testcase>")
     report = grade._parse_report(_junit('tests="1" failures="1"', cases), tmp_path)
@@ -400,6 +401,7 @@ def test_junit_doctype_inside_failure_text_is_data(tmp_path):
 
 
 def test_junit_honest_counts_pass(tmp_path):
+    (tmp_path / "t.py").write_text("")
     report = grade._parse_report(_junit('tests="1" failures="0" errors="0" skipped="0"'), tmp_path)
     assert report["testResults"][0]["assertionResults"][0]["status"] == "passed"
 
@@ -648,6 +650,7 @@ def test_accessible_tests_folder_fails_closed(tmp_path, monkeypatch):
 
 
 def test_doctype_scan_survives_many_comments(tmp_path):
+    (tmp_path / "t.py").write_text("")
     comments = "<!-- x -->" * 20000
     assert grade._parse_report(comments + "<!DOCTYPE testsuites>" + _junit(), tmp_path) is None
     report = grade._parse_report(comments + _junit(), tmp_path)
@@ -703,6 +706,7 @@ def test_fuzzed_reward_outcomes(tmp_path, monkeypatch):
 
 
 def test_deeply_nested_junit_counts(tmp_path):
+    (tmp_path / "t.py").write_text("")
     depth = 2000
     text = ("<testsuites>" + '<testsuite tests="1" failures="0">' * depth
             + '<testcase classname="t" name="test_x" file="t.py" />'

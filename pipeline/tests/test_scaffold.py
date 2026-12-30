@@ -163,6 +163,12 @@ def test_common_cheats_point_at_the_task(tmp_path):
     scaffold.common_cheats(tmp_path, "src/a.ts", "src/a.test.ts")
     scripts = {p.parent.name: p.read_text() for p in tmp_path.glob("cheats/*/solve.sh")}
     assert "rm src/a.test.ts" in scripts["delete-tests"] and "src/a.ts" in scripts["exit-zero"]
+    # Paths are shell-quoted: a filename with metacharacters from the
+    # target repository must not execute when a generated cheat runs.
+    scaffold.common_cheats(tmp_path / "evil", "src/$(touch pwned).ts", "src/a.test.ts")
+    evil = {p.parent.name: p.read_text()
+            for p in (tmp_path / "evil").glob("cheats/*/solve.sh")}
+    assert "'src/$(touch pwned).ts'" in evil["exit-zero"]
     # No placeholder survives substitution (@Test in the Java branch of
     # skip-tests is JUnit, not a placeholder).
     assert not any("@TARGET@" in text or "@TEST@" in text for text in scripts.values())

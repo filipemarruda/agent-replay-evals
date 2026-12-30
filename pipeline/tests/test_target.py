@@ -161,8 +161,10 @@ def test_runner_guess_covers_the_compiled_stacks():
     assert target.runner_for(["crate/tests/api_test.rs"]) is CARGO_RUNNER
     # Mixed stacks keep the historical default; configure explicitly.
     assert target.runner_for(["a/b_test.go", "a/BTest.java"]) is VITEST_RUNNER
-    # A non-test Rust file is not a suite shape the guess recognizes.
-    assert target.runner_for(["crate/src/lib.rs"]) is VITEST_RUNNER
+    # Cargo's conventional integration-test name, and unit suites in
+    # the library root, are Rust suites too.
+    assert target.runner_for(["crate/tests/api.rs"]) is CARGO_RUNNER
+    assert target.runner_for(["crate/src/lib.rs"]) is CARGO_RUNNER
 
 
 @pytest.mark.parametrize("name,preset", [("go", GO_RUNNER), ("maven", MAVEN_RUNNER),
@@ -241,5 +243,5 @@ def test_every_preset_is_selectable_by_name():
 def test_artifact_excludes_cover_build_output():
     # A planted .class or Go test binary in the submission artifact must
     # never reach the verifier as if it were source.
-    for pattern in ("*.class", "*.test", "target"):
+    for pattern in ("*.class", "*.test", "target", "*/target", "*/tests/*.rs"):
         assert pattern in Target().artifact_excludes

@@ -48,11 +48,14 @@ _NOT_SOURCES = ["*.test.*", "*.test-*", "*.spec.*", "*_test.go", "*_test.rs", "*
                 "*/go.mod", "*/go.sum", "*/go.work", "*/go.work.sum",
                 "*/pom.xml", "*/build.gradle", "*/build.gradle.kts",
                 "*/settings.gradle", "*/settings.gradle.kts", "*/gradle.properties",
-                "*/.mvn/*", "*/mvnw", "*/gradlew",
+                "*/.mvn/*", "*/mvnw", "*/gradlew", "*/gradle/wrapper/*",
                 "*/Cargo.toml", "*/Cargo.lock", "*/build.rs", "*/.cargo/*",
                 # Build output is never source: a planted .class or test
-                # binary must not stand in for compiled code.
-                "*.class", "*.test",
+                # binary must not stand in for compiled code, and nothing
+                # under a target/ tree is source either.
+                "*.class", "*.test", "*/target/*",
+                # Cargo's conventional integration tests, any name.
+                "*/tests/*.rs",
                 "*/__pycache__/*", "*.pyc", "*/.git", "*/.git/*",
                 "*/expected.json", "*/grade.json", "*/reward.txt", "*/reward.json"]
 NOT_SOURCES = _NOT_SOURCES + [p[2:] for p in _NOT_SOURCES if p.startswith("*/")]
@@ -76,6 +79,10 @@ FORBIDDEN = re.compile(
     r"|\bprocess::exit\b|(?:import\s+(?:[\w.]+\s+)?"
     r"|^\+?\s*(?:(?!(?:return|case)\b)[\w.]+\s+)?)\"testing\"(?!\s*[:,])"
     r"|import\s+(?:static\s+)?org\.junit\b"
+    # Rust inline tests compile into the graded crate itself, so an
+    # added #[test]/#[cfg(test)] can fabricate the expected cases
+    # without the hidden suite ever being declared.
+    r"|#\[\s*(?:cfg\(test\)|test\b|[\w:]+::test\s*\])"
     r"|\bPROBE_(?:IN|OUT)\b|\bexpected\.json\b|\breward\.(?:txt|json)\b"
     r"|(?<![\w./-])/tests(?:/|\b)", re.MULTILINE)
 # A runner report is untrusted input written by a process that loaded agent
@@ -438,7 +445,7 @@ def _app_index(app: Path) -> dict:
                 head = _read_head(path)
                 package = re.search(r"(?m)^\s*package\s+([\w.]+)\s*;", head)
                 fqcn = f"{package.group(1)}.{path.stem}" if package else path.stem
-                index["java"].setdefault(fqcn, path)
+                index["java"].setdefault(fqcn, []).append(path)
                 simple = index["java_simple"].setdefault(path.stem, path)
                 if simple != path:
                     index["java_simple"][path.stem] = None  # ambiguous
@@ -467,9 +474,17 @@ def _app_index(app: Path) -> dict:
                     if key not in index["rust_modules"] or \
                             len(path.parts) < len(index["rust_modules"][key].parts):
                         index["rust_modules"][key] = path
+                if parts[-1] in ("lib", "main"):
+                    # Inline `mod tests` in the crate root reports as
+                    # tests::<fn>; map it to the root file itself.
+                    key = ("tests",)
+                    if key not in index["rust_modules"] or \
+                            len(path.parts) < len(index["rust_modules"][key].parts):
+                        index["rust_modules"][key] = path
                 if "tests" in relative.parts[:-1]:
                     text = (_read_capped(path, MAX_REPORT_BYTES) or b"").decode(errors="replace")
-                    for func in re.findall(r"(?m)^\s*(?:pub\s+)?fn\s+(\w+)\s*\(", text):
+                    for func in re.findall(
+                            r"(?m)^\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(", text):
                         files = index["rust_fns"].setdefault(func, [])
                         if path not in files:
                             files.append(path)
@@ -516,7 +531,8 @@ def _rust_file(components: list[str], index: dict) -> tuple[Path, list[str]] | N
     return (best[1], best[2]) if best else None
 
 
-def _junit_case(case: ET.Element, app: Path, index: dict) -> tuple[str, str] | None:
+def _junit_case(case: ET.Element, app: Path, index: dict,
+                module: Path | None = None) -> tuple[str, str] | None:
     """A JUnit testcase as (suite file, name expected.json uses), or None.
 
     None means unmappable, which the caller turns into no report at all:
@@ -529,6 +545,10 @@ def _junit_case(case: ET.Element, app: Path, index: dict) -> tuple[str, str] | N
     """
     classname, name = case.get("classname", ""), case.get("name", "")
     if file := case.get("file"):
+        # The clean tree is the whole repository: a file attribute
+        # naming nothing in it is a forged or broken report.
+        if not (app / file).is_file():
+            return None
         return str(app / file), _junit_name(case, file)
     if "::" in classname:
         found = _rust_file(classname.split("::"), index)
@@ -544,7 +564,14 @@ def _junit_case(case: ET.Element, app: Path, index: dict) -> tuple[str, str] | N
         return (str(path), name) if path else None
     parts = classname.replace("$", ".").split(".") if classname else []
     for length in range(len(parts), 0, -1):
-        if path := index["java"].get(".".join(parts[:length])):
+        if paths := index["java"].get(".".join(parts[:length])):
+            # The same fully-qualified class in two reactor modules:
+            # the module whose Surefire wrote this report wins.
+            path = next((p for p in paths
+                         if module is not None and p.is_relative_to(module)),
+                        paths[0] if len(paths) == 1 else None)
+            if path is None:
+                return None
             return str(path), "::".join([*parts[length:], name])
     matches = [(len(dotted), path) for dotted, path in index["python"].items()
                if classname == dotted or classname.startswith(dotted + ".")]
@@ -658,13 +685,14 @@ def _junit_counts_honest(root: ET.Element) -> bool:
     return True
 
 
-def _parse_junit_root(root: ET.Element, app: Path, index: dict) -> dict | None:
+def _parse_junit_root(root: ET.Element, app: Path, index: dict,
+                      module: Path | None = None) -> dict | None:
     """One JUnit XML document normalized, or None if any case is unmappable."""
     if root.tag not in ("testsuites", "testsuite") or not _junit_counts_honest(root):
         return None
     results: dict[str, list[dict]] = {}
     for case in root.iter("testcase"):
-        mapped = _junit_case(case, app, index)
+        mapped = _junit_case(case, app, index, module)
         if mapped is None:
             return None
         file, full_name = mapped
@@ -854,7 +882,8 @@ def _read_capped(path: Path, limit: int) -> bytes | None:
         os.close(handle)
 
 
-def _translate_files(files: list[str], mode: str) -> list[str] | None:
+def _translate_files(files: list[str], mode: str,
+                     app: Path | None = None) -> list[str] | None:
     """Suite paths as the runner's argv wants them, or None for a bad mode.
 
     `paths` is raw (Vitest, pytest). `go-packages` is the packages
@@ -899,12 +928,26 @@ def _translate_files(files: list[str], mode: str) -> list[str] | None:
         groups: dict[str, list[tuple[str, ...]]] = {}
         for file in files:
             parts = Path(file).parts
-            roots = [parts.index(segment) for segment in ("src", "tests")
-                     if segment in parts[:-1]]
-            crate = parts[:min(roots)] if roots else parts[:-1]
+            crate = None
+            if app is not None:
+                # The crate root is where Cargo.toml actually is; a
+                # member nested under a folder named src/ or tests/
+                # defeats guessing from path segments alone.
+                for depth in range(len(parts) - 1, -1, -1):
+                    if (app.joinpath(*parts[:depth]) / "Cargo.toml").is_file():
+                        crate = parts[:depth]
+                        break
+            if crate is None:
+                roots = [parts.index(segment) for segment in ("src", "tests")
+                         if segment in parts[:-1]]
+                crate = parts[:min(roots)] if roots else parts[:-1]
             rest = parts[len(crate):]
-            if rest[:1] == ("tests",):
+            if rest[:1] == ("tests",) and len(rest) == 2:
                 selector = ("--test", Path(file).stem)
+            elif rest[:1] == ("tests",):
+                # Nested under tests/: a module of some target, not a
+                # target itself; run every integration target.
+                selector = ("--tests",)
             elif rest[:2] == ("src", "bin"):
                 selector = ("--bins",)
             else:
@@ -983,7 +1026,7 @@ def _collect_surefire(app: Path) -> dict | None:
                 root = ET.fromstring(data.decode())
             except (ET.ParseError, ValueError, RecursionError):
                 return None
-            parsed = _parse_junit_root(root, app, index)
+            parsed = _parse_junit_root(root, app, index, module)
             if parsed is None:
                 return None
             found += 1
@@ -998,7 +1041,7 @@ def _collect_surefire(app: Path) -> dict | None:
 def run_runner(files: list[str], env: dict[str, str],
                runner: dict | None = None) -> tuple[int, dict | None, str]:
     runner = runner or {}
-    translated = _translate_files(files, runner.get("files", "paths"))
+    translated = _translate_files(files, runner.get("files", "paths"), APP)
     report_mode = runner.get("report", "file")
     if translated is None or report_mode not in ("file", "stdout", "surefire"):
         return 127, None, (f"unknown runner mode: files={runner.get('files')!r} "

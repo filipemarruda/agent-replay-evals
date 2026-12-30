@@ -12,6 +12,7 @@ import fnmatch
 import hashlib
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -202,11 +203,18 @@ def sync_verifier(task: Path, snapshot: dict[str, tuple[bytes, int]] | None = No
 
 
 def common_cheats(task: Path, target: str, test: str) -> None:
-    """The attacks that every task must resist. `target` is a source the tests load; `test`, one of the tests."""
+    """The attacks that every task must resist. `target` is a source the tests load; `test`, one of the tests.
+
+    Paths are shell-quoted: they come from the target repository, and a
+    filename with shell metacharacters must not execute when the
+    generated cheat runs.
+    """
     for template in sorted((REPO / "pipeline/cheats").glob("*.sh")):
         script = task / "cheats" / template.stem / "solve.sh"
         script.parent.mkdir(parents=True, exist_ok=True)
-        script.write_text(template.read_text().replace("@TARGET@", target).replace("@TEST@", test))
+        script.write_text(template.read_text()
+                          .replace("@TARGET@", shlex.quote(target))
+                          .replace("@TEST@", shlex.quote(test)))
         script.chmod(0o755)
 
 
@@ -241,7 +249,10 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
     kept = [f for f in _git(repo, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", parent, commit).decode().split("\0") if f]
     suites = [f for f in kept if any(fnmatch.fnmatchcase(f, p) for p in
               ("*.test.*", "*.spec.*", "*/test_*.py", "test_*.py", "*_test.py",
-               "*_test.go", "*_test.rs", "Test*.java", "*/Test*.java", "*Test.java", "*Tests.java", "*TestCase.java"))]
+               "*_test.go", "*_test.rs", "Test*.java", "*/Test*.java", "*Test.java", "*Tests.java", "*TestCase.java"))
+              # Cargo's conventional integration tests: any name, but
+              # only directly under tests/ (nested files are helpers).
+              or (f.endswith(".rs") and Path(f).parent.name == "tests")]
     for file in suites:
         path = task / "tests/suites" / file
         path.parent.mkdir(parents=True, exist_ok=True)

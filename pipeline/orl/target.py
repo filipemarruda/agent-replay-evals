@@ -192,8 +192,8 @@ class Target:
     verifier_setup: str = "install -d -m 1777 /tmp/task-temp"
     artifact_excludes: tuple[str, ...] = (
         "node_modules", "__pycache__", "*.test.*", "*.spec.*", "test_*.py", "*_test.py",
-        "*_test.go", "*_test.rs", "Test*.java", "*/Test*.java", "*Test.java", "*Tests.java", "*TestCase.java",
-        "*.class", "*.test", "target")
+        "*_test.go", "*_test.rs", "*/tests/*.rs", "Test*.java", "*/Test*.java", "*Test.java", "*Tests.java", "*TestCase.java",
+        "*.class", "*.test", "target", "*/target")
     # None: guess from the scaffolded suites (see runner_for).
     runner: Runner | None = None
 
@@ -212,7 +212,7 @@ class Target:
             return GO_RUNNER
         if suites and all(suite.endswith(".java") for suite in suites):
             return MAVEN_RUNNER
-        if suites and all(suite.endswith("_test.rs") for suite in suites):
+        if suites and all(suite.endswith(".rs") for suite in suites):
             return CARGO_RUNNER
         return VITEST_RUNNER
 

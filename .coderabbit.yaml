@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+tone_instructions: "Be concise and direct. Prioritize correctness over style; skip nitpicks."
+reviews:
+  profile: assertive
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: true
+  path_filters:
+    - "!**/uv.lock"
+    - "!examples/**"
+  path_instructions:
+    - path: "pipeline/**"
+      instructions: |
+        This is the core pipeline that builds and validates eval tasks for
+        coding agents. Focus on correctness: verifier soundness (a wrong
+        patch must not pass), anti-cheat coverage, calibration/validation
+        logic, error handling, and test quality. Flag changes that weaken
+        validation gates or make tests assert less than they claim.
+    - path: "docs/**"
+      instructions: |
+        Documentation only. Flag factual errors or broken links; do not
+        nitpick wording or formatting.
+    - path: "**/*.md"
+      instructions: |
+        Documentation only. Flag factual errors or broken links; do not
+        nitpick wording or formatting.
+  auto_review:
+    enabled: true
+    drafts: false
+    incremental_reviews: true
+chat:
+  auto_reply: true

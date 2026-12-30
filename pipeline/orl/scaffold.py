@@ -360,7 +360,10 @@ def _show_many(repo: Path, commit: str, files: list[str]) -> dict[str, bytes]:
                             input=request, capture_output=True, check=True)
     out, contents, at = result.stdout, {}, 0
     for file in files:
-        header, _, rest = out[at:].partition(b"\n")
+        # Slice only the header: partition on out[at:] would copy all
+        # remaining output per suite (quadratic bytes copied).
+        end = out.find(b"\n", at)
+        header = out[at:end] if end != -1 else out[at:]
         fields = header.rsplit(b" ", 2)
         if len(fields) != 3 or not fields[2].isdigit():
             raise ValueError(f"cannot read {file} at {commit}: {header.decode(errors='replace')}")

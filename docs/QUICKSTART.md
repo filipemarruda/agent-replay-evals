@@ -6,6 +6,18 @@ were verified against the current CLI; the worked example uses
 [`CASE-STUDY-PYTHON.md`](CASE-STUDY-PYTHON.md) for why), but any git
 repository works.
 
+The path: configure a target (§1, a few environment variables) →
+mine candidate commits (§2, under a second on the example) → scaffold
+one candidate into a task skeleton (§3, seconds) → finish the task by
+hand and validate/calibrate it (§4, needs a Docker bench; the
+hand-finishing is the real authoring work; in the first batch,
+authoring plus calibration together were on the order of an hour
+per task, authoring alone not measured separately — see
+[`COSTS.md`](COSTS.md)). Steps
+§1–§3 need no Docker and no credentials. New to the vocabulary?
+The README's "Start here" defines candidate, scaffold, oracle,
+verifier, calibration, and bench.
+
 ## 0. Prerequisites
 
 - [`uv`](https://docs.astral.sh/uv/), git, and Python 3.12+ (if your
@@ -32,8 +44,10 @@ cd agent-replay-evals
 uv run --directory pipeline pytest -q      # sanity: pipeline tests pass
 ```
 
-The sanity run is the slowest step here: ~660 tests, about a minute
-(the first run also downloads the test dependencies). Everything after
+The sanity run is optional — it checks this pipeline, not your
+target — and it is the slowest step here: ~660 tests, about a minute
+(the first run also downloads the test dependencies). Skip it and go
+straight to §1 if you just want to see candidates; everything after
 it is sub-second to a few seconds until validation.
 
 ## 1. Configure the target
@@ -90,6 +104,9 @@ no git and the image build fails at the fetch step); the full
 compiled stacks below.
 
 ### Compiled stacks (Go, Java/Maven, Java/Gradle, Rust)
+
+Skip this subsection unless your target is Go, Java, or Rust —
+Python and TypeScript/JavaScript targets go straight to §2.
 
 The `go`, `maven`, `gradle`, and `cargo` presets run offline in the
 verifier (no network, tests execute as a user that owns nothing in
@@ -360,7 +377,9 @@ part that must stay private. Scaffold does not create
   the target's own test idiom.
 - `alternative/solve.sh` — a second correct solution, written a different
   way than the golden patch. Validation refuses to run without it: it
-  proves the verifier accepts correct answers it has never seen.
+  proves the verifier accepts correct answers it has never seen. (Not
+  to confuse with the synthetic example's `alternative/`, which is a
+  plausible-but-wrong patch that must score 0.)
 - `cheats/<name>/solve.sh` — at least one attack that must score 0.
   `orl.scaffold.common_cheats(task, target, test)` generates the generic
   set — its templates branch on the target/test file extensions
@@ -386,8 +405,12 @@ fresh public clone's workflow.)
 
 Validation runs the battery from the README: do-nothing must score 0,
 the oracle and a second correct solution must score 1, and every
-anti-cheat alternative must be rejected. Only then does calibration
-against real agents mean anything.
+attack must be rejected. Only then does calibration
+against real agents mean anything. Honest gap: setting up the bench,
+the credential vault, and the (currently fixed) agent pair for
+calibration is not yet documented end to end for a newcomer — the
+pieces live in `pipeline/orl/bench.py`, `pipeline/orl/calibrate.py`,
+and `orl save-token`. Mining and scaffolding above need none of it.
 
 ## Rules that keep the evaluation honest
 

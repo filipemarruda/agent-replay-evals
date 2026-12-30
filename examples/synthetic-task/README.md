@@ -5,6 +5,12 @@ private, because publishing them would burn the evaluation. Nothing here is
 mined from a real repository; the shop, the bug, and the fix are invented,
 so this example can be public forever.
 
+One naming warning: here `alternative/` is a wrong patch that must
+score 0. In a real task (see the quickstart), `alternative/solve.sh`
+means the opposite — a second *correct* solution that must score 1,
+proving the verifier accepts answers it has never seen. Same folder
+name, opposite role; check which document you are in.
+
 It demonstrates the full cycle:
 
 | Piece | File | Role |
@@ -13,9 +19,9 @@ It demonstrates the full cycle:
 | Environment | [`environment/app/coupons.py`](environment/app/coupons.py) | The buggy starting point |
 | Oracle solution | [`solution/`](solution/) | The known-good fix; must score 1 |
 | Hidden verifier | [`tests/verify.py`](tests/verify.py) | What the agent never sees; checks the rules, including implied edge cases |
-| Anti-cheat alternative | [`alternative/`](alternative/) | A plausible but incomplete fix; must score 0 |
+| Plausible-but-wrong patch | [`alternative/`](alternative/) | An incomplete fix the verifier must reject; must score 0 |
 
-The alternative is the interesting part: it fixes the headline symptom
+That patch is the interesting part: it fixes the headline symptom
 (capping `SAVE10` at $20) and ignores the other advertised rules. A
 verifier that accepted it would be measuring the symptom, not the
 behavior — which is why every real task ships attacks like this and

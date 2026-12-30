@@ -91,3 +91,78 @@ genuinely discriminating task and five useful regression tasks, and
 produced failure-analysis findings that changed how we review agent work.
 It does not rank frontier models, and five-sixths of it is too easy for
 that purpose. The next batch lives or dies on candidate selection.
+
+## Second batch: built and locally gated, not yet calibrated
+
+The follow-up to the first batch's lesson — difficulty from commit
+selection — is built. This is a progress report, not a calibration
+result: no agent has been measured on the second batch yet, so the
+success criterion (materially more than 1 of 6 tasks in the
+neither-0%-nor-100% band) is still unmeasured. Aggregate numbers only,
+as before; the tasks stay private.
+
+### Selection funnel
+
+- Newest 3,000 commits of the case-study repository mined with the
+  pipeline's candidate filter: **384 candidates**.
+- Harder filter on top (fix commits, 2–5 source files, 40–500 changed
+  source lines, at least 40 changed test lines): **74 candidates**.
+- Hand triage for the first batch's signal — a case named in the
+  instruction, hard to reproduce, where the obvious solution looks
+  right — across state machines and races, identity/epoch aliasing,
+  fail-safe deletion, filesystem identity, and safety refusals where
+  the obvious fix is wrong in one direction: **6 tasks**.
+
+### Harder profile than batch 1
+
+- Oracle patch size: 158–383 lines, against 39–209 in batch 1.
+- Source files per task: 3–5 (mean 4.3).
+- Hidden suites: 117 expected tests in total, 28 of which fail on the
+  parent commit — the discriminating core each task is graded on,
+  surrounded by pre-existing tests that guard the behaviour that must
+  not change.
+
+### Validation gates (local, no container)
+
+No Docker was available on the authoring machine, so the hidden suites
+were run directly on sparse parent checkouts instead of in the Harbor
+container. In aggregate:
+
+- Doing nothing fails exactly the 28 discriminating tests: 6 of 6.
+- The original solution passes every expected test: 6 of 6.
+- An alternative solution passes every expected test: 6 of 6. This
+  alternative is weaker than batch 1's — the oracle behaviour with
+  internal names restructured, not a from-scratch second solution — so
+  it proves only that the verifier does not demand the oracle patch
+  byte for byte.
+- 16 of 16 task-specific shortcut attacks are blocked (15 by the
+  suites, 1 by a structure check the suites cannot see). The generic
+  attacks rely on the grader's sources-only intake as in batch 1 and
+  were not re-run in a container.
+- Three suite tests are excluded from the expected lists because they
+  could not be verified in the local environment (root user, older
+  Git, no container); they are to be re-checked during container
+  validation. There are no behavioural probes yet, also weaker than
+  batch 1.
+
+Machine time, in aggregate: about 6 minutes to mine and score, about
+3.5 minutes to install dependencies once, and about 20 minutes of suite
+runs across all gates. The whole build, mining to merged private
+batch, took about 50 minutes of wall time.
+
+### What is pending, and the decision it needs
+
+Two steps remain before any discrimination claim can be made:
+
+1. Container validation on the Docker bench (the full battery:
+   do-nothing and oracle repeated, lint, generic attacks), including
+   re-checking the three excluded tests and adding behavioural probes.
+2. Calibration with more than one agent setup, which spends prepaid
+   model quota (the pipeline caps itself at US$5) and runs on the same
+   bench over SSH.
+
+Both were deliberately not run without the owner's explicit go-ahead
+for the quota spend and the bench use. Until calibration runs, the
+honest statement is: a materially harder-looking batch exists and
+passes its local gates; whether it lands more tasks in the
+discriminating band is unknown.

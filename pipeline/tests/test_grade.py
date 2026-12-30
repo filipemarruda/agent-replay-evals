@@ -1320,3 +1320,40 @@ def test_warm_cache_skips_non_vitest_runners(tmp_path, monkeypatch):
                         lambda *a: pytest.fail("pytest must not warm a vitest cache"))
     grade.warm_cache(app, tests)
     assert not (app / "node_modules").exists()
+
+
+def test_cache_entry_owned_by_runner_user_is_never_read(tmp_path):
+    # Warmup runs as USER, so its entries belong to USER; a 644 file
+    # its owner can still write and chmod. Ownership, not mode bits,
+    # decides whether the baked cache may be read.
+    _cache_tree(tmp_path, 0o755)
+    entry = tmp_path / "node_modules/.vitest-cache/entry"
+    try:
+        os.chown(entry, grade.USER, grade.USER)
+    except PermissionError:
+        pytest.skip("needs root to chown to the runner user")
+    entry.chmod(0o644)
+    assert grade._writable_by_user(entry)
+    assert grade._cache_env(VITEST, tmp_path) == {"VITEST_FS_MODULE_CACHE": "false"}
+    # Locking transfers ownership to root, and only then may it be read.
+    grade._lock_cache(tmp_path)
+    assert entry.stat().st_uid == 0
+    assert grade._cache_env(VITEST, tmp_path)["VITEST_FS_MODULE_CACHE"] == "true"
+
+
+def test_warm_cache_respects_the_escape_hatch(tmp_path, monkeypatch):
+    app, tests = tmp_path / "app", tmp_path / "tests"
+    write(app, {"src/a.ts": "export const a = 1\n"})
+    runner = VITEST | {"env": {"ORL_NO_TRANSFORM_CACHE": "1"}}
+    write(tests, {
+        "suites/src/a.test.ts": "hidden test\n",
+        "expected.json": json.dumps({
+            "roots": ["src"], "sources": ["src/*"],
+            "suites": [{"file": "src/a.test.ts", "tests": [], "fixed": []}],
+            "runner": runner, "probes": [], "structure": []}),
+    })
+    monkeypatch.setattr(grade, "run_runner",
+                        lambda *a: pytest.fail("opted out: warmup must not run suites"))
+    grade.warm_cache(app, tests)
+    assert not (app / "node_modules").exists()
+    assert not (app / "src/a.test.ts").exists()

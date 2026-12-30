@@ -1652,7 +1652,10 @@ def _cache_env(runner: dict | None, app: Path = APP) -> dict[str, str]:
     present = [app / name for name in CACHE_DIRS if (app / name).is_dir()]
     if not present:
         return {}
-    if any(_writable_by_user(path) for path in present):
+    # Every entry, not just the top folders: one writable module file
+    # is one poisonable module, whoever owns the directory above it.
+    if any(_writable_by_user(path) for root in present
+           for path in [root, *root.rglob("*")]):
         return {"VITEST_FS_MODULE_CACHE": "false"}
     env = {"VITEST_FS_MODULE_CACHE": "true"}
     if (app / COMPILE_CACHE).is_dir():
@@ -1661,8 +1664,14 @@ def _cache_env(runner: dict | None, app: Path = APP) -> dict[str, str]:
 
 
 def _lock_cache(app: Path) -> None:
-    """Make every cache entry read-only to USER (root-owned image layer
-    modes: directories 755, files 644), whatever the warmup left."""
+    """Make every cache entry root-owned and read-only to USER.
+
+    Ownership is the point, not just modes: the warmup runner runs as
+    USER, so its entries belong to USER, and a 644 file its owner can
+    still write (and chmod) is a poisonable cache with extra steps.
+    Transferring the tree to root — this runs as root, at image build
+    — is what makes the baked cache immutable to the runner user.
+    """
     for name in CACHE_DIRS:
         root = app / name
         if not root.is_dir() or root.is_symlink():
@@ -1670,10 +1679,12 @@ def _lock_cache(app: Path) -> None:
         for path in [root, *root.rglob("*")]:
             if path.is_symlink():
                 path.unlink()
-            elif path.is_dir():
-                path.chmod(0o755)
-            else:
-                path.chmod(0o644)
+                continue
+            try:
+                os.chown(path, 0, 0)
+            except OSError:
+                pass  # not root (local run): _cache_env will refuse it
+            path.chmod(0o755 if path.is_dir() else 0o644)
 
 
 def warm_cache(app: Path = APP, tests: Path = TESTS) -> None:
@@ -1696,6 +1707,10 @@ def warm_cache(app: Path = APP, tests: Path = TESTS) -> None:
         return
     runner = expected.get("runner")
     if not _is_vitest(runner) or not expected.get("suites"):
+        return
+    if ((runner or {}).get("env", {}).get("ORL_NO_TRANSFORM_CACHE") == "1"
+            or os.environ.get("ORL_NO_TRANSFORM_CACHE") == "1"):
+        print("transform cache warmup skipped: ORL_NO_TRANSFORM_CACHE=1")
         return
     for name in CACHE_DIRS:
         folder = app / name

@@ -26,8 +26,11 @@ reviews:
       instructions: |
         Documentation only. Flag factual errors or broken links; do not
         nitpick wording or formatting.
+  # On-demand only: auto-review would burn the free OSS review rate
+  # window on every PR/push. Comment "@coderabbitai review" on a PR to
+  # request a review explicitly (see CONTRIBUTING.md).
   auto_review:
-    enabled: true
+    enabled: false
     drafts: false
 chat:
   auto_reply: true

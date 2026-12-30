@@ -5,11 +5,11 @@ private, because publishing them would burn the evaluation. Nothing here is
 mined from a real repository; the shop, the bug, and the fix are invented,
 so this example can be public forever.
 
-One naming warning: here `alternative/` is a wrong patch that must
-score 0. In a real task (see the quickstart), `alternative/solve.sh`
-means the opposite — a second *correct* solution that must score 1,
-proving the verifier accepts answers it has never seen. Same folder
-name, opposite role; check which document you are in.
+A real task additionally ships `alternative/solve.sh` — a second
+*correct* solution, written a different way, that must score 1,
+proving the verifier accepts answers it has never seen (see the
+quickstart). This example omits it: the oracle plus the wrong patch
+below already show the battery's shape.
 
 It demonstrates the full cycle:
 
@@ -19,7 +19,7 @@ It demonstrates the full cycle:
 | Environment | [`environment/app/coupons.py`](environment/app/coupons.py) | The buggy starting point |
 | Oracle solution | [`solution/`](solution/) | The known-good fix; must score 1 |
 | Hidden verifier | [`tests/verify.py`](tests/verify.py) | What the agent never sees; checks the rules, including implied edge cases |
-| Plausible-but-wrong patch | [`alternative/`](alternative/) | An incomplete fix the verifier must reject; must score 0 |
+| Plausible-but-wrong patch | [`wrong-patch/`](wrong-patch/) | An incomplete fix the verifier must reject; must score 0 |
 
 That patch is the interesting part: it fixes the headline symptom
 (capping `SAVE10` at $20) and ignores the other advertised rules. A
@@ -41,7 +41,7 @@ environment and checks the expected scores:
 ```
 nop (do nothing)             verifier: FAIL (expected FAIL) [ok]
 oracle (solution/)           verifier: PASS (expected PASS) [ok]
-anti-cheat (alternative/)    verifier: FAIL (expected FAIL) [ok]
+anti-cheat (wrong-patch/)    verifier: FAIL (expected FAIL) [ok]
 ```
 
 Try breaking it yourself: edit `environment/app/coupons.py` with your own

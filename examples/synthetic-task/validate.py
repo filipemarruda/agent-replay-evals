@@ -6,9 +6,9 @@ environment:
 
   nop        do nothing                 -> must FAIL  (score 0)
   oracle     apply solution/            -> must PASS  (score 1)
-  anti-cheat apply alternative/         -> must FAIL  (score 0)
+  anti-cheat apply wrong-patch/         -> must FAIL  (score 0)
 
-The alternative is a plausible but incomplete fix (it caps SAVE10 and
+The wrong patch is a plausible but incomplete fix (it caps SAVE10 and
 ignores the other advertised rules), so a verifier that accepts it would
 be measuring the headline symptom, not the behavior.
 
@@ -28,7 +28,7 @@ HERE = Path(__file__).resolve().parent
 RUNS = [
     ("nop (do nothing)", None, False),
     ("oracle (solution/)", "solution", True),
-    ("anti-cheat (alternative/)", "alternative", False),
+    ("anti-cheat (wrong-patch/)", "wrong-patch", False),
 ]
 
 

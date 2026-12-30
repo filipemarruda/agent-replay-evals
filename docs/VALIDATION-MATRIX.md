@@ -187,7 +187,7 @@ suites instead of reporting plain success.
   fixed tests and the oracle's suite passes 28/28, ~72 s per gate —
   but the reactor still exits nonzero offline because a sibling
   module's plugin was missing from the prefetched cache, which is
-  exactly the warm-the-whole-reactor caveat in the QUICKSTART). Gradle remains unpreset
+  exactly the warm-the-whole-reactor caveat in [`COMPILED-STACKS.md`](COMPILED-STACKS.md)). Gradle remains unpreset
   ([#47](https://github.com/filipemarruda/agent-replay-evals/issues/47)),
   and the Docker-bench path for these images is still unproven.
 - **Root-package layouts** ([#38](https://github.com/filipemarruda/agent-replay-evals/issues/38)),

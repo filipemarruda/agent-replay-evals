@@ -100,7 +100,7 @@ could be committed by accident. Treat it as scratch; do not publish it.
 - **The plausible-but-wrong patch.** In the matrix it was author-written
   against a specific candidate; there is no generic way to synthesize
   one, and publishing it would identify the candidate. The synthetic
-  example's anti-cheat alternative covers the same class (a
+  example's `wrong-patch/` covers the same class (a
   plausible-but-incomplete fix must score 0), and the generic attack
   templates are covered by the adversarial verifier suite in CI.
 - **The gin and gson rows.** They need target configuration and Go /

@@ -67,7 +67,7 @@ VALIDATE_OUTPUT = [
     "    apply_coupon(400, 'WELCOME') = -100, expected 400",
     "oracle (solution/)           verifier: PASS (expected PASS) [ok]",
     "    all 11 verifier cases passed",
-    "anti-cheat (alternative/)    verifier: FAIL (expected FAIL) [ok]",
+    "anti-cheat (wrong-patch/)    verifier: FAIL (expected FAIL) [ok]",
     "    FAILED:",
     "    apply_coupon(105, 'SAVE10') = 95, expected 94",
     "    apply_coupon(2999, 'WELCOME') = 2499, expected 2999",

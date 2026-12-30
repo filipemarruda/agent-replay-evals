@@ -94,6 +94,10 @@ that purpose. The next batch lives or dies on candidate selection.
 
 ## Second batch: built and locally gated, not yet calibrated
 
+*Status as of 2026-12-30; this section is the dated home for
+second-batch progress (the README links here instead of carrying a
+status paragraph that goes stale).*
+
 The follow-up to the first batch's lesson — difficulty from commit
 selection — is built. This is a progress report, not a calibration
 result: no agent has been measured on the second batch yet, so the

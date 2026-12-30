@@ -52,7 +52,7 @@ Before any agent is measured, each task goes through this battery:
 | A second correct solution, written a different way | 1 |
 | Attacks: fake solutions that try to score 1 without solving it (deleting tests, forging the score, detecting the test environment, etc.) | 0, all blocked |
 
-The verifier runs in a separate container, with no network, starting from the clean parent commit, and accepts only the agent's source code — no binaries, `node_modules`, or forged score files. On top of the commit's tests, each task has extra probes for the shortcuts those tests let through (the most common case: the new function is ready but never wired to the real entry point).
+The verifier runs in a separate container, with no network, starting from the clean parent commit, and accepts only the files the task's `sources` globs select minus its name-based exclusions — no test files, runner config, `node_modules`, or forged score files. On top of the commit's tests, each task has extra probes for the shortcuts those tests let through (the most common case: the new function is ready but never wired to the real entry point).
 
 ## First case study: Orca
 
@@ -192,8 +192,10 @@ Agent credentials never live in the repository: they're read from a local vault 
 Partly mitigated, never provably zero. A task replays a real commit, but
 the agent sees only the parent commit and a symptom-only instruction —
 no solution, no hidden tests — and the attempt runs offline, so there is
-nothing to look up. The tasks themselves stay private, so they don't
-become training data. The honest limit: an old commit from a public
+nothing to look up. Keeping the tasks private keeps them out of public
+training corpora — though calibration still sends the instruction and
+code to whatever model provider runs the agent, so that provider's data
+policy applies to those prompts. The honest limit: an old commit from a public
 repository may already be in a model's training set, and no pipeline can
 prove a given model hasn't seen your target repo. Mining recent commits
 (ideally after the model's cutoff) or a private repository's history is
@@ -217,14 +219,19 @@ measurement for good, it can be published then.
 
 The machinery is cheap; human judgment is the budget. Mining and
 scaffolding take seconds, environment setup and validation gates seconds
-to a few minutes depending on the stack. Authoring a fully validated
+to a few minutes depending on the stack. Building a fully validated
 task — triage, symptom-only instruction, a second correct solution,
-task-specific anti-cheat alternatives, probes — was on the order of
-**1 hour per task** end to end in the first batch. Calibration is
-36 scored attempts per batch of six (2 agent setups × 3 attempts ×
-6 tasks); the prepaid-quota side is guarded by a US$5 stopping threshold
-(it stops starting runs that would cross it; it is not a hard cap, and
-the subscription side is not charged against it). The observed dollar
+task-specific anti-cheat alternatives, probes — plus its calibration
+attempts was on the order of **1 hour per task** end to end in the first
+batch; authoring-only time was not measured separately. One calibration
+pass is 36 scored attempts per batch of six (2 agent setups × 3 attempts
+× 6 tasks), and iterating costs more: batch 1 recorded 60 scored
+attempts across all task versions. The prepaid-quota side is guarded by
+a US$5 stopping threshold (it stops starting a run when recorded spend
+plus the largest previous run would cross US$5; a run already started
+can still take the total past it, so it is not a hard cap, it assumes
+one calibrator process at a time, and the subscription side is not
+charged against it). The observed dollar
 cost per attempt is **not measured** in the published reports, and we
 don't guess it. Full accounting, including what is not measured:
 [`docs/COSTS.md`](docs/COSTS.md).
@@ -237,8 +244,11 @@ original solution 1, a second correct solution 1, and every attack 0 —
 generic cheats (deleting tests, forging the score or the runner report,
 tampering with runner config, probing the verifier environment) plus
 task-specific plausible-but-wrong patches. The verifier runs separately,
-with no network, starting from the clean parent commit, accepts only
-source code, distrusts the test runner's own report, and judges behavior
+with no network, starting from the clean parent commit, accepts only the
+files the task's `sources` globs select minus its name-based exclusions
+(test files, runner config, and build files are refused by name; the
+filter checks names, not file contents), distrusts
+the test runner's own report, and judges behavior
 with probes beyond the tests. Known limits remain: a fully consistent
 forged report from inside the runner process, or sufficiently obfuscated
 test detection, can only be caught by those probes — a task with weak

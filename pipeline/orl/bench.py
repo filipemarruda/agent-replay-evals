@@ -1,6 +1,5 @@
 """Runs jobs on the shared Docker bench, detached from the SSH session."""
 
-import fcntl
 import hashlib
 import os
 import re
@@ -26,11 +25,26 @@ def local_lock(name: str):
     """
     path = Path(tempfile.gettempdir()) / f"orl-{re.sub(r'[^A-Za-z0-9_.-]', '_', name)}.lock"
     with path.open("a+") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        # Imported here, not at module top: fcntl is Unix-only, and
+        # importing bench (via validate/report) must not break the
+        # CLI on Windows, where msvcrt provides the same exclusion.
         try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            import fcntl
+        except ImportError:  # Windows
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 HOST = os.environ.get("ORL_BENCH", "bench@bench.example.com")  # set ORL_BENCH=user@your-docker-host

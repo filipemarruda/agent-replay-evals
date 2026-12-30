@@ -46,9 +46,9 @@ class Agent:
 
 
 CLAUDE = Agent("claude-code", "anthropic/claude-sonnet-5-6", "2.1.358", ["api.anthropic.com"],
-               {"CLAUDE_CODE_OAUTH_TOKEN": "ORCA_RL_TASKS_CLAUDE_TOKEN"})
+               {"CLAUDE_CODE_OAUTH_TOKEN": os.environ.get("ORL_CLAUDE_VAULT_NAME", "AGENT_REPLAY_EVALS_CLAUDE_TOKEN")})
 # Harbor does not know Radius, so it needs to be told to hand the key over. It keeps the ${...} form in its records.
-PI = Agent("pi", "radius/deepseek-v4.1-flash", "1.12.0", ["radius.pi.dev"], {"RADIUS_API_KEY": "ORCA_RL_TASKS_RADIUS_KEY"},
+PI = Agent("pi", "radius/deepseek-v4.1-flash", "1.12.0", ["radius.pi.dev"], {"RADIUS_API_KEY": os.environ.get("ORL_RADIUS_VAULT_NAME", "AGENT_REPLAY_EVALS_RADIUS_KEY")},
            ["--agent-env", "RADIUS_API_KEY=${RADIUS_API_KEY}"])
 AGENTS = [CLAUDE, PI]
 

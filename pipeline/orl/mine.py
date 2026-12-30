@@ -31,13 +31,14 @@ TEST = re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$|(^|/)test_[^/]*\.py$|_test\.(py
 # (#38: gin's context.go, a root index.ts, a single-module Python
 # project) — but not the root-level files that are configuration or
 # build logic rather than graded source: *.config.* / *.setup.* /
-# *.conf.* tool configs, conftest.py, setup.py, build.rs, and the
+# *.conf.* tool configs, vitest* files, conftest.py, setup.py,
+# build.rs, and the
 # interpreter-shadowing names. Those are NOT_SOURCES in the verifier,
 # so a candidate touching only them could never scaffold; counting
 # them would only add noise. A leading dot is likewise config
 # (.eslintrc.js), never a root package file.
 _ROOT_NOT_SOURCE = (
-    r"[^/]*\.(?:config|setup|conf)\.[cm]?[jt]sx?"
+    r"[^/]*\.(?:config|setup|conf)\.[cm]?[jt]sx?|vitest[^/]*"
     r"|conftest\.py|setup\.py|noxfile\.py|build\.rs"
     r"|sitecustomize\.py|usercustomize\.py|pytest\.py")
 RUNNABLE = re.compile(

@@ -279,11 +279,14 @@ def take_submission(sent: Path, app: Path, roots: list[str], sources: list[str])
     # Scaffold normalizes a leading "./" away; a hand-written
     # expected.json may still carry it ("./*.go" for the root package).
     sources = [s[2:] if s.startswith("./") else s for s in sources]
+    # Validate every supplied root before collapsing: a traversal root
+    # hiding beside "." must fail closed, not be silently dropped.
+    for root in roots:
+        _check_root(root)
     # The root artifact already covers every subfolder; processing a
     # second root would double-count its files in the patch/ignored.
     roots = ["."] if "." in roots else list(dict.fromkeys(roots))
     for root in roots:
-        _check_root(root)
         theirs, ours = _files(sent, root), _files(app, root)
         for name in sorted(theirs.keys() | ours.keys()):
             mine, original = theirs.get(name), ours.get(name)

@@ -355,13 +355,16 @@ def test_root_fifo_in_a_graded_source_is_rejected(tmp_path):
         grade.take_submission(sent, app, ["."], ["*.go"])
 
 
-@pytest.mark.parametrize("root", ["../outside", "/etc", "src/../src", "", "a//b"])
-def test_traversal_roots_are_refused(tmp_path, root):
+@pytest.mark.parametrize("roots", [["../outside"], ["/etc"], ["src/../src"],
+                                   [""], ["a//b"], [".", "../outside"]])
+def test_traversal_roots_are_refused(tmp_path, roots):
+    # Including a traversal root hiding beside ".": collapsing to the
+    # root artifact must not silently drop the invalid entry.
     app, sent = tmp_path / "app", tmp_path / "submission"
     write(app, ROOT_CLEAN)
     write(sent, ROOT_CLEAN)
     with pytest.raises(grade.Rejected, match="invalid submission root"):
-        grade.take_submission(sent, app, [root], ["*.go"])
+        grade.take_submission(sent, app, roots, ["*.go"])
 
 
 def test_symlinked_folder_cannot_pull_files_from_outside(tmp_path):

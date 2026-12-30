@@ -125,7 +125,8 @@ def test_root_and_subpackage_mine_with_a_configured_filter():
 
 
 @pytest.mark.parametrize("name", [
-    "vite.config.ts", "vitest.setup.ts", "karma.conf.js", "conftest.py",
+    "vite.config.ts", "vitest.setup.ts", "vitest.workspace.ts",
+    "karma.conf.js", "conftest.py",
     "setup.py", "build.rs", ".eslintrc.js", "go.mod", "README.md",
 ])
 def test_root_config_and_build_files_are_not_candidates_by_default(name):

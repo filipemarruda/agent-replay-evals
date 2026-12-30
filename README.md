@@ -52,7 +52,7 @@ Before any agent is measured, each task goes through this battery:
 | A second correct solution, written a different way | 1 |
 | Attacks: fake solutions that try to score 1 without solving it (deleting tests, forging the score, detecting the test environment, etc.) | 0, all blocked |
 
-The verifier runs in a separate container, with no network, starting from the clean parent commit, and accepts only the agent's source code — no binaries, `node_modules`, or forged score files. On top of the commit's tests, each task has extra probes for the shortcuts those tests let through (the most common case: the new function is ready but never wired to the real entry point).
+The verifier runs in a separate container, with no network, starting from the clean parent commit, and accepts only the files the task's `sources` globs select minus its name-based exclusions — no test files, runner config, `node_modules`, or forged score files. On top of the commit's tests, each task has extra probes for the shortcuts those tests let through (the most common case: the new function is ready but never wired to the real entry point).
 
 ## First case study: Orca
 

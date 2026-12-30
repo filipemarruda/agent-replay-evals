@@ -227,9 +227,11 @@ batch; authoring-only time was not measured separately. One calibration
 pass is 36 scored attempts per batch of six (2 agent setups × 3 attempts
 × 6 tasks), and iterating costs more: batch 1 recorded 60 scored
 attempts across all task versions. The prepaid-quota side is guarded by
-a US$5 stopping threshold (it stops starting runs that would cross it;
-it is not a hard cap, it assumes one calibrator process at a time, and
-the subscription side is not charged against it). The observed dollar
+a US$5 stopping threshold (it stops starting a run when recorded spend
+plus the largest previous run would cross US$5; a run already started
+can still take the total past it, so it is not a hard cap, it assumes
+one calibrator process at a time, and the subscription side is not
+charged against it). The observed dollar
 cost per attempt is **not measured** in the published reports, and we
 don't guess it. Full accounting, including what is not measured:
 [`docs/COSTS.md`](docs/COSTS.md).
@@ -243,8 +245,9 @@ generic cheats (deleting tests, forging the score or the runner report,
 tampering with runner config, probing the verifier environment) plus
 task-specific plausible-but-wrong patches. The verifier runs separately,
 with no network, starting from the clean parent commit, accepts only the
-files the task's `sources` globs select minus its exclusions (tests,
-runner config, build files, binaries and the like are refused), distrusts
+files the task's `sources` globs select minus its name-based exclusions
+(test files, runner config, and build files are refused by name; the
+filter checks names, not file contents), distrusts
 the test runner's own report, and judges behavior
 with probes beyond the tests. Known limits remain: a fully consistent
 forged report from inside the runner process, or sufficiently obfuscated

@@ -54,7 +54,7 @@ export ORL_SUBJECT_PATTERN='^.*\(#([0-9]+)\)$'
 ## 2. Mine candidates
 
 ```bash
-uv run --directory pipeline python -m orl.mine ../httpx
+uv run --directory pipeline python -m orl.mine ../../httpx
 ```
 
 Each line is one candidate: a small (≤5 source files), tested change with
@@ -95,8 +95,8 @@ create(
     commit="6d852d319a",           # candidate commit from mining
     parent="6d852d319a^",          # its parent: where the agent starts
     sources=["httpx/*.py"],        # glob(s) for the graded source files
-    repo=Path("../httpx"),         # target clone
-    tasks=Path("tasks"),           # where tasks are written (keep private!)
+    repo=Path("../../httpx"),      # target clone (uv runs from pipeline/)
+    # tasks defaults to <repo root>/tasks — keep that tree private!
 )
 EOF
 ```
@@ -110,6 +110,18 @@ the actual task-authoring work, and the part that must stay private:
 - `tests/expected.json` — which tests must flip from fail to pass, the
   test-runner command for your stack, and extra probes for shortcuts the
   original tests let through.
+- `alternative/solve.sh` — a second correct solution, written a different
+  way than the golden patch. Validation refuses to run without it: it
+  proves the verifier accepts correct answers it has never seen.
+- `cheats/<name>/solve.sh` — at least one attack that must score 0.
+  `orl.scaffold.common_cheats(task, target, test)` generates the generic
+  set — note its templates target Node/Vitest projects; for Python (like
+  this walkthrough) write the equivalents by hand (deleting tests,
+  forging the score file, monkeypatching the test runner) plus
+  task-specific plausible-but-wrong patches.
+- Every hand-written `solve.sh` needs its executable bit
+  (`chmod +x alternative/solve.sh cheats/*/solve.sh`), or Harbor cannot
+  run it and validation fails for the wrong reason.
 
 ## 4. Validate, then calibrate
 
@@ -119,8 +131,11 @@ credentials in a local vault outside the repo — see the README):
 ```bash
 uv run --directory pipeline python -m orl.validate httpx-example
 uv run --directory pipeline python -m orl.calibrate httpx-example --attempts 3
-uv run --directory pipeline python -m orl.report --check
 ```
+
+(`orl.report` regenerates the results table of a private task repository
+from its evidence and per-task `AUTHORING.md` files; it is not part of a
+fresh public clone's workflow.)
 
 Validation runs the battery from the README: do-nothing must score 0,
 the oracle and a second correct solution must score 1, and every

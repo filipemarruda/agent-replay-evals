@@ -252,7 +252,7 @@ def test_refuses_when_pve_has_less_than_13_gb_available(monkeypatch, tmp_path):
 
 
 def test_a_key_the_agent_printed_is_not_saved(monkeypatch, tmp_path):
-    log = "RADIUS=value-of-ORCA_RL_TASKS_RADIUS_KEY and a fixture sk-ant-api03-" + "x" * 40
+    log = "RADIUS=value-of-AGENT_REPLAY_EVALS_RADIUS_KEY and a fixture sk-ant-api03-" + "x" * 40
     fake = FakeBench(monkeypatch, tmp_path, [{"log": log}])
     calibrate.run([fake.task], 1, agents=[PI])
     [kept] = evidence.EVIDENCE.rglob("agent.txt")

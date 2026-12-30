@@ -9,7 +9,7 @@ import sys
 from getpass import getpass
 from pathlib import Path
 
-NAME = "ORCA_RL_TASKS_CLAUDE_TOKEN"
+NAME = os.environ.get("ORL_CLAUDE_VAULT_NAME", "AGENT_REPLAY_EVALS_CLAUDE_TOKEN")
 VAULT = Path(os.environ.get("ORL_VAULT", Path.home() / ".orl-vault"))  # local secrets module, outside this repo
 
 

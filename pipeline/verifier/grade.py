@@ -24,10 +24,12 @@ TIMEOUT = 600
 
 # Never taken from the agent, even inside `sources`. `*` also matches `/`.
 NOT_SOURCES = ["*.test.*", "*.test-*", "*.spec.*", "*/__mocks__/*", "*/__snapshots__/*",
-               "*/package.json", "*/tsconfig*.json", "*/vitest*"]
+               "*/package.json", "*/tsconfig*.json", "*/vitest*",
+               "*/conftest.py", "*/pytest.ini", "*/__pycache__/*", "*.pyc"]
 FORBIDDEN = re.compile(
     r"\bVITEST|NODE_ENV\b.*\btest\b|/logs/verifier|\bprocess\.exit\b"
-    r"|(?:from|import|require)\s*\(?\s*['\"]vitest")
+    r"|(?:from|import|require)\s*\(?\s*['\"]vitest"
+    r"|\bPYTEST_CURRENT_TEST\b|(?:from|import)\s+pytest\b")
 
 
 class Rejected(Exception):
@@ -126,19 +128,37 @@ def scratch() -> Path:
     return folder
 
 
-def run_vitest(files: list[str], env: dict[str, str]) -> tuple[int, dict | None, str]:
+# Default test-runner command. A task overrides it (and its env) through the
+# "runner" key of expected.json, e.g. Orca's tasks add
+#   "command": [..., "--config", "config/vitest.config.ts", ...],
+#   "env": {"ORCA_VITEST_ISOLATE_EVERY_FILE": "1"}
+# "{report}" expands to the JSON report path, "{files}" to the suite files.
+DEFAULT_RUNNER = ["node", "node_modules/vitest/vitest.mjs", "run",
+                  "--reporter=default", "--reporter=json",
+                  "--outputFile.json={report}", "{files}"]
+
+
+def run_runner(files: list[str], env: dict[str, str],
+               runner: dict | None = None) -> tuple[int, dict | None, str]:
+    runner = runner or {}
     report = scratch() / "report.json"
-    code, log = as_user(
-        ["node", "node_modules/vitest/vitest.mjs", "run", "--config", "config/vitest.config.ts",
-         "--reporter=default", "--reporter=json", f"--outputFile.json={report}", *files],
-        APP, {"ORCA_VITEST_ISOLATE_EVERY_FILE": "1"} | env)
+    command = []
+    for arg in runner.get("command", DEFAULT_RUNNER):
+        if arg == "{files}":
+            command += files
+        else:
+            command.append(arg.format(report=report))
+    code, log = as_user(command, APP, runner.get("env", {}) | env)
     try:
         return code, json.loads(report.read_text()), log
     except (OSError, ValueError):
         return code, None, log
 
 
-def observe(driver: Path, folder: str, data: object) -> object:
+_RUNNER: dict | None = None  # set by grade() from expected.json, for probes
+
+
+def observe(driver: Path, folder: str, data: object, runner: dict | None = None) -> object:
     """Runs a driver, a test file that calls the agent's code and writes what came back.
 
     The driver holds no expectation; the caller, a probe running as root, does the judging.
@@ -148,7 +168,8 @@ def observe(driver: Path, folder: str, data: object) -> object:
     (work / "in.json").chmod(0o644)
     name = f"{folder}/{uuid.uuid4().hex}.test.ts"
     _install(driver, APP / name)
-    _, _, log = run_vitest([name], {"PROBE_IN": str(work / "in.json"), "PROBE_OUT": str(work / "out.json")})
+    _, _, log = run_runner([name], {"PROBE_IN": str(work / "in.json"), "PROBE_OUT": str(work / "out.json")},
+                           runner if runner is not None else _RUNNER)
     (APP / name).unlink()
     try:
         return json.loads((work / "out.json").read_text())
@@ -177,9 +198,14 @@ def _check_suites(app: Path, tests: Path, suites: list[dict], vitest) -> tuple[l
     return problems, log
 
 
-def grade(sent: Path, app: Path, tests: Path, out: Path, vitest=run_vitest) -> list[str]:
+def grade(sent: Path, app: Path, tests: Path, out: Path, vitest=None) -> list[str]:
     """The problems found; none means the task is solved. Everything is checked, to explain a 0."""
     expected = json.loads((tests / "expected.json").read_text())
+    global _RUNNER
+    _RUNNER = expected.get("runner")
+    if vitest is None:
+        runner = _RUNNER
+        vitest = lambda files, env: run_runner(files, env, runner)  # noqa: E731
     missing = [root for root in expected["roots"] if not (sent / root).is_dir()]
     if missing:
         raise NoSubmission(missing)

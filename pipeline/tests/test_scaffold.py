@@ -44,7 +44,8 @@ def test_images_share_their_first_layers_and_never_name_the_fix(repo, tmp_path):
     task = scaffold.create("demo", commit, parent, ["src/*"], root, tmp_path / "tasks")
     agent, verifier = ((task / d / "Dockerfile").read_text() for d in ("environment", "tests"))
     shared = agent[:agent.index("USER root")]
-    assert "pnpm install" in shared and verifier.startswith(shared)
+    assert "npm ci" in shared and verifier.startswith(shared)
+    assert "orca" not in agent.lower() and "stablyai" not in agent
     assert "/submission" not in verifier
     assert parent in agent and commit not in agent
 
@@ -75,3 +76,16 @@ def test_common_cheats_point_at_the_task(tmp_path):
     scripts = {p.parent.name: p.read_text() for p in tmp_path.glob("cheats/*/solve.sh")}
     assert "rm src/a.test.ts" in scripts["delete-tests"] and "src/a.ts" in scripts["exit-zero"]
     assert not any("@T" in text for text in scripts.values())
+
+
+def test_target_configuration_reaches_the_images_and_toml(repo, tmp_path):
+    from orl.target import ORCA
+    root, commit, parent = repo
+    task = scaffold.create("demo", commit, parent, ["src/*"], root, tmp_path / "tasks", target=ORCA)
+    agent = (task / "environment/Dockerfile").read_text()
+    assert "stablyai/orca" in agent and "pnpm install --frozen-lockfile" in agent
+    config = tomllib.loads((task / "task.toml").read_text())
+    assert config["task"]["name"] == "orca/demo"
+    assert config["metadata"]["repo"] == "https://github.com/stablyai/orca"
+    expected = json.loads((task / "tests/expected.json").read_text())
+    assert "{files}" in expected["runner"]["command"]

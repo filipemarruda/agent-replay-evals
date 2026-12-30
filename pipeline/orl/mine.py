@@ -1,8 +1,15 @@
-"""Lists the commits that can become a task: small, tested, and only code that Node runs on Linux.
+"""Lists the commits that can become a task: small, tested, and only code the
+task environment can run.
 
     python -m orl.mine <clone of the target repository>
+
+Which paths count as runnable code, and which files count as tests, is
+target-specific: override with ORL_PATH_FILTER / ORL_TEST_PATTERN (regexes),
+or pass them to select(). The defaults are generic; the Orca case study used
+ORL_PATH_FILTER='^(src/(main|shared|cli|relay)|config/scripts)/.*\.[cm]?[jt]s$|^\.github/workflows/'.
 """
 
+import os
 import re
 import subprocess
 import sys
@@ -10,8 +17,10 @@ from dataclasses import dataclass
 
 KINDS = "fix|feat|refactor|ci|perf"
 SUBJECT = re.compile(rf"^({KINDS})(\([^)]*\))?!?: .*\(#(\d+)\)$")
-TEST = re.compile(r"\.(test|spec)\.[cm]?[jt]s$")
-RUNS_ON_NODE = re.compile(r"^(src/(main|shared|cli|relay)|config/scripts)/.*\.[cm]?[jt]s$|^\.github/workflows/")
+TEST = re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$|(^|/)test_[^/]*\.py$|_test\.(py|go|rs)$")
+# Generic runnable-code paths; narrow this per target (see module docstring).
+RUNNABLE = re.compile(
+    r"^(src|lib|app|config/scripts)/.*\.(py|[cm]?[jt]sx?|go|rs|java|rb|php)$|^\.github/workflows/")
 MAX_SOURCES = 5
 
 
@@ -25,17 +34,17 @@ class Candidate:
     tests: list[str]
 
 
-def select(log: str) -> list[Candidate]:
+def select(log: str, path_filter: re.Pattern = RUNNABLE, test_pattern: re.Pattern = TEST) -> list[Candidate]:
     """`log` is git's output with "<hash><tab><subject>" and then the changed files of each commit."""
     found = []
     for block in re.split(r"^(?=[0-9a-f]{40}\t)", log, flags=re.M)[1:]:
         head, *lines = [line for line in block.splitlines() if line]
         commit, subject = head.split("\t", 1)
         files = [line.split("\t")[-1] for line in lines]
-        tests = [f for f in files if TEST.search(f)]
+        tests = [f for f in files if test_pattern.search(f)]
         sources = [f for f in files if f not in tests]
         match = SUBJECT.match(subject)
-        if match and tests and 0 < len(sources) <= MAX_SOURCES and all(RUNS_ON_NODE.match(f) for f in files):
+        if match and tests and 0 < len(sources) <= MAX_SOURCES and all(path_filter.match(f) for f in files):
             found.append(Candidate(commit, match[1], int(match[3]), subject, sources, tests))
     return found
 

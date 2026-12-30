@@ -85,6 +85,16 @@ uv run --directory pipeline python -m orl.calibrate <task> --attempts 3
 uv run --directory pipeline python -m orl.report --check
 ```
 
+Pointing the pipeline at a new target repository is configuration, not a
+rewrite (`pipeline/orl/target.py`): `ORL_TARGET_REPO`, `ORL_TASK_NAMESPACE`,
+`ORL_BASE_IMAGE`, `ORL_APP_USER`, `ORL_INSTALL_COMMAND`, and
+`ORL_VERIFIER_SETUP` set the scaffold image and task metadata;
+`ORL_PATH_FILTER` / `ORL_TEST_PATTERN` narrow mining to the code your task
+environment can run; each task's `tests/expected.json` carries the verifier's
+test-runner `command` and `env`. Defaults are generic. The Orca case study's
+exact values are kept as the `ORCA` preset in `orl/target.py` (pinned Node
+image, pnpm install, `config/vitest.config.ts` runner with its isolate env).
+
 Agent credentials never live in the repository: they're read from a local vault outside it, passed to the bench over stdin (never in argv or on disk), and redacted from any saved evidence. Calibration has a spending cap and resumes where it left off.
 
 ## Known limitations
@@ -93,7 +103,6 @@ Agent credentials never live in the repository: they're read from a local vault 
 - Five of the six tasks are too easy for the agents tested; the next batch needs to select harder commits.
 - A complete solution that disables itself under test could, in theory, score 1: the verifier looks for known forms of test detection and the probes catch others, but there's no guarantee.
 - Results are specific to the project the tasks came from; transfer to other codebases isn't automatic.
-- Some pipeline defaults (scaffold image, source-path filters, verifier env) are still tuned for the Orca case study; pointing the pipeline at a new repository means adjusting those, not rewriting the method.
 - As an RL signal, the format is right (task + automatic verifier = reward), but six tasks is too few to train on — and training on them would burn them as evaluation. The scalable asset is the pipeline that generates validated tasks from history.
 
 ## License

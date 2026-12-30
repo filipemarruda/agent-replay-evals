@@ -9,7 +9,7 @@ How tasks are chosen, built, validated, and calibrated — for any target reposi
 - conventional-commit message (`fix`, `feat`, `refactor`, `ci`, `perf`) with an associated PR;
 - few source files changed — the task has to fit in one agent session;
 - tests accompanying the change — without tests from that time, there's no cheap ground truth;
-- only code that runs in the task environment (Node on Linux, in Orca's case).
+- only code that runs in the task environment (Node on Linux, in Orca's case) — the path filter is configuration (`ORL_PATH_FILTER`), generic by default.
 
 The output is a list of candidates. The final choice is human — and, as the first batch showed, that's where difficulty is decided.
 

@@ -16,7 +16,7 @@ def test_takes_a_small_tested_change():
 
 @pytest.mark.parametrize("old, new", [
     ("M\tsrc/main/a.test.ts\n", ""),
-    ("src/main/a.ts", "src/renderer/a.tsx"),
+    ("src/main/a.ts", "native/mac/a.tsx"),
     ("src/main/a.ts", "native/mac/a.swift"),
     ("fix(git)", "docs(git)"),
     ("M\tsrc/main/a.ts\n", "".join(f"M\tsrc/main/{n}.ts\n" for n in range(6))),
@@ -27,3 +27,17 @@ def test_leaves_out(old, new):
 
 def test_reads_many_commits():
     assert picked(GOOD + "\n" + GOOD.replace("a" * 40, "b" * 40)) == ["a", "b"]
+
+
+def test_a_narrower_path_filter_reproduces_the_orca_selection():
+    import re
+    orca = re.compile(r"^(src/(main|shared|cli|relay)|config/scripts)/.*\.[cm]?[jt]s$|^\.github/workflows/")
+    renderer = GOOD.replace("src/main/a.ts", "src/renderer/a.tsx")
+    assert mine.select(renderer.replace("\n\n", "\n"))  # generic default accepts it
+    assert mine.select(renderer.replace("\n\n", "\n"), path_filter=orca) == []
+
+
+def test_python_commits_are_candidates_by_default():
+    log = "c" * 40 + "\tfix(api): keep it (#2)\nM\tsrc/api.py\nM\tsrc/test_api.py\n"
+    [found] = mine.select(log)
+    assert found.sources == ["src/api.py"] and found.tests == ["src/test_api.py"]

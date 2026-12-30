@@ -65,7 +65,7 @@ class CalcTest {
     }
 
     @Nested
-    class Nested {
+    class Inner {
         @Test
         void nestedAdds() {
             assertEquals(0, Calc.add(0, 0));
@@ -136,7 +136,7 @@ TEMPLATE = {
 
 SUITES = [
     {"file": "app/src/test/java/com/example/CalcTest.java",
-     "tests": ["adds", "Nested::nestedAdds"]},
+     "tests": ["adds", "Inner::nestedAdds"]},
     {"file": "app/src/test/java/com/example/ExtraTest.java",
      "tests": ["alwaysPasses"]},
 ]

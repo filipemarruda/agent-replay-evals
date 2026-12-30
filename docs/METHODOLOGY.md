@@ -6,12 +6,12 @@ How tasks are chosen, built, validated, and calibrated — for any target reposi
 
 `orl.mine` scans the target project's history for commits that could become tasks:
 
-- conventional-commit message (`fix`, `feat`, `refactor`, `ci`, `perf`) with an associated PR;
+- conventional-commit message (`fix`, `feat`, `refactor`, `ci`, `perf`) by default — the PR reference is optional, so direct-commit histories mine too (a configured subject pattern with no capture group is the explicit no-PR mode);
 - few source files changed — the task has to fit in one agent session;
 - tests accompanying the change — without tests from that time, there's no cheap ground truth;
 - only code that runs in the task environment (Node on Linux, in Orca's case) — the path filter is configuration (`ORL_PATH_FILTER`), generic by default.
 
-The output is a list of candidates. The final choice is human — and, as the first batch showed, that's where difficulty is decided.
+The output is a list of candidates. The final choice is human — and, as the first batch showed, that's where difficulty is decided. A candidate without a PR reference shows `no PR` in the list: triage loses the PR link for reading context, and the commit itself remains the ground truth.
 
 ## 2. Choose by the hard case, not by the statement
 

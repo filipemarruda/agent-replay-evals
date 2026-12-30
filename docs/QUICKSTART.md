@@ -37,7 +37,7 @@ Target-specific settings are environment variables, not code edits:
 | `ORL_RUNNER_ENV` | Runner env as a JSON object of strings, replacing the preset's (written into the task files: configuration only, never credentials) | (preset) |
 | `ORL_PATH_FILTER` | Regex: which paths count as runnable source | `^httpx/.*\.py$` |
 | `ORL_TEST_PATTERN` | Regex: which files count as tests | (default covers `test_*.py`) |
-| `ORL_SUBJECT_PATTERN` | Regex for commit subjects; last group = PR number | `^.*\(#([0-9]+)\)$` |
+| `ORL_SUBJECT_PATTERN` | Regex for commit subjects; last group = PR number when it captures digits, no capture group = no PR | `^.*?(?:\(#([0-9]+)\))?$` |
 
 The defaults assume a `src/`-layout project with conventional-commit
 subjects. If your repository differs, the mining dry-run in the next step
@@ -129,8 +129,9 @@ so the verifier image installs it. Notes per stack:
 uv run --directory pipeline orl mine ../../httpx
 ```
 
-Each line is one candidate: a small (≤5 source files), tested change with
-a PR reference. Real output (first lines, HTTPX):
+Each line is one candidate: a small (≤5 source files), tested change,
+with a PR reference when the subject carries one and `no PR` when it
+does not. Real output (first lines, HTTPX):
 
 ```text
 7b19cd5f4b  change   #3389   2 sources, 2 tests  Move utility functions from _utils.py to _client.py (#3389)
@@ -149,6 +150,37 @@ Got zero candidates? Check, in order: subject convention
 (`ORL_SUBJECT_PATTERN`), source layout (`ORL_PATH_FILTER`), test layout
 (`ORL_TEST_PATTERN`). The HTTPX case study walks through exactly this
 funnel.
+
+### Direct-commit histories (no PR reference)
+
+The PR reference is optional (#39). The default pattern already mines
+conventional-commit subjects without the `(#N)` suffix — the kind
+(`fix`, `feat`, …) is the filter, and the suffix is captured when
+present. For plain-sentence subjects, configure the pattern instead:
+
+```bash
+# Capture the PR number when the subject ends in (#N), mine without it otherwise:
+export ORL_SUBJECT_PATTERN='^.*?(?:\(#([0-9]+)\))?$'
+# Or the explicit no-PR mode: no capture group, every match has no PR:
+export ORL_SUBJECT_PATTERN='^.*$'
+```
+
+Existing patterns that require and capture the suffix
+(`^.*\(#([0-9]+)\)$`, as in the HTTPX example above) keep working
+unchanged and still exclude direct commits. The first capture group,
+when it captures non-digits, is the change kind; make a scope group
+non-capturing (`(?:\([^)]*\))?`).
+
+What changes in triage: a `no PR` candidate has no PR link to read for
+context — the commit itself is the ground truth, and its subject and
+diff are all the context there is. The yield difference is not subtle:
+on the validation matrix's 800-commit spot checks, jsoup went from 9
+candidates to 49 (40 without a PR) and testify from 20 to 196 (176
+without), with the same path/test filters — the subject convention
+was the filter, not the history
+([`VALIDATION-MATRIX.md`](VALIDATION-MATRIX.md)). With no kind in the
+subject either, every candidate's kind is `change`, so hand triage
+carries more of the discrimination the subject used to do.
 
 The default path filter counts the conventional folders (`src/`, `lib/`,
 `app/`, `config/scripts/`) and root-level source files, so a
@@ -187,7 +219,10 @@ elsewhere — either way, keep that tree private. Note `validate` and
 directory named `tasks` and point `ORL_REPO` at its parent before
 validating. Re-running `scaffold` for the same commit is safe and keeps
 hand-finished files; a different commit under an existing `--name` is
-refused. The test-runner preset
+refused. `task.toml` records `pull_request` as an integer when the
+commit subject ends in `(#N)`; without one the key is omitted and a
+comment records the absence — add the key by hand if the change came
+from a PR the subject does not name. The test-runner preset
 comes from `ORL_RUNNER` (above); `--runner <preset>` overrides it for
 one scaffold, with `ORL_RUNNER_COMMAND` / `ORL_RUNNER_ENV` still
 layering on top. `orl scaffold --help` lists every option.

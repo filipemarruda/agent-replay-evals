@@ -69,6 +69,54 @@ def test_python_package_layout_with_separate_tests_tree():
     assert found.sources == ["httpx/_client.py"] and found.tests == ["tests/test_client.py"]
 
 
+@pytest.mark.parametrize("subject, kind, pull_request", [
+    ("fix(git): keep it", "fix", None),          # direct commit, no suffix
+    ("fix: keep it", "fix", None),
+    ("feat!: drop the old flag", "feat", None),  # breaking, still no PR
+    ("fix(git): keep it (#1)", "fix", 1),        # suffix captured when present
+    ("fix: keep it (#1) (#2)", "fix", 2),        # the trailing reference wins
+], ids=["scope no PR", "no scope no PR", "breaking no PR", "with PR", "two refs"])
+def test_default_pattern_mines_without_a_pr_reference(subject, kind, pull_request):
+    # #39: the conventional-commit kind already filters, so the default
+    # pattern no longer requires the `(#N)` suffix on top of it.
+    log = "a" * 40 + f"\t{subject}\nM\tsrc/main/a.ts\nM\tsrc/main/a.test.ts\n"
+    [found] = mine.select(log)
+    assert (found.kind, found.pull_request) == (kind, pull_request)
+
+
+@pytest.mark.parametrize("pattern, subject, kind, pull_request", [
+    # Explicit no-PR mode: no capture group at all. A `(#N)` in the
+    # subject is not recorded — the pattern chose not to capture it.
+    (r"^.*$", "Detach nested form controls", "change", None),
+    (r"^.*$", "Detach nested form controls (#2647)", "change", None),
+    # Optional capture: PR recorded when present, None when absent.
+    (r"^.*?(?:\(#(\d+)\))?$", "Detach nested form controls", "change", None),
+    (r"^.*?(?:\(#(\d+)\))?$", "Detach nested form controls (#2647)", "change", 2647),
+    # Kind-only group: the last (only) group captures non-digits, so
+    # there is no PR to record.
+    (r"^(fix|feat)(?:\([^)]*\))?!?: .*", "fix(mock): do not let a surplus matcher match", "fix", None),
+    # Kind and optional PR, scope non-capturing.
+    (r"^(fix|feat)(?:\([^)]*\))?!?: .*?(?:\(#(\d+)\))?$", "fix(mock): surplus matcher", "fix", None),
+    (r"^(fix|feat)(?:\([^)]*\))?!?: .*?(?:\(#(\d+)\))?$", "fix(mock): surplus matcher (#1730)", "fix", 1730),
+    # Existing patterns that require and capture the suffix keep working.
+    (r"^.*\(#(\d+)\)$", "Fix client timeout handling (#3116)", "change", 3116),
+], ids=["no group", "no group ignores suffix", "optional absent", "optional present",
+        "kind only", "kind optional absent", "kind optional present", "required capture"])
+def test_subject_pattern_capture_groups_are_optional(pattern, subject, kind, pull_request):
+    import re
+    log = "b" * 40 + f"\t{subject}\nM\tsrc/main/a.ts\nM\tsrc/main/a.test.ts\n"
+    [found] = mine.select(log, subject_pattern=re.compile(pattern))
+    assert (found.kind, found.pull_request) == (kind, pull_request)
+
+
+def test_a_required_pr_pattern_still_excludes_direct_commits():
+    # Backward compatibility is opt-in strictness too: an author whose
+    # pattern requires the suffix gets exactly the old selection.
+    import re
+    log = "c" * 40 + "\tDetach nested form controls\nM\tsrc/main/a.ts\nM\tsrc/main/a.test.ts\n"
+    assert mine.select(log, subject_pattern=re.compile(r"^.*\(#(\d+)\)$")) == []
+
+
 def test_cli_dispatches_to_mine(tmp_path, capsys, monkeypatch):
     for var in ("ORL_PATH_FILTER", "ORL_TEST_PATTERN", "ORL_SUBJECT_PATTERN"):
         monkeypatch.delenv(var, raising=False)
@@ -87,8 +135,15 @@ def test_cli_dispatches_to_mine(tmp_path, capsys, monkeypatch):
     (repo / "src" / "test_a.py").write_text("def test_a():\n    assert True\n")
     git("add", "-A")
     git("commit", "-q", "-m", "fix: keep it (#7)")
+    (repo / "src" / "a.py").write_text("x = 2\n")
+    (repo / "src" / "test_a.py").write_text("def test_a():\n    assert x == 2\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "fix: keep it more")
     cli.main(["mine", str(repo)])
-    assert "#7" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    # The direct commit mines by default and its line says `no PR`
+    # (#39): triage has no PR link for it, only the commit.
+    assert "#7" in out and "no PR" in out
     cli.main(["--help"])
     assert "mine" in capsys.readouterr().out
 

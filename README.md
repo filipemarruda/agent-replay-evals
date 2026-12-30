@@ -13,7 +13,7 @@ Each task starts from the commit before a change that landed in the project, ask
 
 ```mermaid
 flowchart LR
-    A["Real commit<br/>(fix + tests landed)"] --> B["Candidate mining<br/>small, tested, PR-linked"]
+    A["Real commit<br/>(fix + tests landed)"] --> B["Candidate mining<br/>small, tested"]
     B --> C["Scoring / triage<br/>difficulty from selection"]
     C --> D["Symptom-only task<br/>parent commit + issue-style prompt"]
     D --> E["Hidden verifier<br/>+ anti-cheat alternatives"]

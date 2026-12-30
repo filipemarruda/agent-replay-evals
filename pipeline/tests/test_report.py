@@ -53,6 +53,25 @@ def test_a_row_tells_type_origin_passes_attacks_and_time(place):
                    "| 0/3 | 2/3 | 2 of 2 blocked | 23 min |")
 
 
+def test_a_task_without_a_pull_request_links_the_commit(place):
+    # #39: pull_request absent (a direct commit) renders the commit as
+    # the origin, marked no PR — never a fabricated PR link.
+    place.task.joinpath("task.toml").write_text(
+        '[metadata]\ntype = "bug"\ndifficulty = "uncalibrated"\nrepo = "https://github.com/o/r"\ncommit = "0123456789abcdef"\n')
+    place.validate()
+    row = place.table().splitlines()[-1]
+    assert "[`0123456789`](https://github.com/o/r/commit/0123456789abcdef) (no PR)" in row
+    assert "/pull/" not in row
+
+
+def test_a_todo_pull_request_is_not_rendered_as_a_number(place):
+    place.task.joinpath("task.toml").write_text(
+        '[metadata]\ntype = "bug"\ndifficulty = "uncalibrated"\nrepo = "https://github.com/o/r"\ncommit = "0123456789abcdef"\npull_request = "TODO"\n')
+    place.validate()
+    with pytest.raises(report.Missing, match="pull_request"):
+        place.table()
+
+
 @pytest.mark.parametrize("name", list(CHECKS))
 def test_missing_evidence_raises(place, name):
     place.validate(skip=[name])

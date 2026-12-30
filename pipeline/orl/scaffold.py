@@ -112,7 +112,7 @@ difficulty = "TODO"
 repo = "{repo_url}"
 commit = "{commit}"
 parent = "{parent}"
-pull_request = "TODO"
+{pull_request}
 
 [environment]
 network_mode = "public"
@@ -142,6 +142,28 @@ memory_mb = 5120
 
 def _git(repo: Path, *args: str) -> bytes:
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
+
+
+def _pull_request_line(subject: str) -> str:
+    """The task.toml [metadata] line recording the change's PR, if any.
+
+    A trailing `(#N)` in the commit subject is the PR reference mining
+    captured, so record it as an integer instead of leaving a TODO.
+    Without one (#39: a direct commit, or a squash that dropped the
+    suffix) TOML has no null to record, so the key is omitted and a
+    comment says why: absence is a fact about the subject, not a field
+    the author forgot, and the commit recorded above it is the ground
+    truth. An author who knows a PR the subject does not name (or
+    whose `(#N)` named an issue) edits the line by hand; re-scaffolding
+    keeps the edited task.toml.
+    """
+    match = re.search(r"\(#([0-9]+)\)$", subject)
+    if match and 0 < int(match[1]) < 2**63:  # TOML integers are 64-bit
+        return f"pull_request = {int(match[1])}"
+    return ("# No trailing (#N) PR reference in the commit subject; the commit "
+            "above is the ground truth.\n"
+            "# Add pull_request = N here if the change came from a PR the "
+            "subject does not name.")
 
 
 # (path, content hash) -> NOT_SOURCES, so a repointed VERIFIER (tests)
@@ -357,9 +379,11 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
         artifacts = "\n".join(
             f'  {{ source = "{"/submission" if r == "." else f"/submission/{r}"}", '
             f'exclude = [{excludes}] }},' for r in roots)
+        subject = _git(repo, "log", "-1", "--format=%s", commit).decode(errors="replace").strip()
         (task / "task.toml").write_text(TOML.format(name=name, commit=commit, parent=parent,
                                                    artifacts=artifacts, namespace=target.namespace,
-                                                   repo_url=target.repo_url))
+                                                   repo_url=target.repo_url,
+                                                   pull_request=_pull_request_line(subject)))
     return task
 
 

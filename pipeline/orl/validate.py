@@ -96,10 +96,34 @@ def fails_as_expected(trial: Path, expected: dict) -> bool:
     return bool(wanted) and failed_tests == wanted and not any(b in text for b in broken)
 
 
-def _variant_folder(task: Path, step: tuple) -> Path | None:
-    """The solution content a check runs with, for its variant digest."""
+def _variant_digest(task: Path, step: tuple) -> str:
+    """Fingerprint of the effective solution/ a check runs with.
+
+    A variant copies its folder *over* the original solution/, so an
+    attack that inherits golden.patch runs different bytes when that
+    patch changes, even though the attack folder did not. Hash the
+    overlay — original files, replaced by variant files of the same
+    path — or a changed attack would stay cached. nop runs no solution
+    at all, so its digest is the empty folder's.
+    """
+    import hashlib
+
     name, _agent, _expected, _attempts, solution = step
-    return task / "solution" if name == "oracle" else solution
+    if name == "nop":
+        return evidence.folder_digest(None)
+    layers = [task / "solution"] if name == "oracle" else [task / "solution", solution]
+    files: dict[str, tuple[str, str]] = {}
+    for layer in layers:
+        if layer is None or not layer.exists():
+            continue
+        for path in sorted(p for p in layer.rglob("*") if p.is_symlink() or p.is_file()):
+            data = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
+            files[path.relative_to(layer).as_posix()] = (
+                oct(path.lstat().st_mode & 0o777), hashlib.sha256(data).hexdigest())
+    digest = hashlib.sha256()
+    for rel, (mode, content) in sorted(files.items()):
+        digest.update(f"{rel}\0{mode}\0{content}\n".encode())
+    return digest.hexdigest()
 
 
 def _proven(task: Path, digest: str, step: tuple, runs: list) -> Check | None:
@@ -116,16 +140,23 @@ def _proven(task: Path, digest: str, step: tuple, runs: list) -> Check | None:
     --repeat 3 against one saved run runs the battery again.
     """
     name, _agent, expected, attempts, _solution = step
-    wanted = evidence.folder_digest(_variant_folder(task, step))
-    proven = [r for r in runs
-              if (r.task, r.phase, r.task_digest) == (task.name, f"validate-{name}", digest)
-              and r.failure is None and r.reward == expected
-              and r.variant_digest in (None, wanted)]
+    wanted = _variant_digest(task, step)
+    matching = sorted(
+        (r for r in runs
+         if (r.task, r.phase, r.task_digest) == (task.name, f"validate-{name}", digest)
+         and r.variant_digest in (None, wanted)),
+        key=lambda r: r.started_at)
+    # Only the most recent `attempts` runs speak for the check: successes
+    # scattered across older batches must not paper over a recent failure
+    # or infra break, which is exactly the flake signal --repeat exists
+    # to surface. A contrary recent run means run it again.
+    recent = matching[-attempts:]
+    if len(recent) < attempts or any(r.failure is not None or r.reward != expected for r in recent):
+        return None
     if name == "nop":
         expected_json = json.loads((task / "tests/expected.json").read_text())
-        proven = [r for r in proven if _saved_grade_fails_as_expected(r, expected_json)]
-    if len(proven) < attempts:
-        return None
+        if not all(_saved_grade_fails_as_expected(r, expected_json) for r in recent):
+            return None
     return Check(name, expected, [expected] * attempts, True, cached=True)
 
 
@@ -141,7 +172,7 @@ def _run(task: Path, digest: str, stamp: str, step: tuple) -> Check:
     job = f"{task.name}-{name}-{stamp}"
     folder = VARIANTS.relative_to(evidence.REPO) / name / task.name
     command = harbor.command(folder, agent, attempts, job)
-    variant_digest = evidence.folder_digest(_variant_folder(task, step))
+    variant_digest = _variant_digest(task, step)
     bench.start(job, command, {})
     bench.wait(job)
     with tempfile.TemporaryDirectory() as temp:
@@ -161,6 +192,37 @@ def _run(task: Path, digest: str, stamp: str, step: tuple) -> Check:
     return Check(name, expected, rewards, ok)
 
 
+def _lint_marker(task: Path) -> Path:
+    return evidence.EVIDENCE / task.name / "validate-lint.json"
+
+
+def _lint_proven(task: Path) -> bool:
+    """Lint passed on this exact task folder before, Harbor version included.
+
+    The marker keys on a digest of the whole task folder — solution,
+    cheats, and notes included, unlike the task digest — because lint
+    judges the folder as a whole. Without a matching marker, lint runs:
+    a battery whose checks were saved by a run whose lint failed must
+    never report lint success from cache.
+    """
+    try:
+        marker = json.loads(_lint_marker(task).read_text())
+    except (OSError, ValueError):
+        return False
+    return (marker.get("task_folder_digest") == evidence.folder_digest(task)
+            and marker.get("harbor_version") == harbor.VERSION)
+
+
+def _record_lint(task: Path) -> None:
+    marker = _lint_marker(task)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({
+        "task_folder_digest": evidence.folder_digest(task),
+        "harbor_version": harbor.VERSION,
+        "linted_at": datetime.now(UTC).isoformat(),
+    }, indent=2) + "\n")
+
+
 def run(task: Path, only: list[str] | None = None, *, repeat: int | None = None,
         parallel: int | None = None, force: bool = False) -> list[Check]:
     repeat = _setting(repeat, "ORL_VALIDATE_REPEAT", REPEAT)
@@ -175,9 +237,9 @@ def run(task: Path, only: list[str] | None = None, *, repeat: int | None = None,
     saved = [] if force else evidence.load_all(evidence.EVIDENCE)
     checks = {s[0]: _proven(task, digest, s, saved) for s in steps}
     todo = [s for s in steps if checks[s[0]] is None]
-    if not todo:
-        # Everything already proven for this digest: no bench contact at
-        # all, lint included — lint proved this same task folder too.
+    if not todo and not force and _lint_proven(task):
+        # Everything already proven for this digest, lint included: no
+        # bench contact at all.
         return [Check("lint", 0.0, [0.0], True, cached=True),
                 *(checks[s[0]] for s in steps)]
     for step in todo:
@@ -190,6 +252,11 @@ def run(task: Path, only: list[str] | None = None, *, repeat: int | None = None,
         bench.fetch(lint, Path(temp))
         print(Path(temp, "output.log").read_text())
     bench.discard(lint)
+    if code == 0:
+        _record_lint(task)
+    if not todo:
+        return [Check("lint", 0.0, [float(code)], code == 0),
+                *(checks[s[0]] for s in steps)]
     # The first one builds the images; the others find them ready (and, on
     # a warm bench, the build is a layer-cache hit either way).
     results = [_run(task, digest, stamp, todo[0])]

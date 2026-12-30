@@ -86,7 +86,7 @@ def repo_digest(repo: Path) -> str:
         # content that matters, not the bytes behind it.
         data = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
         content = hashlib.sha256(data).hexdigest()
-        digest.update(f"{rel}\0{oct(path.stat().st_mode & 0o777)}\0{content}\n".encode())
+        digest.update(f"{rel}\0{oct(path.lstat().st_mode & 0o777)}\0{content}\n".encode())
     return digest.hexdigest()
 
 

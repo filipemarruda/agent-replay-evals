@@ -33,7 +33,10 @@ The battery, in order:
 
 1. Checks already proven for this exact task digest and variant content
    are read back from evidence and not re-run (marked `(cached)`); if
-   every check is proven, the bench is not contacted at all. Editing the
+   every check is proven and lint already passed on this exact task
+   folder (a marker in evidence records that), the bench is not
+   contacted at all. A recent failed or infra-broken run blocks the
+   cache for its check: scattered older successes do not paper over it. Editing the
    instruction, environment, or tests changes the digest and re-runs
    everything; editing one alternative/attack re-runs only that check.
    `--force` re-runs proven checks anyway (and is the escape hatch after

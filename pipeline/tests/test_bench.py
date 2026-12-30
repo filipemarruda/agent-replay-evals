@@ -73,3 +73,11 @@ def test_wait_polls_fast_then_backs_off(fake_ssh, monkeypatch):
     fake_ssh.replies = [(0, "running\n")] * 4 + [(0, "exit 0\n")]
     assert bench.wait("j") == 0
     assert sleeps == [2.0, 4.0, 8.0, 10]
+
+
+def test_repo_digest_survives_a_dangling_symlink(tmp_path):
+    (tmp_path / "link").symlink_to("nowhere/at/all")
+    before = bench.repo_digest(tmp_path)
+    (tmp_path / "link").unlink()
+    (tmp_path / "link").symlink_to("somewhere/else")
+    assert bench.repo_digest(tmp_path) != before

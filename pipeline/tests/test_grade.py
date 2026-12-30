@@ -1175,6 +1175,7 @@ def test_a_tasks_own_worker_setting_wins():
 
 def test_gradle_go_and_pytest_xdist_workers_are_capped():
     assert grade._limit_workers(["gradle", "--offline", "test"], 4)[1] == "--max-workers=4"
+    assert grade._limit_workers(["./gradlew", "--offline", "test"], 4)[1] == "--max-workers=4"
     assert grade._limit_workers(["go", "test", "-json", "./..."], 4)[2] == "-p=4"
     assert grade._limit_workers(["python", "-m", "pytest", "-n", "auto", "t.py"], 4) == \
         ["python", "-m", "pytest", "-n", "4", "t.py"]

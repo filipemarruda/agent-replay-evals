@@ -1541,7 +1541,7 @@ def _limit_workers(command: list[str], workers: int) -> list[str]:
     if is_runner("vitest") and not any("maxWorkers" in arg for arg in command):
         at = command.index("run") + 1 if "run" in command else len(command)
         return [*command[:at], f"--maxWorkers={workers}", *command[at:]]
-    if command and Path(command[0]).name == "gradle" and not any(
+    if command and Path(command[0]).name in ("gradle", "gradlew") and not any(
             arg.startswith("--max-workers") for arg in command):
         return [command[0], f"--max-workers={workers}", *command[1:]]
     if is_runner("pytest") and "-n" in command:

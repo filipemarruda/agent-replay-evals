@@ -79,9 +79,10 @@ def folder_digest(folder: Path | None) -> str:
     """
     digest = hashlib.sha256()
     if folder is not None:
-        for path in sorted(p for p in folder.rglob("*") if p.is_file()):
-            content = hashlib.sha256(path.read_bytes()).hexdigest()
-            mode = oct(path.stat().st_mode & 0o777)
+        for path in sorted(p for p in folder.rglob("*") if p.is_symlink() or p.is_file()):
+            data = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
+            content = hashlib.sha256(data).hexdigest()
+            mode = oct(path.lstat().st_mode & 0o777)
             digest.update(f"{path.relative_to(folder).as_posix()}\0{mode}\0{content}\n".encode())
     return digest.hexdigest()
 

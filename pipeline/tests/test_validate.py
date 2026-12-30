@@ -194,3 +194,36 @@ def test_settings_come_from_flag_then_env(lab, monkeypatch):
 def test_an_unknown_check_is_refused_not_cached(lab):
     with pytest.raises(ValueError, match="unknown check"):
         validate.run(lab.task, ["nope"])
+
+
+def test_editing_the_golden_patch_reruns_attacks_that_inherit_it(lab):
+    # The attack folder is unchanged, but variant() copies it over the
+    # original solution/: a new golden.patch is a new effective attack.
+    verdict(lab)
+    (lab.task / "solution/golden.patch").write_text("a different golden patch")
+    checks = {c.name: c for c in validate.run(lab.task)}
+    assert not checks["cheat-one"].cached and not checks["oracle"].cached
+    assert checks["nop"].cached
+
+
+def test_a_recent_failure_blocks_the_cache(lab):
+    verdict(lab)
+    lab.results["oracle"] = (0, None, ["x"])
+    validate.run(lab.task, ["oracle"], force=True)  # now the latest oracle run failed
+    lab.results["oracle"] = (1, None, [])
+    checks = {c.name: c for c in validate.run(lab.task)}
+    assert not checks["oracle"].cached and checks["oracle"].ok
+    assert checks["nop"].cached
+
+
+def test_failed_lint_is_never_cached_as_success(lab, monkeypatch):
+    monkeypatch.setattr(bench, "wait", lambda job, every=10: 1 if "-lint-" in job else 0)
+    checks = validate.run(lab.task)
+    assert not checks[0].ok and all(c.ok for c in checks[1:])
+    # Checks are saved and proven, but lint has no proof: it runs again
+    # and still fails, instead of reporting cached success.
+    lab.starts.clear()
+    checks = validate.run(lab.task)
+    assert not checks[0].ok and not checks[0].cached
+    assert [j for j in lab.starts if "-lint-" in j]
+    assert all(c.cached for c in checks[1:])

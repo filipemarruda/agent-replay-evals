@@ -1,0 +1,137 @@
+# Quickstart: mine your own repository
+
+From clone to first candidate, then to a scaffolded task. Commands below
+were verified against the current CLI; the worked example uses
+[HTTPX](https://github.com/encode/httpx) (see
+[`CASE-STUDY-PYTHON.md`](CASE-STUDY-PYTHON.md) for why), but any git
+repository works.
+
+## 0. Prerequisites
+
+- [`uv`](https://docs.astral.sh/uv/) and git.
+- A clone of this repository and a clone of the target repository.
+- Mining and scaffolding run locally and only read git history. Validating
+  and calibrating tasks additionally need a Docker bench reachable over
+  SSH (`ORL_BENCH`) — see the README.
+
+```bash
+git clone https://github.com/filipemarruda/agent-replay-evals
+git clone https://github.com/encode/httpx   # your target repository
+cd agent-replay-evals
+uv run --directory pipeline pytest -q      # sanity: pipeline tests pass
+```
+
+## 1. Configure the target
+
+Target-specific settings are environment variables, not code edits:
+
+| Variable | Meaning | Example |
+|---|---|---|
+| `ORL_TARGET_REPO` | Clone URL baked into task images | `https://github.com/encode/httpx` |
+| `ORL_TASK_NAMESPACE` | Task name prefix | `httpx` |
+| `ORL_BASE_IMAGE` | Docker base image for task environments | `python:3.13-slim` |
+| `ORL_APP_USER` | User inside the task image | `root` |
+| `ORL_INSTALL_COMMAND` | Dependency install inside the image | `pip install -e .[test]` |
+| `ORL_PATH_FILTER` | Regex: which paths count as runnable source | `^httpx/.*\.py$` |
+| `ORL_TEST_PATTERN` | Regex: which files count as tests | (default covers `test_*.py`) |
+| `ORL_SUBJECT_PATTERN` | Regex for commit subjects; last group = PR number | `^.*\(#([0-9]+)\)$` |
+
+The defaults assume a `src/`-layout project with conventional-commit
+subjects. If your repository differs, the mining dry-run in the next step
+tells you immediately: zero candidates almost always means a filter
+mismatch, not a lack of history.
+
+```bash
+export ORL_TARGET_REPO=https://github.com/encode/httpx
+export ORL_TASK_NAMESPACE=httpx
+export ORL_BASE_IMAGE=python:3.13-slim
+export ORL_APP_USER=root
+export ORL_INSTALL_COMMAND='pip install -e .'
+export ORL_PATH_FILTER='^httpx/.*\.py$'
+export ORL_SUBJECT_PATTERN='^.*\(#([0-9]+)\)$'
+```
+
+## 2. Mine candidates
+
+```bash
+uv run --directory pipeline python -m orl.mine ../httpx
+```
+
+Each line is one candidate: a small (≤5 source files), tested change with
+a PR reference. Real output (first lines, HTTPX):
+
+```text
+7b19cd5f4b  change   #3389   2 sources, 2 tests  Move utility functions from _utils.py to _client.py (#3389)
+5dda2aa306  change   #3376   1 sources, 1 tests  Just use default `safe=...` characters for `urlescape` (#3376)
+ba2e51215e  change   #3373   2 sources, 1 tests  Review urlescape percent-safe set, and use + behavior for form spaces. (#3373)
+d293374b66  change   #3371   1 sources, 1 tests  Review URL percent escaping sets, from whatwg. (#3371)
+```
+
+Reading the ranking: there is no score column — mining is a filter, not a
+ranker. Triage by hand, preferring commits where the obvious fix looks
+right but is subtly wrong, reproduction is non-trivial, and the symptom
+undersells the cause (see [`RESULTS.md`](RESULTS.md) for why: difficulty
+comes from candidate selection, not from hiding the instruction).
+
+Got zero candidates? Check, in order: subject convention
+(`ORL_SUBJECT_PATTERN`), source layout (`ORL_PATH_FILTER`), test layout
+(`ORL_TEST_PATTERN`). The HTTPX case study walks through exactly this
+funnel.
+
+## 3. Scaffold a candidate
+
+Scaffolding turns a candidate commit into a task skeleton: environment
+Dockerfiles pinned to the parent commit, the golden patch as the oracle
+solution, the commit's test suites, and `task.toml`. It is a library call
+today, not a CLI subcommand:
+
+```bash
+uv run --directory pipeline python - <<'EOF'
+from pathlib import Path
+from orl.scaffold import create
+
+create(
+    name="httpx-example",          # task folder name
+    commit="6d852d319a",           # candidate commit from mining
+    parent="6d852d319a^",          # its parent: where the agent starts
+    sources=["httpx/*.py"],        # glob(s) for the graded source files
+    repo=Path("../httpx"),         # target clone
+    tasks=Path("tasks"),           # where tasks are written (keep private!)
+)
+EOF
+```
+
+This writes `tasks/httpx-example/` with `environment/`, `solution/`,
+`tests/`, and `task.toml`. Two files are then finished by hand — this is
+the actual task-authoring work, and the part that must stay private:
+
+- `instruction.md` — the symptom-only prompt, in the tone of an issue.
+  No cause, no solution.
+- `tests/expected.json` — which tests must flip from fail to pass, the
+  test-runner command for your stack, and extra probes for shortcuts the
+  original tests let through.
+
+## 4. Validate, then calibrate
+
+With a Docker bench configured (`ORL_BENCH=user@your-docker-host`, agent
+credentials in a local vault outside the repo — see the README):
+
+```bash
+uv run --directory pipeline python -m orl.validate httpx-example
+uv run --directory pipeline python -m orl.calibrate httpx-example --attempts 3
+uv run --directory pipeline python -m orl.report --check
+```
+
+Validation runs the battery from the README: do-nothing must score 0,
+the oracle and a second correct solution must score 1, and every
+anti-cheat alternative must be rejected. Only then does calibration
+against real agents mean anything.
+
+## Rules that keep the evaluation honest
+
+- **Tasks, solutions, verifiers, and evidence stay private.** Publish the
+  pipeline and aggregate findings; never the answers.
+- **Difficulty from selection, not obfuscation.** A vague instruction
+  makes a task unfair, not hard.
+- **Few attempts = signal, not ranking.** Do not present small-sample
+  pass rates as model comparisons.

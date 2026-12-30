@@ -34,7 +34,7 @@ Target-specific settings are environment variables, not code edits:
 | `ORL_INSTALL_COMMAND` | Dependency install inside the image | `pip install -e .[test]` |
 | `ORL_RUNNER` | Test-runner preset written into `expected.json` (`vitest` or `pytest`) | `pytest` |
 | `ORL_RUNNER_COMMAND` | Custom runner command, shell-split; needs `{report}` and `{files}` | (preset) |
-| `ORL_RUNNER_ENV` | Runner env as a JSON object of strings, replacing the preset's | (preset) |
+| `ORL_RUNNER_ENV` | Runner env as a JSON object of strings, replacing the preset's (written into the task files: configuration only, never credentials) | (preset) |
 | `ORL_PATH_FILTER` | Regex: which paths count as runnable source | `^httpx/.*\.py$` |
 | `ORL_TEST_PATTERN` | Regex: which files count as tests | (default covers `test_*.py`) |
 | `ORL_SUBJECT_PATTERN` | Regex for commit subjects; last group = PR number | `^.*\(#([0-9]+)\)$` |
@@ -121,7 +121,10 @@ the actual task-authoring work, and the part that must stay private:
   full names (`describe > test`), or for pytest the nodeid without its
   file part (`test_plain`, `test_param[1]`, `TestThing::test_method`).
   The pytest preset writes a JUnit XML report, which the verifier reads
-  alongside Vitest JSON.
+  alongside Vitest JSON. The runner's `driver` entry names the throwaway
+  test file probes run through it (`test_{id}.py` for pytest,
+  `{id}.test.ts` for Vitest), so probe drivers are written in the
+  target's own test idiom.
 - `alternative/solve.sh` — a second correct solution, written a different
   way than the golden patch. Validation refuses to run without it: it
   proves the verifier accepts correct answers it has never seen.

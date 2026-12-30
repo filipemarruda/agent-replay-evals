@@ -100,3 +100,33 @@ def test_unbalanced_orl_runner_command_is_refused(monkeypatch):
     monkeypatch.setenv("ORL_RUNNER_COMMAND", "pytest --junitxml={report} -k 'not slow {files}")
     with pytest.raises(ValueError, match="ORL_RUNNER_COMMAND"):
         Target.from_env()
+
+
+def test_presets_name_probe_drivers_the_runner_collects():
+    assert PYTEST_RUNNER.driver == "test_{id}.py"
+    assert VITEST_RUNNER.driver == "{id}.test.ts"
+    assert ORCA.runner.driver == "{id}.test.ts"
+
+
+@pytest.mark.parametrize("driver", ["driver.py", "sub/test_{id}.py"])
+def test_a_driver_without_a_usable_id_is_refused(driver):
+    with pytest.raises(ValueError, match="driver"):
+        Runner(command=PYTEST_RUNNER.command, driver=driver)
+
+
+@pytest.mark.parametrize("env", [(("", "1"),), (("A=B", "1"),), (("A\0B", "1"),), (("A", "1\0"),)])
+def test_env_entries_a_process_cannot_take_are_refused(env):
+    with pytest.raises(ValueError, match="env"):
+        Runner(command=PYTEST_RUNNER.command, env=env)
+
+
+def test_bad_orl_runner_env_key_names_the_variable(monkeypatch):
+    monkeypatch.setenv("ORL_RUNNER_ENV", '{"A=B": "1"}')
+    with pytest.raises(ValueError, match="ORL_RUNNER_ENV"):
+        Target.from_env()
+
+
+def test_custom_command_keeps_the_preset_driver(monkeypatch):
+    monkeypatch.setenv("ORL_RUNNER", "pytest")
+    monkeypatch.setenv("ORL_RUNNER_COMMAND", "uv run pytest --junitxml={report} {files}")
+    assert Target.from_env().runner.driver == "test_{id}.py"

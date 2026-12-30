@@ -104,7 +104,7 @@ def test_typescript_suites_scaffold_the_vitest_runner(repo, tmp_path, monkeypatc
     task = scaffold.create("demo", commit, parent, ["src/*"], root, tmp_path / "tasks")
     runner = _expected_runner(task)
     assert runner["command"][:2] == ["node", "node_modules/vitest/vitest.mjs"]
-    assert runner["env"] == {}
+    assert runner["env"] == {} and runner["driver"] == "{id}.test.ts"
 
 
 def test_python_suites_scaffold_the_pytest_runner(tmp_path, monkeypatch):
@@ -130,6 +130,7 @@ def test_python_suites_scaffold_the_pytest_runner(tmp_path, monkeypatch):
     assert runner["command"][:3] == ["python", "-m", "pytest"]
     assert "--junitxml={report}" in runner["command"] and "{files}" in runner["command"]
     assert runner["env"] == {"PYTHONDONTWRITEBYTECODE": "1"}
+    assert runner["driver"] == "test_{id}.py"
 
 
 def test_configured_runner_reaches_expected_json(repo, tmp_path, monkeypatch):

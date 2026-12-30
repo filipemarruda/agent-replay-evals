@@ -158,7 +158,8 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
         (task / "tests/expected.json").write_text(json.dumps({
             "roots": roots, "sources": sources,
             "suites": [{"file": f, "tests": [], "fixed": []} for f in suites],
-            "runner": {"command": list(runner.command), "env": dict(runner.env)},
+            "runner": {"command": list(runner.command), "env": dict(runner.env),
+                       "driver": runner.driver},
             "probes": [], "structure": []}, indent=2) + "\n")
     if not (task / "task.toml").exists():
         excludes = ", ".join(json.dumps(e) for e in target.artifact_excludes)

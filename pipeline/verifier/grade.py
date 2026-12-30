@@ -145,20 +145,25 @@ def _junit_name(case: ET.Element, file: str | None) -> str:
 
     That is the pytest nodeid without its file part, so the author copies it
     from pytest's own output. JUnit only carries the dotted classname, so the
-    class part is whatever follows the module part of `file` in it.
+    class part is whatever follows the module part of `file` in it. Both are
+    compared in dotted form: a directory may itself contain dots.
     """
     classname = case.get("classname", "")
-    parts = classname.split(".") if classname else []
     if file:
         module = Path(file).with_suffix("").parts
         if module and module[-1] == "__init__":
             module = module[:-1]
         # The module may be a suffix of the classname (src layout, or a tests/
         # tree that is not a package); take the longest overlap.
-        for overlap in range(min(len(module), len(parts)), 0, -1):
-            if parts[:overlap] == list(module[-overlap:]):
-                parts = parts[overlap:]
+        for start in range(len(module)):
+            dotted = ".".join(module[start:])
+            if classname == dotted:
+                classname = ""
                 break
+            if classname.startswith(dotted + "."):
+                classname = classname[len(dotted) + 1:]
+                break
+    parts = classname.split(".") if classname else []
     return "::".join([*parts, case.get("name", "")])
 
 
@@ -170,10 +175,12 @@ def _junit_file(case: ET.Element, app: Path) -> str | None:
     # classname prefix that is a real module under app is the file.
     parts = case.get("classname", "").split(".")
     for end in range(len(parts), 0, -1):
-        for candidate in (app.joinpath(*parts[:end]).with_suffix(".py"),
-                          app.joinpath(*parts[:end], "__init__.py")):
-            if candidate.is_file():
-                return str(candidate)
+        # The classname may omit a src/ import root.
+        for root in (app, app / "src"):
+            for candidate in (root.joinpath(*parts[:end]).with_suffix(".py"),
+                              root.joinpath(*parts[:end], "__init__.py")):
+                if candidate.is_file():
+                    return str(candidate)
     return None
 
 
@@ -219,11 +226,11 @@ def run_runner(files: list[str], env: dict[str, str],
         if arg == "{files}":
             command += files
         else:
-            command.append(arg.format(report=report))
+            command.append(arg.replace("{report}", str(report)))
     code, log = as_user(command, APP, runner.get("env", {}) | env)
     try:
         return code, _parse_report(report.read_text()), log
-    except OSError:
+    except (OSError, ValueError):  # missing, or not UTF-8: no usable report
         return code, None, log
 
 
@@ -238,7 +245,8 @@ def observe(driver: Path, folder: str, data: object, runner: dict | None = None)
     work = scratch()
     (work / "in.json").write_text(json.dumps(data))
     (work / "in.json").chmod(0o644)
-    name = f"{folder}/{uuid.uuid4().hex}.test.ts"
+    template = (runner if runner is not None else _RUNNER or {}).get("driver", "{id}.test.ts")
+    name = f"{folder}/{template.replace('{id}', uuid.uuid4().hex)}"
     _install(driver, APP / name)
     _, _, log = run_runner([name], {"PROBE_IN": str(work / "in.json"), "PROBE_OUT": str(work / "out.json")},
                            runner if runner is not None else _RUNNER)

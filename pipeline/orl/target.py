@@ -18,16 +18,25 @@ class Runner:
     `{report}` expands to the report path the verifier reads back, `{files}`
     to the suite files; both placeholders are required, or the verifier has
     nothing to judge. The report may be a Vitest JSON report or a pytest
-    JUnit XML report (see `pipeline/verifier/grade.py`).
+    JUnit XML report (see `pipeline/verifier/grade.py`). `driver` names the
+    throwaway test file a probe runs through this runner (`{id}` is random),
+    so it must match what the runner collects. Env values are written into
+    the task files verbatim: configuration only, never credentials.
     """
 
     command: tuple[str, ...]
     env: tuple[tuple[str, str], ...] = ()
+    driver: str = "{id}.test.ts"
 
     def __post_init__(self) -> None:
         if "{files}" not in self.command or not any("{report}" in arg for arg in self.command):
             raise ValueError("runner command needs {files} and {report} placeholders: "
                              f"{' '.join(self.command)!r}")
+        if "{id}" not in self.driver or "/" in self.driver:
+            raise ValueError(f"runner driver needs an {{id}} placeholder and no path: {self.driver!r}")
+        for key, value in self.env:
+            if not key or "=" in key or "\0" in key or "\0" in value:
+                raise ValueError(f"runner env entry cannot reach a process environment: {key!r}")
 
 
 VITEST_RUNNER = Runner(command=(
@@ -42,7 +51,8 @@ VITEST_RUNNER = Runner(command=(
 PYTEST_RUNNER = Runner(
     command=("python", "-m", "pytest", "-q", "-p", "no:cacheprovider",
              "-o", "junit_family=xunit1", "--junitxml={report}", "{files}"),
-    env=(("PYTHONDONTWRITEBYTECODE", "1"),))
+    env=(("PYTHONDONTWRITEBYTECODE", "1"),),
+    driver="test_{id}.py")
 
 RUNNERS = {"vitest": VITEST_RUNNER, "pytest": PYTEST_RUNNER}
 
@@ -65,7 +75,8 @@ def _runner_from_env() -> Runner | None:
             split = tuple(shlex.split(command))
         except ValueError as error:
             raise ValueError(f"ORL_RUNNER_COMMAND does not split like a shell line: {error}") from error
-        runner = Runner(command=split, env=runner.env if runner else ())
+        runner = Runner(command=split, env=runner.env if runner else (),
+                        driver=runner.driver if runner else VITEST_RUNNER.driver)
     if runner_env := env("ORL_RUNNER_ENV"):
         try:
             parsed = json.loads(runner_env)
@@ -74,8 +85,12 @@ def _runner_from_env() -> Runner | None:
         if not isinstance(parsed, dict) or not all(
                 isinstance(k, str) and isinstance(v, str) for k, v in parsed.items()):
             raise ValueError("ORL_RUNNER_ENV must be a JSON object of string values")
-        runner = Runner(command=runner.command if runner else VITEST_RUNNER.command,
-                        env=tuple(sorted(parsed.items())))
+        base = runner or VITEST_RUNNER
+        try:
+            runner = Runner(command=base.command, env=tuple(sorted(parsed.items())),
+                            driver=base.driver)
+        except ValueError as error:
+            raise ValueError(f"ORL_RUNNER_ENV: {error}") from error
     return runner
 
 

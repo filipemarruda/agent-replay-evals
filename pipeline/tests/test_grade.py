@@ -234,3 +234,88 @@ def test_python_suites_grade_through_the_junit_report(tmp_path):
         return 0, grade._parse_report(xml, app), "pytest output"
 
     assert grade.grade(sent, app, tests, out, pytest_runner) == []
+
+
+def test_junit_names_survive_dotted_directories(tmp_path):
+    xml = ('<testsuites><testsuite>'
+           '<testcase classname="tests.api.v1.test_a" name="test_x" file="tests/api.v1/test_a.py" />'
+           '<testcase classname="tests.api.v1.test_a.TestThing" name="test_y" '
+           'file="tests/api.v1/test_a.py" />'
+           '</testsuite></testsuites>')
+    report = grade._parse_report(xml, tmp_path)
+    names = [c["fullName"] for c in report["testResults"][0]["assertionResults"]]
+    assert names == ["test_x", "TestThing::test_y"]
+
+
+def test_junit_without_file_attributes_finds_src_layout_modules(tmp_path):
+    write(tmp_path, {"src/pkg/test_a.py": ""})
+    xml = ('<testsuites><testsuite>'
+           '<testcase classname="pkg.test_a.TestThing" name="test_method" />'
+           '</testsuite></testsuites>')
+    report = grade._parse_report(xml, tmp_path)
+    assert report["testResults"][0]["name"] == str(tmp_path / "src/pkg/test_a.py")
+    assert report["testResults"][0]["assertionResults"][0]["fullName"] == "TestThing::test_method"
+
+
+def _fake_process(monkeypatch, tmp_path, report_bytes):
+    """run_runner with the container taken out: records argv, writes the report."""
+    seen = {}
+    monkeypatch.setattr(grade, "scratch", lambda: tmp_path)
+
+    def as_user(argv, cwd, env):
+        seen["argv"], seen["env"] = argv, env
+        for arg in argv:
+            if arg.startswith("--junitxml="):
+                (tmp_path / "report.json").write_bytes(report_bytes)
+        return 0, "runner log"
+
+    monkeypatch.setattr(grade, "as_user", as_user)
+    return seen
+
+
+def test_run_runner_reads_a_junit_report(monkeypatch, tmp_path):
+    # Through the production path, not a callback: placeholders expand,
+    # literal braces in a hand-written command survive, JUnit is parsed.
+    seen = _fake_process(monkeypatch, tmp_path, JUNIT.encode())
+    runner = {"command": ["python", "-m", "pytest", "--junitxml={report}",
+                          "-k", "{not-a-placeholder}", "{files}"],
+              "env": {"PYTHONDONTWRITEBYTECODE": "1"}}
+    code, report, log = grade.run_runner(["tests/test_demo.py"], {}, runner)
+    assert (code, log) == (0, "runner log")
+    assert seen["argv"][-2:] == ["{not-a-placeholder}", "tests/test_demo.py"]
+    assert seen["env"] == {"PYTHONDONTWRITEBYTECODE": "1"}
+    names = {c["fullName"] for c in report["testResults"][0]["assertionResults"]}
+    assert "TestThing::test_method" in names
+
+
+def test_run_runner_treats_non_utf8_reports_as_no_report(monkeypatch, tmp_path):
+    _fake_process(monkeypatch, tmp_path, b"\xff\xfe not utf-8")
+    runner = {"command": ["python", "-m", "pytest", "--junitxml={report}", "{files}"]}
+    assert grade.run_runner(["tests/test_demo.py"], {}, runner)[1] is None
+
+
+@pytest.mark.parametrize("runner,pattern", [
+    ({"driver": "test_{id}.py"}, r"src/test_[0-9a-f]+\.py"),
+    ({"command": []}, r"src/[0-9a-f]+\.test\.ts"),  # old expected.json: no driver key
+    (None, r"src/[0-9a-f]+\.test\.ts"),
+])
+def test_observe_names_the_driver_for_the_runner(monkeypatch, tmp_path, runner, pattern):
+    import re
+    app = tmp_path / "app"
+    (app / "src").mkdir(parents=True)
+    monkeypatch.setattr(grade, "APP", app)
+    monkeypatch.setattr(grade, "scratch", lambda: tmp_path)
+    seen = {}
+
+    def run_runner(files, env, _runner=None):
+        seen["file"] = files[0]
+        assert (app / files[0]).read_text() == "driver\n"
+        (tmp_path / "out.json").write_text('{"answer": 42}')
+        return 0, None, ""
+
+    monkeypatch.setattr(grade, "run_runner", run_runner)
+    driver = tmp_path / "driver.txt"
+    driver.write_text("driver\n")
+    assert grade.observe(driver, "src", {"in": 1}, runner) == {"answer": 42}
+    assert re.fullmatch(pattern, seen["file"])
+    assert not (app / seen["file"]).exists()  # cleaned up afterwards

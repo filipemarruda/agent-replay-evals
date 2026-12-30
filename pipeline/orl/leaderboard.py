@@ -127,6 +127,10 @@ def _validate(row: object, index: int) -> dict:
             raise Invalid(f"{where}: passed_attempts ({passed}) cannot fit in "
                           f"resolved_tasks x attempts_per_task "
                           f"({resolved * attempts})")
+        if resolved > passed:
+            raise Invalid(f"{where}: resolved_tasks ({resolved}) exceeds "
+                          f"passed_attempts ({passed}); each resolved task "
+                          "needs at least one passing attempt")
     return clean
 
 
@@ -148,12 +152,14 @@ def load(data: object) -> list[dict]:
         seen.add(key)
         # Tasks and the discriminating band are properties of the batch,
         # pooled across pairs; rows of one batch must not disagree on them.
-        batch = batches.setdefault(row["batch"], row)
+        batch = batches.setdefault(row["batch"], {})
         for field in ("tasks", "discriminating_tasks"):
-            if batch[field] is not None and row[field] is not None \
-                    and batch[field] != row[field]:
+            if row[field] is None:
+                continue
+            known = batch.setdefault(field, row[field])
+            if known != row[field]:
                 raise Invalid(f"batch {row['batch']!r}: rows disagree on {field} "
-                              f"({batch[field]} vs {row[field]})")
+                              f"({known} vs {row[field]})")
     return rows
 
 

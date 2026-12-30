@@ -96,6 +96,7 @@ def test_malformed_input_is_rejected(data):
     {"resolved_tasks": 7}, {"discriminating_tasks": 7},
     {"passed_attempts": 0, "resolved_tasks": 1},   # disagree on any success
     {"passed_attempts": 16, "resolved_tasks": 5},  # cannot fit in 5 x 3
+    {"passed_attempts": 2, "resolved_tasks": 5},   # 5 solved, only 2 passes
     {"mean_cost_usd_per_scored_attempt": -1},
     {"mean_wall_time_seconds_per_scored_attempt": float("inf")},
     {"date": "30/12/2026"}, {"date": "2026-2-3"}, {"pipeline_version": ""},
@@ -118,6 +119,13 @@ def test_batch_rows_must_agree_on_batch_properties():
                                                scored_attempts=18)]})
     with pytest.raises(leaderboard.Invalid, match="disagree on discriminating"):
         leaderboard.table({"rows": [row(), row(agent="b", discriminating_tasks=2)]})
+    # A null first row must not mask a conflict between later rows.
+    with pytest.raises(leaderboard.Invalid, match="disagree on discriminating"):
+        leaderboard.table({"rows": [
+            row(discriminating_tasks=None),
+            row(agent="b", discriminating_tasks=2),
+            row(agent="c", discriminating_tasks=4),
+        ]})
 
 
 def test_duplicate_pair_on_a_batch_is_rejected():

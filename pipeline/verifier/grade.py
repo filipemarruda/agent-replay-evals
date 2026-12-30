@@ -167,21 +167,41 @@ def _junit_name(case: ET.Element, file: str | None) -> str:
     return "::".join([*parts, case.get("name", "")])
 
 
-def _junit_file(case: ET.Element, app: Path) -> str | None:
+def _module_index(app: Path) -> dict[str, Path]:
+    """Dotted module name -> file, for every Python module under `app`.
+
+    Directory names keep their dots (tests/api.v1/test_a.py is the module
+    tests.api.v1.test_a), and every suffix is indexed so a classname that
+    omits an import root (src layout) still matches. The shortest path wins
+    a tie, so a module at the root beats one nested under src/.
+    """
+    index: dict[str, Path] = {}
+    for folder, dirs, names in os.walk(app):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", "__pycache__")]
+        for name in names:
+            if not name.endswith(".py"):
+                continue
+            path = Path(folder, name)
+            parts = path.relative_to(app).with_suffix("").parts
+            if parts and parts[-1] == "__init__":
+                parts = parts[:-1]
+            for start in range(len(parts)):
+                dotted = ".".join(parts[start:])
+                if dotted not in index or len(path.parts) < len(index[dotted].parts):
+                    index[dotted] = path
+    return index
+
+
+def _junit_file(case: ET.Element, app: Path, index: dict[str, Path] | None = None) -> str | None:
     """The suite file a testcase came from, as an absolute path under `app`."""
     if file := case.get("file"):
         return str(app / file)
     # No file attribute (junit_family=xunit2, the pytest default): the longest
-    # classname prefix that is a real module under app is the file.
-    parts = case.get("classname", "").split(".")
-    for end in range(len(parts), 0, -1):
-        # The classname may omit a src/ import root.
-        for root in (app, app / "src"):
-            for candidate in (root.joinpath(*parts[:end]).with_suffix(".py"),
-                              root.joinpath(*parts[:end], "__init__.py")):
-                if candidate.is_file():
-                    return str(candidate)
-    return None
+    # dotted module name that prefixes the classname is the file.
+    classname = case.get("classname", "")
+    matches = [(len(dotted), path) for dotted, path in (index or {}).items()
+               if classname == dotted or classname.startswith(dotted + ".")]
+    return str(max(matches)[1]) if matches else None
 
 
 def _parse_report(text: str, app: Path = APP) -> dict | None:
@@ -202,9 +222,12 @@ def _parse_report(text: str, app: Path = APP) -> dict | None:
         root = ET.fromstring(text)
     except ET.ParseError:
         return None
+    cases = list(root.iter("testcase"))
+    # Built once, and only when a testcase actually lacks a file attribute.
+    index = _module_index(app) if any(not case.get("file") for case in cases) else None
     results: dict[str, list[dict]] = {}
-    for case in root.iter("testcase"):
-        file = _junit_file(case, app)
+    for case in cases:
+        file = _junit_file(case, app, index)
         if file is None:
             continue
         status = next((tag for tag in ("error", "failure", "skipped")
@@ -237,6 +260,21 @@ def run_runner(files: list[str], env: dict[str, str],
 _RUNNER: dict | None = None  # set by grade() from expected.json, for probes
 
 
+def _task_runner() -> dict | None:
+    """The task's runner config, for probes.
+
+    Probes run in a fresh Python subprocess, so the _RUNNER grade() set is
+    not inherited; read it back from the trusted expected.json in /tests.
+    """
+    global _RUNNER
+    if _RUNNER is None:
+        try:
+            _RUNNER = json.loads((TESTS / "expected.json").read_text()).get("runner")
+        except (OSError, ValueError):
+            pass
+    return _RUNNER
+
+
 def observe(driver: Path, folder: str, data: object, runner: dict | None = None) -> object:
     """Runs a driver, a test file that calls the agent's code and writes what came back.
 
@@ -245,11 +283,12 @@ def observe(driver: Path, folder: str, data: object, runner: dict | None = None)
     work = scratch()
     (work / "in.json").write_text(json.dumps(data))
     (work / "in.json").chmod(0o644)
-    template = (runner if runner is not None else _RUNNER or {}).get("driver", "{id}.test.ts")
+    runner = runner if runner is not None else _task_runner()
+    template = (runner or {}).get("driver", "{id}.test.ts")
     name = f"{folder}/{template.replace('{id}', uuid.uuid4().hex)}"
     _install(driver, APP / name)
     _, _, log = run_runner([name], {"PROBE_IN": str(work / "in.json"), "PROBE_OUT": str(work / "out.json")},
-                           runner if runner is not None else _RUNNER)
+                           runner)
     (APP / name).unlink()
     try:
         return json.loads((work / "out.json").read_text())

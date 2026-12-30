@@ -304,6 +304,8 @@ def test_observe_names_the_driver_for_the_runner(monkeypatch, tmp_path, runner, 
     app = tmp_path / "app"
     (app / "src").mkdir(parents=True)
     monkeypatch.setattr(grade, "APP", app)
+    monkeypatch.setattr(grade, "TESTS", tmp_path / "no-tests")
+    monkeypatch.setattr(grade, "_RUNNER", None)
     monkeypatch.setattr(grade, "scratch", lambda: tmp_path)
     seen = {}
 
@@ -331,4 +333,69 @@ def test_junit_nested_project_paths_match_their_suites(tmp_path):
     report = grade._parse_report(xml, tmp_path)
     assert report["testResults"][0]["name"] == str(tmp_path / "subproject/tests/test_a.py")
     assert report["testResults"][0]["assertionResults"] == [
+        {"fullName": "test_a", "status": "passed"}]
+
+
+def test_junit_without_file_attributes_survives_dotted_directories(tmp_path):
+    write(tmp_path, {"tests/api.v1/test_a.py": ""})
+    xml = ('<testsuites><testsuite>'
+           '<testcase classname="tests.api.v1.test_a.TestThing" name="test_y" />'
+           '</testsuite></testsuites>')
+    report = grade._parse_report(xml, tmp_path)
+    assert report["testResults"][0]["name"] == str(tmp_path / "tests/api.v1/test_a.py")
+    assert report["testResults"][0]["assertionResults"] == [
+        {"fullName": "TestThing::test_y", "status": "passed"}]
+
+
+def test_observe_loads_the_runner_from_expected_json(monkeypatch, tmp_path):
+    # Probes run in a fresh subprocess where grade()'s _RUNNER is lost;
+    # observe must read the task config back instead of defaulting to Vitest.
+    app, tests = tmp_path / "app", tmp_path / "tests"
+    (app / "pkg").mkdir(parents=True)
+    runner = {"command": ["python", "-m", "pytest", "--junitxml={report}", "{files}"],
+              "env": {}, "driver": "test_{id}.py"}
+    write(tests, {"expected.json": json.dumps({"runner": runner})})
+    monkeypatch.setattr(grade, "APP", app)
+    monkeypatch.setattr(grade, "TESTS", tests)
+    monkeypatch.setattr(grade, "_RUNNER", None)
+    monkeypatch.setattr(grade, "scratch", lambda: tmp_path)
+    seen = {}
+
+    def run_runner(files, env, given=None):
+        seen["file"], seen["runner"] = files[0], given
+        (tmp_path / "out.json").write_text('{"answer": 1}')
+        return 0, None, ""
+
+    monkeypatch.setattr(grade, "run_runner", run_runner)
+    driver = tmp_path / "driver.txt"
+    driver.write_text("driver\n")
+    assert grade.observe(driver, "pkg", {}) == {"answer": 1}
+    assert seen["runner"] == runner
+    assert seen["file"].startswith("pkg/test_") and seen["file"].endswith(".py")
+
+
+def test_pytest_preset_report_matches_nested_suites(tmp_path):
+    # Behavioral, not flag-spotting: run the actual preset command against a
+    # nested project and check its report names the suite the verifier
+    # installed. Without --rootdir=. pytest reports tests/test_a.py and
+    # this fails.
+    import subprocess
+    import sys
+
+    from orl.target import PYTEST_RUNNER
+
+    write(tmp_path, {
+        "subproject/pytest.ini": "[pytest]\n",
+        "subproject/tests/test_a.py": "def test_a():\n    assert True\n",
+    })
+    report = tmp_path / "report.xml"
+    command = [sys.executable if arg == "python" else
+               arg.replace("{report}", str(report)) for arg in PYTEST_RUNNER.command]
+    command = [arg for arg in command if arg != "{files}"] + ["subproject/tests/test_a.py"]
+    done = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True,
+                          env={**os.environ, **dict(PYTEST_RUNNER.env)})
+    assert done.returncode == 0, done.stdout + done.stderr
+    parsed = grade._parse_report(report.read_text(), tmp_path)
+    assert parsed["testResults"][0]["name"] == str(tmp_path / "subproject/tests/test_a.py")
+    assert parsed["testResults"][0]["assertionResults"] == [
         {"fullName": "test_a", "status": "passed"}]

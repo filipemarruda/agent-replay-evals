@@ -9,7 +9,7 @@ settings (including the test runner) come from the ORL_* environment, with
 
 import argparse
 import fnmatch
-import importlib.util
+import hashlib
 import json
 import re
 import shutil
@@ -131,57 +131,74 @@ def _git(repo: Path, *args: str) -> bytes:
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
 
 
-# (path, mtime, size) -> NOT_SOURCES, so a repointed VERIFIER (tests)
-# or an edited grade.py is never served stale patterns.
-_not_sources_cache: tuple[tuple[str, int, int], list[str]] | None = None
+# (path, content hash) -> NOT_SOURCES, so a repointed VERIFIER (tests)
+# or an edited grade.py is never served stale patterns — a same-size
+# edit preserving mtime included, which mtime/size keys would miss.
+_not_sources_cache: tuple[tuple[str, str], list[str]] | None = None
 
 
-def _not_sources() -> list[str]:
-    """grade.NOT_SOURCES from the resolved verifier, loaded by path.
+def _patterns(grade_source: bytes) -> list[str]:
+    """grade.NOT_SOURCES from these exact grade.py bytes.
 
-    Loading by path (not `import grade` via sys.path) keeps the patterns
-    tied to the same grade.py sync_verifier copies into the task, and
-    cannot pick up an unrelated `grade` module.
+    Compiling the source directly (not importing `grade` via sys.path,
+    and not exec_module) keeps the patterns tied to the grade.py that
+    sync_verifier copies into the task, cannot pick up an unrelated
+    `grade` module, and cannot reuse timestamp-based .pyc bytecode
+    after a same-size edit within one second.
     """
     global _not_sources_cache
     grade_py = VERIFIER / "grade.py"
-    try:
-        stat = grade_py.stat()
-    except OSError as error:
-        raise ImportError(f"verifier files not found under {VERIFIER}") from error
-    key = (str(grade_py), stat.st_mtime_ns, stat.st_size)
+    key = (str(grade_py), hashlib.sha256(grade_source).hexdigest())
     if _not_sources_cache is not None and _not_sources_cache[0] == key:
         return _not_sources_cache[1]
-    spec = importlib.util.spec_from_file_location("_orl_verifier_grade", grade_py)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"verifier files not found under {VERIFIER}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    namespace = {"__name__": "_orl_verifier_grade", "__file__": str(grade_py)}
+    exec(compile(grade_source, str(grade_py), "exec"), namespace)
     try:
-        patterns = list(module.NOT_SOURCES)
-    except AttributeError as error:
+        patterns = list(namespace["NOT_SOURCES"])
+    except KeyError as error:
         raise ImportError(f"verifier at {grade_py} defines no NOT_SOURCES") from error
     _not_sources_cache = (key, patterns)
     return patterns
 
 
-def _check_verifier() -> None:
-    """Refuse before writing anything if the verifier cannot be copied."""
+def _verifier_snapshot() -> dict[str, tuple[bytes, int]]:
+    """The verifier files (bytes and mode), read once.
+
+    create() filters sources and copies the verifier from this one
+    snapshot, so a verifier edited mid-scaffold cannot make the golden
+    patch and the copied grader disagree. Missing files refuse before
+    anything is written.
+    """
     missing = [name for name in VERIFIER_FILES if not (VERIFIER / name).is_file()]
     if missing:
         raise ImportError(
             f"verifier files not found under {VERIFIER} (missing {', '.join(missing)})")
+    return {name: ((VERIFIER / name).read_bytes(),
+                   (VERIFIER / name).stat().st_mode) for name in VERIFIER_FILES}
 
 
-def is_source(name: str, sources: list[str]) -> bool:
-    not_sources = _not_sources()
+def _matches(name: str, sources: list[str], not_sources: list[str]) -> bool:
     return (any(fnmatch.fnmatchcase(name, p) for p in sources)
             and not any(fnmatch.fnmatchcase(name, p) for p in not_sources))
 
 
-def sync_verifier(task: Path) -> None:
+def is_source(name: str, sources: list[str]) -> bool:
+    try:
+        grade_source = (VERIFIER / "grade.py").read_bytes()
+    except OSError as error:
+        raise ImportError(f"verifier files not found under {VERIFIER}") from error
+    return _matches(name, sources, _patterns(grade_source))
+
+
+def sync_verifier(task: Path, snapshot: dict[str, tuple[bytes, int]] | None = None) -> None:
     for name in VERIFIER_FILES:
-        shutil.copy(VERIFIER / name, task / "tests" / name)
+        destination = task / "tests" / name
+        if snapshot is None:
+            shutil.copy(VERIFIER / name, destination)
+        else:
+            data, mode = snapshot[name]
+            destination.write_bytes(data)
+            destination.chmod(mode)
 
 
 def common_cheats(task: Path, target: str, test: str) -> None:
@@ -196,11 +213,12 @@ def common_cheats(task: Path, target: str, test: str) -> None:
 def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, tasks: Path = REPO / "tasks",
            target: Target | None = None) -> Path:
     """Files written by hand later (task.toml, expected.json) are kept if they exist."""
-    _check_verifier()
+    snapshot = _verifier_snapshot()
+    not_sources = _patterns(snapshot["grade.py"][0])
     commit, parent = (_git(repo, "rev-parse", f"{c}^{{commit}}").decode().strip() for c in (commit, parent))
     # Refuse before writing anything, so a bad --sources leaves no skeleton.
     changed = [f for f in _git(repo, "diff", "--name-only", "-z", "--no-renames", parent, commit).decode().split("\0") if f]
-    code = [f for f in changed if is_source(f, sources)]
+    code = [f for f in changed if _matches(f, sources, not_sources)]
     if not code:
         raise ValueError(f"{commit} changes nothing that matches {sources}")
     roots = sorted({p.split("/")[0] for p in sources})
@@ -214,7 +232,7 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
     (task / "environment/Dockerfile").write_text(
         base + AGENT_IMAGE.format(roots=" ".join(roots), app_user=target.app_user))
     (task / "tests/Dockerfile").write_text(base + VERIFIER_IMAGE.format(verifier_setup=target.verifier_setup))
-    sync_verifier(task)
+    sync_verifier(task, snapshot)
     (task / "solution/golden.patch").write_bytes(_git(repo, "diff", "--binary", "--full-index", "--no-renames", parent, commit, "--", *code))
     solve = task / "solution/solve.sh"
     solve.write_text('#!/usr/bin/env bash\nset -e\ncd /app\ngit apply --verbose "$(dirname "$0")/golden.patch"\n')

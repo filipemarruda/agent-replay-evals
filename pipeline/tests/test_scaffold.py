@@ -1,7 +1,7 @@
 import json
+import os
 import subprocess
 import tomllib
-from pathlib import Path
 
 import pytest
 
@@ -129,16 +129,34 @@ def test_create_refuses_before_writing_without_a_verifier(repo, tmp_path, monkey
     assert not (tmp_path / "tasks" / "demo").exists()
 
 
-def test_wheel_force_includes_the_verifier_from_its_source_of_truth():
-    # The CI wheel smoke proves the built artifact; this pins the config
-    # it relies on so the mapping cannot silently rot.
-    pipeline = Path(scaffold.__file__).resolve().parents[1]
-    config = tomllib.loads((pipeline / "pyproject.toml").read_text())
-    force_include = config["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
-    assert force_include == {"verifier/grade.py": "orl/verifier/grade.py",
-                             "verifier/test.sh": "orl/verifier/test.sh"}
-    for source in force_include:
-        assert (pipeline / source).is_file()
+def test_same_size_grade_edit_with_preserved_mtime_is_not_stale(tmp_path, monkeypatch):
+    # Bot review of #46: timestamp-based .pyc reuse and mtime/size cache
+    # keys both serve old patterns after a same-size edit in the same
+    # second, while sync_verifier copies the new grade.py.
+    verifier = _verifier_dir(tmp_path / "verifier",
+                             grade="NOT_SOURCES = ['src/old.py']\n")
+    monkeypatch.setattr(scaffold, "VERIFIER", verifier)
+    assert not scaffold.is_source("src/old.py", ["src/*"])
+    grade_py = verifier / "grade.py"
+    stat = grade_py.stat()
+    grade_py.write_text("NOT_SOURCES = ['src/new.py']\n")  # same size
+    os.utime(grade_py, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert not scaffold.is_source("src/new.py", ["src/*"])
+    assert scaffold.is_source("src/old.py", ["src/*"])
+
+
+def test_sync_verifier_writes_the_snapshot_not_a_later_edit(tmp_path, monkeypatch):
+    # create() filters and copies from one snapshot, so a verifier
+    # edited mid-scaffold cannot split the golden patch from the grader.
+    verifier = _verifier_dir(tmp_path / "verifier",
+                             grade="NOT_SOURCES = ['src/old.py']\n")
+    monkeypatch.setattr(scaffold, "VERIFIER", verifier)
+    snapshot = scaffold._verifier_snapshot()
+    (verifier / "grade.py").write_text("NOT_SOURCES = ['src/new.py']\n")
+    task = tmp_path / "task"
+    (task / "tests").mkdir(parents=True)
+    scaffold.sync_verifier(task, snapshot)
+    assert (task / "tests/grade.py").read_text() == "NOT_SOURCES = ['src/old.py']\n"
 
 
 def test_common_cheats_point_at_the_task(tmp_path):

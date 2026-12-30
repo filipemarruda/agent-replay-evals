@@ -60,7 +60,9 @@ calibration findings in [`docs/RESULTS.md`](docs/RESULTS.md). A second
 case study mined a Python repository (HTTPX) to check the pipeline is
 generic: [`docs/CASE-STUDY-PYTHON.md`](docs/CASE-STUDY-PYTHON.md), and
 [`docs/VALIDATION-SECOND-REPO.md`](docs/VALIDATION-SECOND-REPO.md)
-records mine → scaffold → gates on that repository, with timings.
+records mine → scaffold → gates on that repository, with timings, and
+[`docs/VALIDATION-MATRIX.md`](docs/VALIDATION-MATRIX.md) repeats the
+loop on TypeScript, Go, and Java repositories of different sizes.
 
 ## Quickstart: the synthetic example
 

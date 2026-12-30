@@ -43,6 +43,18 @@ def test_python_commits_are_candidates_by_default():
     assert found.sources == ["src/api.py"] and found.tests == ["src/test_api.py"]
 
 
+def test_java_commits_are_candidates_by_default():
+    # Validation matrix (#30): *Test.java is the Java test convention; the
+    # default test pattern used to miss it, so Java mining found nothing
+    # even where the source layout and subjects already matched.
+    log = ("e" * 40 + "\tfix(json): keep it (#3)\n"
+           "M\tsrc/main/java/com/example/Writer.java\n"
+           "M\tsrc/test/java/com/example/WriterTest.java\n")
+    [found] = mine.select(log)
+    assert found.sources == ["src/main/java/com/example/Writer.java"]
+    assert found.tests == ["src/test/java/com/example/WriterTest.java"]
+
+
 def test_python_package_layout_with_separate_tests_tree():
     # Second case study (HTTPX): package at repo root, tests under tests/,
     # subjects without a conventional-commit prefix.
@@ -79,3 +91,12 @@ def test_cli_dispatches_to_mine(tmp_path, capsys, monkeypatch):
     assert "#7" in capsys.readouterr().out
     cli.main(["--help"])
     assert "mine" in capsys.readouterr().out
+
+
+def test_a_deleted_test_file_does_not_make_a_candidate():
+    # Scaffold cannot copy a deleted suite, so a commit whose only test
+    # change is a deletion would scaffold empty suites (which grade 1).
+    log = ("f" * 40 + "\tfix(json): keep it (#4)\n"
+           "M\tsrc/main/java/com/example/Writer.java\n"
+           "D\tsrc/test/java/com/example/WriterTest.java\n")
+    assert mine.select(log) == []

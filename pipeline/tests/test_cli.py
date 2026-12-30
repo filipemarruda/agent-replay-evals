@@ -144,7 +144,7 @@ def test_name_must_be_a_plain_folder_name(repo, tmp_path, name):
 
 
 @pytest.mark.parametrize("glob", ["", "*.py", "**/*.py", "$(touch pwned)/*",
-                                  "./src/*", "../src/*", "/src/*"])
+                                  "./src/*", "../src/*", "/src/*", "app.py"])
 def test_sources_glob_must_start_with_a_plain_folder(repo, tmp_path, glob):
     with pytest.raises(SystemExit) as exit:
         scaffold.main(argv(repo, tmp_path, sources=(glob,)))
@@ -235,3 +235,12 @@ def test_help_works_without_the_verifier_tree(tmp_path):
     result = subprocess.run([sys.executable, "-m", "orl.cli", "scaffold", "--help"],
                             capture_output=True, text=True, env=env)
     assert result.returncode == 0 and "--sources" in result.stdout
+
+
+def test_rescaffolding_with_different_sources_is_refused(repo, tmp_path):
+    task = scaffold.main(argv(repo, tmp_path))
+    patch = (task / "solution/golden.patch").read_bytes()
+    with pytest.raises(SystemExit) as exit:
+        scaffold.main(argv(repo, tmp_path, sources=("lib/*",)))
+    assert "already exists with sources" in str(exit.value.code)
+    assert (task / "solution/golden.patch").read_bytes() == patch

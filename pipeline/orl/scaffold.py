@@ -212,13 +212,25 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _check_existing(task: Path, repo: Path, commit: str, parent: str) -> None:
-    """Refuse to re-scaffold a different revision over an existing task.
+def _check_existing(task: Path, repo: Path, commit: str, parent: str,
+                    sources: list[str]) -> None:
+    """Refuse to re-scaffold a different revision/sources over a task.
 
     create() keeps a hand-finished task.toml/expected.json, so scaffolding
     commit B over commit A's folder would mix B's patch and Dockerfiles
-    with A's recorded revision. Same-revision reruns stay allowed.
+    with A's recorded revision, and likewise for a different --sources
+    set at the same revision. Identical reruns stay allowed.
     """
+    expected = task / "tests/expected.json"
+    if expected.exists():
+        try:
+            recorded_sources = json.loads(expected.read_text()).get("sources")
+        except (OSError, ValueError) as error:
+            sys.exit(f"orl scaffold: existing {expected} does not parse: {error}")
+        if recorded_sources is not None and sorted(recorded_sources) != sorted(sources):
+            sys.exit(f"orl scaffold: {task} already exists with sources "
+                     f"{recorded_sources}; refusing to re-scaffold with {sources} "
+                     "over it — pick another --name or remove the task")
     toml = task / "task.toml"
     if not toml.exists():
         return
@@ -249,7 +261,9 @@ def main(argv: list[str] | None = None) -> Path:
     # in the agent Dockerfile, so it must be a plain top-level folder:
     # no wildcards (*.py, **/*.py), no shell syntax, no ./ or ../.
     for glob in args.sources:
-        if not re.fullmatch(r"\.?[A-Za-z0-9][A-Za-z0-9._-]*", glob.split("/")[0]):
+        # A folder component is required: the verifier treats each root as
+        # a directory, so a root-level file glob (app.py) cannot grade.
+        if "/" not in glob or not re.fullmatch(r"\.?[A-Za-z0-9][A-Za-z0-9._-]*", glob.split("/")[0]):
             parser.error("--sources glob must start with a plain top-level folder "
                          f"(e.g. 'httpx/*.py'), not {glob!r}")
     if not args.repo.is_dir():
@@ -257,7 +271,7 @@ def main(argv: list[str] | None = None) -> Path:
     tasks = args.tasks or REPO / "tasks"
     parent = args.parent or f"{args.commit}^"
     try:
-        _check_existing(tasks / args.name, args.repo, args.commit, parent)
+        _check_existing(tasks / args.name, args.repo, args.commit, parent, args.sources)
         task = create(name=args.name, commit=args.commit, parent=parent,
                       sources=args.sources, repo=args.repo, tasks=tasks,
                       target=Target.from_env(runner_preset=args.runner))

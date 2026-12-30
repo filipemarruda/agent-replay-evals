@@ -238,7 +238,7 @@ def build_frames(mine_output: list[str], validate_output: list[str]) -> Terminal
     term.frame(500, cursor=False)
     term.output([colorize_validate(line) for line in validate_output], 150)
     term.prompt()
-    term.hold(2600)  # final frame: verdict + prompt, then loop
+    term.hold(2200)  # final frame: verdict + prompt, then fade and loop
     return term
 
 
@@ -284,12 +284,18 @@ def render(term: Terminal, font_path: str, bold_path: str) -> list[Image.Image]:
 
 def capture_live(repo_root: Path) -> tuple[list[str], list[str]]:
     """Re-run the recorded commands and return their real output."""
-    env = dict(os.environ)
+    # Start from a clean slate: an inherited ORL_* variable (say a stray
+    # ORL_TEST_PATTERN) would silently change the recorded candidates.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ORL_")}
     for export in EXPORTS:
         name, _, value = export.removeprefix("export ").partition("=")
         env[name] = value.strip("'")
+    # The recording shows ../../httpx (relative to pipeline/, where uv
+    # runs the command); pass the sibling clone's absolute path here so
+    # the capture does not depend on that resolution.
+    httpx_clone = repo_root.parent / "httpx"
     mine = subprocess.run(
-        ["uv", "run", "--directory", "pipeline", "orl", "mine", "../../httpx"],
+        ["uv", "run", "--directory", "pipeline", "orl", "mine", str(httpx_clone)],
         cwd=repo_root,
         env=env,
         capture_output=True,
@@ -329,14 +335,26 @@ def main() -> int:
     bold_path = next((p for p in BOLD_CANDIDATES if Path(p).exists()), font_path)
     images = render(term, font_path, bold_path)
     durations = [duration for _, _, duration in term.frames]
+    # Fade to the background before looping, so the restart on the
+    # opening prompt is a transition instead of a jump cut.
+    background = Image.new("RGB", (WIDTH, HEIGHT), BG)
+    final_frame = images[-1]
+    for alpha in (0.35, 0.65, 0.9):
+        images.append(Image.blend(final_frame, background, alpha))
+        durations.append(90)
+    # Write atomically: an interrupted save must not corrupt the GIF.
+    out = Path(args.out)
+    tmp = out.with_suffix(".gif.tmp")
     images[0].save(
-        args.out,
+        tmp,
+        format="GIF",
         save_all=True,
         append_images=images[1:],
         duration=durations,
         loop=0,
         optimize=True,
     )
+    os.replace(tmp, out)
     size_kb = Path(args.out).stat().st_size // 1024
     print(
         f"wrote {args.out}: {WIDTH}x{HEIGHT}, {len(images)} frames, "

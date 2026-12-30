@@ -69,6 +69,10 @@ See [`examples/synthetic-task/`](examples/synthetic-task/).
 
 ## How to run
 
+New here? [`docs/QUICKSTART.md`](docs/QUICKSTART.md) walks from clone to
+first mined candidate to a scaffolded task, with real commands and
+output.
+
 Requires [`uv`](https://docs.astral.sh/uv/). The pipeline tests run on any machine:
 
 ```bash

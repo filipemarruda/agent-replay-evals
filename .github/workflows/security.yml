@@ -47,8 +47,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       # uv is pinned here (unlike the test job) because `uv audit` is
-      # still a preview feature whose interface may change; bump the pin
-      # deliberately, via the Dependabot github-actions updates or by hand.
+      # still a preview feature whose interface may change. Bump this
+      # version input by hand; Dependabot's github-actions updates only
+      # move the setup-uv action reference, not the uv it installs.
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.14.0"

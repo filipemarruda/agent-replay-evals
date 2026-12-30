@@ -313,9 +313,62 @@ def _matches_source(name: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(name, pattern)
 
 
+_combined_cache: dict[tuple[str, ...], re.Pattern] = {}
+
+
+def _any_glob(name: str, patterns) -> bool:
+    """Any plain-fnmatch glob matches, as one compiled alternation.
+
+    NOT_SOURCES has ~170 patterns and create() asks per changed file;
+    fnmatch.translate gives each glob's exact regex, so the
+    alternation matches precisely what the per-pattern loop did
+    (mirrors grade._matches).
+    """
+    key = tuple(patterns)
+    combined = _combined_cache.get(key)
+    if combined is None:
+        parts = []
+        for pattern in key:
+            translated = fnmatch.translate(pattern)
+            parts.append(translated[4:-3] if translated.startswith("(?s:")
+                         and translated.endswith(r")\Z") else translated)
+        combined = re.compile("(?s:" + "|".join(parts) + r")\Z") if parts \
+            else re.compile(r"(?!)")
+        if len(_combined_cache) < 8:
+            _combined_cache[key] = combined
+    return combined.match(name) is not None
+
+
 def _matches(name: str, sources: list[str], not_sources: list[str]) -> bool:
     return (any(_matches_source(name, p) for p in sources)
-            and not any(fnmatch.fnmatchcase(name, p) for p in not_sources))
+            and not _any_glob(name, not_sources))
+
+
+def _show_many(repo: Path, commit: str, files: list[str]) -> dict[str, bytes]:
+    """File contents at `commit`, in one git process.
+
+    A `git show` subprocess per suite file cost ~25 ms each in this
+    sandbox — 500 suites, 12.7 s of pure process spawn. cat-file
+    --batch -z takes NUL-separated "<commit>:<path>" requests (paths
+    with newlines survive) and answers "<oid> <type> <size>\n<bytes>\n"
+    per request, in order.
+    """
+    if not files:
+        return {}
+    request = b"\0".join(f"{commit}:{f}".encode() for f in files) + b"\0"
+    result = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch", "-z"],
+                            input=request, capture_output=True, check=True)
+    out, contents, at = result.stdout, {}, 0
+    for file in files:
+        header, _, rest = out[at:].partition(b"\n")
+        fields = header.rsplit(b" ", 2)
+        if len(fields) != 3 or not fields[2].isdigit():
+            raise ValueError(f"cannot read {file} at {commit}: {header.decode(errors='replace')}")
+        size = int(fields[2])
+        start = at + len(header) + 1
+        contents[file] = out[start:start + size]
+        at = start + size + 1  # trailing LF after each object
+    return contents
 
 
 _FOLDER = re.compile(r"\.?[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -414,9 +467,16 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
     sources = normalize_sources(sources)
     snapshot = _verifier_snapshot()
     not_sources = _patterns(snapshot["grade.py"][0])
-    commit, parent = (_git(repo, "rev-parse", f"{c}^{{commit}}").decode().strip() for c in (commit, parent))
+    commit, parent = _git(repo, "rev-parse", f"{commit}^{{commit}}",
+                          f"{parent}^{{commit}}").decode().split()
     # Refuse before writing anything, so a bad --sources leaves no skeleton.
-    changed = [f for f in _git(repo, "diff", "--name-only", "-z", "--no-renames", parent, commit).decode().split("\0") if f]
+    # One name-status diff answers both "changed" and "kept" (not deleted).
+    # With -z, status and name are separate NUL-terminated fields.
+    fields = [f for f in _git(repo, "diff", "--name-status", "-z",
+                              "--no-renames", parent, commit).decode().split("\0") if f]
+    status = list(zip(fields[::2], fields[1::2]))
+    changed = [name for _code, name in status]
+    kept = [name for code, name in status if not code.startswith("D")]
     code = [f for f in changed if _matches(f, sources, not_sources)]
     if not code:
         raise ValueError(f"{commit} changes nothing that matches {sources}")
@@ -442,17 +502,17 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
     solve.write_text('#!/usr/bin/env bash\nset -e\ncd /app\ngit apply --verbose "$(dirname "$0")/golden.patch"\n')
     solve.chmod(0o755)
 
-    kept = [f for f in _git(repo, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", parent, commit).decode().split("\0") if f]
-    suites = [f for f in kept if any(fnmatch.fnmatchcase(f, p) for p in
+    suites = [f for f in kept if _any_glob(f,
               ("*.test.*", "*.spec.*", "*/test_*.py", "test_*.py", "*_test.py",
                "*_test.go", "*_test.rs", "Test*.java", "*/Test*.java", "*Test.java", "*Tests.java", "*TestCase.java"))
               # Cargo's conventional integration tests: any name, but
               # only directly under tests/ (nested files are helpers).
               or (f.endswith(".rs") and Path(f).parent.name == "tests")]
+    contents = _show_many(repo, commit, suites)
     for file in suites:
         path = task / "tests/suites" / file
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(_git(repo, "show", f"{commit}:{file}"))
+        path.write_bytes(contents[file])
 
     if not (task / "tests/expected.json").exists():
         # Test-runner command/env for the verifier, from the target config:
@@ -570,8 +630,8 @@ def _check_existing(task: Path, repo: Path, commit: str, parent: str,
     recorded = (metadata.get("commit"), metadata.get("parent"))
     if not any(recorded):
         return
-    resolved = tuple(_git(repo, "rev-parse", f"{rev}^{{commit}}").decode().strip()
-                     for rev in (commit, parent))
+    resolved = tuple(_git(repo, "rev-parse", f"{commit}^{{commit}}",
+                          f"{parent}^{{commit}}").decode().split())
     if any(old and old != new for old, new in zip(recorded, resolved)):
         sys.exit(f"orl scaffold: {task} already exists for commit {recorded[0]} "
                  f"(parent {recorded[1]}); refusing to re-scaffold {resolved[0]} "

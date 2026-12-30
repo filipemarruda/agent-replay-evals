@@ -9,6 +9,7 @@ settings (including the test runner) come from the ORL_* environment, with
 
 import argparse
 import fnmatch
+import importlib.util
 import json
 import re
 import shutil
@@ -20,11 +21,31 @@ from pathlib import Path
 from orl.evidence import REPO
 from orl.target import RUNNERS, Target
 
-VERIFIER = REPO / "pipeline" / "verifier"
-sys.path.insert(0, str(VERIFIER))
-# `grade` is imported lazily in is_source(): an installed wheel ships only
-# the orl package, and `orl scaffold --help` must work without the verifier
-# tree that create() copies into each task.
+VERIFIER_FILES = ("grade.py", "test.sh")
+
+
+def _resolve_verifier(package: Path | None = None) -> Path:
+    """Where grade.py/test.sh are copied from, independent of ORL_REPO.
+
+    The wheel bundles them inside the package (hatch force-include from
+    pipeline/verifier/, the single source of truth), so an installed
+    `orl scaffold` works standalone; a source checkout has no bundled
+    copy and falls back to pipeline/verifier next to the package. When
+    neither is complete, the bundled location is returned so the error
+    names where the files were expected.
+    """
+    package = Path(__file__).resolve().parent if package is None else package
+    bundled = package / "verifier"
+    checkout = package.parent / "verifier"
+    for candidate in (bundled, checkout):
+        if all((candidate / name).is_file() for name in VERIFIER_FILES):
+            return candidate
+    return bundled
+
+
+VERIFIER = _resolve_verifier()
+# `grade` is loaded lazily in is_source(), from VERIFIER: importing this
+# module (and `orl scaffold --help`) must not need the verifier files.
 
 # Both images start with the same instructions, so the bench builds and stores them once.
 BASE = """\
@@ -110,14 +131,56 @@ def _git(repo: Path, *args: str) -> bytes:
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
 
 
+# (path, mtime, size) -> NOT_SOURCES, so a repointed VERIFIER (tests)
+# or an edited grade.py is never served stale patterns.
+_not_sources_cache: tuple[tuple[str, int, int], list[str]] | None = None
+
+
+def _not_sources() -> list[str]:
+    """grade.NOT_SOURCES from the resolved verifier, loaded by path.
+
+    Loading by path (not `import grade` via sys.path) keeps the patterns
+    tied to the same grade.py sync_verifier copies into the task, and
+    cannot pick up an unrelated `grade` module.
+    """
+    global _not_sources_cache
+    grade_py = VERIFIER / "grade.py"
+    try:
+        stat = grade_py.stat()
+    except OSError as error:
+        raise ImportError(f"verifier files not found under {VERIFIER}") from error
+    key = (str(grade_py), stat.st_mtime_ns, stat.st_size)
+    if _not_sources_cache is not None and _not_sources_cache[0] == key:
+        return _not_sources_cache[1]
+    spec = importlib.util.spec_from_file_location("_orl_verifier_grade", grade_py)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"verifier files not found under {VERIFIER}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        patterns = list(module.NOT_SOURCES)
+    except AttributeError as error:
+        raise ImportError(f"verifier at {grade_py} defines no NOT_SOURCES") from error
+    _not_sources_cache = (key, patterns)
+    return patterns
+
+
+def _check_verifier() -> None:
+    """Refuse before writing anything if the verifier cannot be copied."""
+    missing = [name for name in VERIFIER_FILES if not (VERIFIER / name).is_file()]
+    if missing:
+        raise ImportError(
+            f"verifier files not found under {VERIFIER} (missing {', '.join(missing)})")
+
+
 def is_source(name: str, sources: list[str]) -> bool:
-    from grade import NOT_SOURCES
+    not_sources = _not_sources()
     return (any(fnmatch.fnmatchcase(name, p) for p in sources)
-            and not any(fnmatch.fnmatchcase(name, p) for p in NOT_SOURCES))
+            and not any(fnmatch.fnmatchcase(name, p) for p in not_sources))
 
 
 def sync_verifier(task: Path) -> None:
-    for name in ("grade.py", "test.sh"):
+    for name in VERIFIER_FILES:
         shutil.copy(VERIFIER / name, task / "tests" / name)
 
 
@@ -133,6 +196,7 @@ def common_cheats(task: Path, target: str, test: str) -> None:
 def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, tasks: Path = REPO / "tasks",
            target: Target | None = None) -> Path:
     """Files written by hand later (task.toml, expected.json) are kept if they exist."""
+    _check_verifier()
     commit, parent = (_git(repo, "rev-parse", f"{c}^{{commit}}").decode().strip() for c in (commit, parent))
     # Refuse before writing anything, so a bad --sources leaves no skeleton.
     changed = [f for f in _git(repo, "diff", "--name-only", "-z", "--no-renames", parent, commit).decode().split("\0") if f]
@@ -281,9 +345,8 @@ def main(argv: list[str] | None = None) -> Path:
         first = detail.splitlines()[0] if detail else str(error)
         sys.exit(f"orl scaffold: git failed in {args.repo}: {first}")
     except ImportError as error:
-        sys.exit(f"orl scaffold: verifier files not found under {VERIFIER} ({error}); "
-                 "run from a checkout or point ORL_REPO at a task repository "
-                 "containing pipeline/verifier")
+        sys.exit(f"orl scaffold: {error}; the wheel bundles the verifier, "
+                 "so reinstall orl or run from a checkout")
     except (OSError, ValueError) as error:
         sys.exit(f"orl scaffold: {error}")
     print(f"scaffolded {task}")

@@ -131,8 +131,10 @@ uv run --directory pipeline orl scaffold <commit> --name <task> --sources <glob>
 uv run --directory pipeline orl validate <task>
 uv run --directory pipeline orl calibrate <task> --attempts 3
 uv run --directory pipeline orl report --check
-# Installed as a package instead of run from a checkout? Point ORL_REPO
-# at the task repository so validate/calibrate/report find tasks/evidence.
+# Installed as a package instead of run from a checkout? The wheel bundles
+# the verifier, so `orl scaffold --tasks <dir>` works standalone; point
+# ORL_REPO at the task repository so validate/calibrate/report (and
+# scaffold's default tasks directory) find tasks/evidence.
 ```
 
 Pointing the pipeline at a new target repository is configuration, not a

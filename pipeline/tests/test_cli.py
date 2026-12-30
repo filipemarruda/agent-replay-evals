@@ -228,8 +228,8 @@ def test_filenames_with_spaces_are_scaffolded(tmp_path):
 
 
 def test_help_works_without_the_verifier_tree(tmp_path):
-    # An installed wheel ships only the orl package: importing scaffold (and
-    # --help) must not need REPO/pipeline/verifier.
+    # Importing scaffold (and --help) must not need the verifier files,
+    # even with ORL_REPO pointing at a tree that has none.
     env = {**os.environ, "ORL_REPO": str(tmp_path),
            "PYTHONPATH": str(Path(scaffold.__file__).parents[1])}
     result = subprocess.run([sys.executable, "-m", "orl.cli", "scaffold", "--help"],

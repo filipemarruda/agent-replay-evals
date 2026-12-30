@@ -332,18 +332,12 @@ def scaffold_stage(report: Report, clone: Path, workdir: Path,
                     install_command="pnpm install --frozen-lockfile",
                     runner=VITEST_RUNNER)
     started = time.monotonic()
-    # scaffold copies the verifier from evidence.REPO, which ORL_REPO may
-    # point at a task repository; the verifier for this run is the
-    # checkout's own.
-    original_verifier = scaffold.VERIFIER
-    scaffold.VERIFIER = CHECKOUT / "pipeline" / "verifier"
-    try:
-        task = scaffold.create(name="zustand-reproduce", commit=candidate.commit,
-                               parent=f"{candidate.commit}^",
-                               sources=[f"{root}/*"], repo=clone, tasks=tasks,
-                               target=target)
-    finally:
-        scaffold.VERIFIER = original_verifier
+    # The verifier comes from the package (bundled in the wheel, else the
+    # checkout's pipeline/verifier), never from ORL_REPO's task repository.
+    task = scaffold.create(name="zustand-reproduce", commit=candidate.commit,
+                           parent=f"{candidate.commit}^",
+                           sources=[f"{root}/*"], repo=clone, tasks=tasks,
+                           target=target)
     seconds = time.monotonic() - started
     patch = (task / "solution/golden.patch").read_text(errors="replace")
     expected = json.loads((task / "tests/expected.json").read_text())

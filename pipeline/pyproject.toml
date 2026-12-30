@@ -60,8 +60,10 @@ packages = ["orl"]
 # scaffold would produce a task with no attack cases.
 "cheats" = "orl/cheats"
 
-[tool.uv]
-dev-dependencies = ["pytest>=8", "pytest-cov>=6", "pyyaml>=6"]
+# PEP 735 dependency groups: the old [tool.uv] dev-dependencies field is
+# deprecated and uv warns about it on every command a new user runs (#62).
+[dependency-groups]
+dev = ["pytest>=8", "pytest-cov>=6", "pyyaml>=6"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

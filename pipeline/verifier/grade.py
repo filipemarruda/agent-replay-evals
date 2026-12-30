@@ -418,8 +418,21 @@ def _install(source: Path, target: Path, root: Path | None = None) -> None:
         shown = relative.as_posix()
         if folder := _symlinked_folder(root, relative):
             raise Rejected(f"symlinked folder in the tree: {folder}")
+    # Folders on the way to the target get an explicit mode, like the
+    # file's 0o644 below: under a restrictive umask (077 is common on
+    # shared hosts) mkdir would leave new ones 0o700 and USER could not
+    # traverse into the tree it is meant to test. Chmodding the whole
+    # chain under root (not only folders created by this call) also
+    # recovers an install interrupted between mkdir and chmod, whose
+    # leftover 0o700 folders a retry would otherwise treat as
+    # pre-existing clean-tree folders. The root itself and folders off
+    # this path keep their modes.
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
+        folder = target.parent
+        while root is not None and folder != root and root in folder.parents:
+            folder.chmod(0o755)
+            folder = folder.parent
     except OSError as error:
         raise Rejected(f"cannot create the folder for {shown}: {error.strerror or error}") from None
     if target.is_symlink() or (target.exists() and not target.is_dir()):

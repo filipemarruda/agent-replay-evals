@@ -141,7 +141,9 @@ New here? [`docs/QUICKSTART.md`](docs/QUICKSTART.md) walks from clone to
 first mined candidate to a scaffolded task, with real commands and
 output.
 
-Requires [`uv`](https://docs.astral.sh/uv/). The pipeline tests run on any machine:
+Requires [`uv`](https://docs.astral.sh/uv/), git, and Python 3.12+
+(`uv` fetches a managed Python if yours is older). The pipeline tests
+run on any machine — about a minute, ~660 tests:
 
 ```bash
 uv run --directory pipeline pytest -q

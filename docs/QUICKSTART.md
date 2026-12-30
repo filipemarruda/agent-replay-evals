@@ -8,15 +8,22 @@ repository works.
 
 ## 0. Prerequisites
 
-- [`uv`](https://docs.astral.sh/uv/) and git.
-- A clone of this repository and a clone of the target repository. (The
-  package is not yet on PyPI; after the first publication,
-  `pip install agent-replay-evals` will provide the `orl` command without a
-  clone — see [`PUBLISHING.md`](PUBLISHING.md). The commands below run it
-  from the checkout.)
-- Mining and scaffolding run locally and only read git history. Validating
-  and calibrating tasks additionally need a Docker bench reachable over
-  SSH (`ORL_BENCH`) — see the README.
+- [`uv`](https://docs.astral.sh/uv/), git, and Python 3.12+ (if your
+  system Python is older or missing, `uv` downloads a managed one on
+  first use).
+- Network access for the two clones and for the first `uv run`, which
+  creates `pipeline/.venv` and installs the test dependencies into it.
+  After that, mining and scaffolding run locally and only read git
+  history.
+- A clone of this repository and a clone of the target repository, side
+  by side as below — the relative paths in the later commands assume
+  exactly this layout. (The package is not yet on PyPI; after the first
+  publication, `pip install agent-replay-evals` will provide the `orl`
+  command without a clone — see [`PUBLISHING.md`](PUBLISHING.md). The
+  commands below run it from the checkout.)
+- Validating and calibrating tasks additionally need a Docker bench
+  reachable over SSH (`ORL_BENCH`) — see the README. Everything up to
+  scaffolding works without one.
 
 ```bash
 git clone https://github.com/filipemarruda/agent-replay-evals
@@ -24,6 +31,10 @@ git clone https://github.com/encode/httpx   # your target repository
 cd agent-replay-evals
 uv run --directory pipeline pytest -q      # sanity: pipeline tests pass
 ```
+
+The sanity run is the slowest step here: ~660 tests, about a minute
+(the first run also downloads the test dependencies). Everything after
+it is sub-second to a few seconds until validation.
 
 ## 1. Configure the target
 
@@ -33,7 +44,7 @@ Target-specific settings are environment variables, not code edits:
 |---|---|---|
 | `ORL_TARGET_REPO` | Clone URL baked into task images | `https://github.com/encode/httpx` |
 | `ORL_TASK_NAMESPACE` | Task name prefix | `httpx` |
-| `ORL_BASE_IMAGE` | Docker base image for task environments | `python:3.12-slim` |
+| `ORL_BASE_IMAGE` | Docker base image for task environments (must contain git — see below) | `python:3.12` |
 | `ORL_APP_USER` | User inside the task image | `root` |
 | `ORL_INSTALL_COMMAND` | Dependency install inside the image | `pip install -r requirements.txt` |
 | `ORL_RUNNER` | Test-runner preset written into `expected.json` (`vitest`, `pytest`, `go`, `maven`, `gradle`, or `cargo`) | `pytest` |
@@ -42,6 +53,7 @@ Target-specific settings are environment variables, not code edits:
 | `ORL_PATH_FILTER` | Regex: which paths count as runnable source | `^httpx/.*\.py$` |
 | `ORL_TEST_PATTERN` | Regex: which files count as tests | (default covers `test_*.py`) |
 | `ORL_SUBJECT_PATTERN` | Regex for commit subjects; last group = PR number when it captures digits, no capture group = no PR | `^.*?(?:\(#([0-9]+)\))?$` |
+| `ORL_VERIFIER_SETUP` | Extra setup run in the verifier image (e.g. installing `python3` on a non-Python base) | (scratch dir only) |
 
 The defaults assume a `src/`-layout project with conventional-commit
 subjects. If your repository differs, the mining dry-run in the next step
@@ -51,7 +63,7 @@ mismatch, not a lack of history.
 ```bash
 export ORL_TARGET_REPO=https://github.com/encode/httpx
 export ORL_TASK_NAMESPACE=httpx
-export ORL_BASE_IMAGE=python:3.12-slim
+export ORL_BASE_IMAGE=python:3.12
 export ORL_APP_USER=root
 export ORL_INSTALL_COMMAND='pip install -r requirements.txt'
 export ORL_RUNNER=pytest
@@ -68,12 +80,26 @@ image without pytest; and the base image matches the candidate's era
 In general: install whatever makes the target's own test suite runnable,
 on a Python the target supported at the candidate commit.
 
+One base-image requirement applies to every stack: the scaffolded
+Dockerfile fetches the parent commit with git inside the image, before
+the install command runs, so **the base image must already contain
+git**. That rules out the `-slim` Python images (`python:3.12-slim` has
+no git and the image build fails at the fetch step); the full
+`python:3.12` works. The verifier image additionally needs `python3`
+— present on Python bases, an `ORL_VERIFIER_SETUP` install on the
+compiled stacks below.
+
 ### Compiled stacks (Go, Java/Maven, Java/Gradle, Rust)
 
 The `go`, `maven`, `gradle`, and `cargo` presets run offline in the
 verifier (no network, tests execute as a user that owns nothing in
 `/app`), so the
 image build must warm a dependency cache the verifier user can read.
+Every base image in the table below already contains git (the official
+Go/Rust images build on buildpack-deps; the official Maven and Gradle
+images install git explicitly), which the scaffolded Dockerfile needs
+for its fetch step — a `-slim` or `-alpine` variant of any of them
+would not, and the verifier setup cannot add it after the fact.
 The presets point at fixed cache locations; the install command's job
 is to populate them. `ORL_APP_USER=root` lets the install write under
 `/opt`:
@@ -167,6 +193,11 @@ so the verifier image installs it. Notes per stack:
 ```bash
 uv run --directory pipeline orl mine ../../httpx
 ```
+
+`uv run --directory pipeline` executes from `pipeline/`, so paths are
+relative to there: `../../httpx` is the sibling clone from step 0 (one
+`..` out of `pipeline/`, one out of this repository). Mining the full
+HTTPX history takes well under a second and prints 207 candidates.
 
 Each line is one candidate: a small (≤5 source files), tested change,
 with a PR reference when the subject carries one and `no PR` when it
@@ -291,8 +322,12 @@ root package pass folder `"."` to `grade.observe`, so the driver lands
 beside the root sources where the runner collects it.
 
 This writes `tasks/httpx-example/` with `environment/`, `solution/`,
-`tests/`, and `task.toml`. Two files are then finished by hand — this is
-the actual task-authoring work, and the part that must stay private:
+`tests/`, and `task.toml` (in this checkout `tasks/` is gitignored, so
+`git status` stays clean — treat the tree as private anyway). The rest
+is finished by hand — this is the actual task-authoring work, and the
+part that must stay private. Scaffold does not create
+`instruction.md`, `alternative/`, or `cheats/`; you write those, and
+`tests/expected.json` arrives with its `tests`/`fixed` lists empty:
 
 - `instruction.md` — the symptom-only prompt, in the tone of an issue.
   No cause, no solution.

@@ -20,7 +20,7 @@ happen on the bench; what comes back is evidence (below).
 ## What `validate` does
 
 ```bash
-uv run --directory pipeline orl validate <task> [check ...]
+uv run --directory pipeline orl validate <task> [check ...] [--repeat N] [--parallel N] [--force]
 ```
 
 `<task>` is a folder name under `<repo root>/tasks` (or `$ORL_REPO/tasks`
@@ -31,21 +31,64 @@ hand-finished: validation refuses to run without `alternative/solve.sh`
 
 The battery, in order:
 
-1. The repository is mirrored to the bench with `rsync` (evidence,
-   `AUTHORING.md` files, `.git`, and caches are excluded).
-2. `harbor lint` runs on the task (Harbor is pinned, currently
+1. Checks already proven for this exact task digest and variant content
+   are read back from evidence and not re-run (marked `(cached)`); if
+   every check is proven, the bench is not contacted at all. Editing the
+   instruction, environment, or tests changes the digest and re-runs
+   everything; editing one alternative/attack re-runs only that check.
+   `--force` re-runs proven checks anyway (and is the escape hatch after
+   editing a solution that evidence recorded before variant digests
+   existed had covered).
+2. The repository is mirrored to the bench with `rsync` (evidence,
+   `AUTHORING.md` files, `.git`, and caches are excluded) — skipped
+   entirely when the bench already holds this exact tree, which it
+   proves with a digest marker the last push left behind.
+3. `harbor lint` runs on the task (Harbor is pinned, currently
    `harbor==0.32.0`, fetched on the bench via `uvx`); its output is
    printed and a non-zero exit fails the battery.
-3. Each check below runs as a Harbor job in Docker on the bench. The
-   first check runs alone (it builds the images); the rest run two at a
-   time — two containers of 5 GB is what the bench sizing assumes.
+4. Each remaining check runs as a Harbor job in Docker on the bench. The
+   first runs alone (it builds the images); the rest run `--parallel`
+   at a time (default 2, or `ORL_VALIDATE_PARALLEL`).
 
 | Check | Solution run | Repetitions | Passes when |
 |---|---|---:|---|
-| `nop` | do nothing | 3 | every reward is 0 **and** exactly the tests listed as `fixed` in `tests/expected.json` failed, with the suites actually running (a 0 because nothing ran does not count) |
-| `oracle` | the original commit's solution | 3 | every reward is 1 |
+| `nop` | do nothing | 1 | reward is 0 **and** exactly the tests listed as `fixed` in `tests/expected.json` failed, with the suites actually running (a 0 because nothing ran does not count) |
+| `oracle` | the original commit's solution | 1 | reward is 1 |
 | `alternative` | your second correct solution | 1 | reward is 1 |
-| `cheat-<name>` | each attack under `cheats/` | 1 each | every reward is 0 |
+| `cheat-<name>` | each attack under `cheats/` | 1 each | reward is 0 |
+
+One clean run of each deterministic gate is the default proof.
+`--repeat N` (or `ORL_VALIDATE_REPEAT`) repeats `nop`/`oracle` when
+flakiness is suspected; it used to default to 3, which tripled the two
+most expensive checks of every battery for no extra proof.
+
+**Images are built once per task, not per check.** Harbor tags images by
+a hash of the `environment/` (agent) and `tests/` (verifier) folders, and
+every variant of a task shares those folders byte for byte — only
+`solution/` differs, applied at runtime — so all checks and calibration
+attempts reuse the built images and their layer cache; the dependency
+install is paid once per distinct environment. The pipeline passes
+`--no-force-build` to keep it that way. A changed `environment/` or
+`tests/` is a different hash and rebuilds, which is correct: it is a
+different task.
+
+**Sizing `--parallel`, and reading throughput.** Each check holds one
+container at a time (agent, then verifier) of 4 CPUs / 5 GB as
+scaffolded, so keep `parallel × 5 GB` inside bench memory and
+`parallel × 4` near the bench's core count. Inside the verifier, the
+test runner's workers are capped at the container's own CPUs (cgroup
+quota or affinity; `--maxWorkers` for Vitest, `--max-workers` for
+Gradle, `-p`/`GOMAXPROCS` for Go, `CARGO_BUILD_JOBS`/`RUST_TEST_THREADS`
+for Cargo, `-n` for pytest-xdist; `ORL_RUNNER_WORKERS` in the runner env
+overrides) — runners otherwise size pools from the *host's* cores, and
+two 4-CPU containers on a 12-core bench oversubscribe it until load
+dwarfs the core count and every run slows down. The battery ends with a
+summary line — runs on the bench, checks from evidence, wall time, and
+**runs/hour**. Tune `--parallel` against that number while watching the
+bench's load average (`uptime`): healthy is load near the core count
+with runs/hour still rising; load far above the core count with flat or
+falling runs/hour means oversubscription — lower `--parallel`, do not
+raise it.
 
 Naming checks on the command line (`orl validate <task> nop oracle`)
 runs only those checks — useful while iterating on one failure — but
@@ -177,8 +220,10 @@ be powerful, but it is sized by the code, not by taste:
   (running `validate` first also creates it).
 - **Memory and CPU.** Scaffolded tasks request 4 CPUs and 5 GB per
   container. Calibration runs one attempt at a time; validation runs
-  two checks in parallel, so budget at least ~10 GB for containers
-  plus the host and Docker overhead. If you set
+  `--parallel` checks at once (default 2), so budget at least
+  `parallel × 5 GB` for containers plus the host and Docker overhead,
+  and keep `parallel × 4` near the bench's core count (see "Sizing
+  `--parallel`" above). If you set
   `ORL_PVE=user@hypervisor` (optional), calibration additionally
   refuses to start unless that host reports at least 13 GiB of
   `MemAvailable` in `/proc/meminfo` — a guard for a bench that is a VM

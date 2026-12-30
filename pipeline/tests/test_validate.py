@@ -15,14 +15,40 @@ def lab(tmp_path, monkeypatch, task_dir):
     (task_dir / "alternative").mkdir()
     (task_dir / "alternative/solve.sh").write_text("other")
     monkeypatch.setattr(evidence, "REPO", tmp_path)
+    monkeypatch.setattr(evidence, "EVIDENCE", tmp_path / "evidence")
     monkeypatch.setattr(validate, "VARIANTS", tmp_path / ".variants")
     monkeypatch.setattr(bench, "push", lambda _: None)
     monkeypatch.setattr(bench, "wait", lambda job, every=10: 0)
     monkeypatch.setattr(bench, "discard", lambda _: None)
     saved = []
-    monkeypatch.setattr(evidence, "save", lambda run, output: saved.append(run))
+    starts = []
+
+    def save(run, output):
+        # Like evidence.save: run.json plus the trial output, so a second
+        # battery can read the proof back (incremental validation, #75).
+        saved.append(run)
+        stamp = run.started_at[:19].replace("-", "").replace(":", "") + "Z"
+        folder = evidence.EVIDENCE / run.task / run.phase / f"{stamp}-{run.attempt}"
+        # The fake bench reuses timestamps; real evidence never replaces a
+        # run, so a re-run lands beside the first, not over it.
+        suffix = 1
+        while folder.exists():
+            suffix += 1
+            folder = folder.with_name(f"{stamp}-{run.attempt}-r{suffix}")
+        (folder / "output").mkdir(parents=True)
+        problems = results[run.phase.removeprefix("validate-")][2]
+        (folder / "output/verifier").mkdir()
+        (folder / "output/verifier/grade.json").write_text(json.dumps({"problems": problems}))
+        from dataclasses import asdict
+        (folder / "run.json").write_text(json.dumps(asdict(run)))
+
+    monkeypatch.setattr(evidence, "save", save)
     commands = {}
-    monkeypatch.setattr(bench, "start", lambda job, argv, secrets: commands.__setitem__(job, argv))
+    def start(job, argv, secrets):
+        starts.append(job)
+        commands[job] = argv
+
+    monkeypatch.setattr(bench, "start", start)
     results = {"nop": (0, None, FAILED), "oracle": (1, None, []), "alternative": (1, None, []), "cheat-one": (0, None, ["no"])}
 
     def fetch(job, dest):
@@ -42,7 +68,7 @@ def lab(tmp_path, monkeypatch, task_dir):
                 "verifier_result": None if error else {"rewards": {"reward": reward}}}))
 
     monkeypatch.setattr(bench, "fetch", fetch)
-    return type("Lab", (), {"results": results, "saved": saved, "task": task_dir})
+    return type("Lab", (), {"results": results, "saved": saved, "starts": starts, "task": task_dir})
 
 
 def verdict(lab):
@@ -51,7 +77,9 @@ def verdict(lab):
 
 def test_a_sound_task_passes_every_check(lab):
     assert verdict(lab) == dict.fromkeys(["lint", "nop", "oracle", "alternative", "cheat-one"], True)
-    assert len(lab.saved) == 3 + 3 + 1 + 1
+    # One clean run of each gate by default (#75): nop, oracle, alternative,
+    # one cheat. Repetitions are opt-in, below.
+    assert len(lab.saved) == 1 + 1 + 1 + 1
 
 
 @pytest.mark.parametrize("name,result", [
@@ -82,3 +110,87 @@ def test_a_task_without_attacks_is_refused(lab):
     (lab.task / "cheats/one/solve.sh").unlink()
     with pytest.raises(ValueError):
         validate.run(lab.task)
+
+
+def test_repeat_is_opt_in(lab):
+    checks = validate.run(lab.task, repeat=3)
+    assert all(c.ok for c in checks)
+    assert len(lab.saved) == 3 + 3 + 1 + 1
+
+
+def test_a_proven_battery_reruns_nothing(lab):
+    verdict(lab)
+    lab.starts.clear()
+    checks = validate.run(lab.task)
+    assert all(c.ok and c.cached for c in checks)
+    assert lab.starts == []  # no bench contact at all, lint included
+
+
+def test_force_reruns_a_proven_battery(lab):
+    verdict(lab)
+    lab.starts.clear()
+    checks = validate.run(lab.task, force=True)
+    assert all(c.ok and not c.cached for c in checks)
+    assert len([j for j in lab.starts if "-lint-" not in j]) == 4
+
+
+def test_editing_an_attack_reruns_only_that_check(lab):
+    verdict(lab)
+    lab.starts.clear()
+    (lab.task / "cheats/one/solve.sh").write_text("a different attack")
+    checks = {c.name: c for c in validate.run(lab.task)}
+    assert checks["cheat-one"].ok and not checks["cheat-one"].cached
+    assert all(checks[n].cached for n in ("nop", "oracle", "alternative"))
+
+
+def test_editing_the_task_reruns_everything(lab):
+    verdict(lab)
+    (lab.task / "instruction.md").write_text("a different instruction")
+    checks = validate.run(lab.task)
+    assert all(c.ok and not c.cached for c in checks if c.name != "lint")
+
+
+def test_repeat_against_one_saved_run_reruns_the_gates(lab):
+    verdict(lab)
+    checks = {c.name: c for c in validate.run(lab.task, repeat=3)}
+    assert not checks["nop"].cached and not checks["oracle"].cached
+    assert checks["alternative"].cached and checks["cheat-one"].cached
+    assert checks["nop"].rewards == [0.0, 0.0, 0.0]
+
+
+def test_a_cached_nop_needs_its_saved_grade(lab):
+    # A bare saved 0 is not proof: if the kept grade.json no longer shows
+    # exactly the fixed tests failing, nop runs again.
+    verdict(lab)
+    for grade in evidence.EVIDENCE.glob("a-task/validate-nop/*/output/verifier/grade.json"):
+        grade.write_text(json.dumps({"problems": ["no runner report"]}))
+    checks = {c.name: c for c in validate.run(lab.task)}
+    assert not checks["nop"].cached and checks["oracle"].cached
+
+
+def test_variant_images_are_byte_identical(lab):
+    # Harbor tags images by a hash of environment/ and tests/; variants
+    # reuse the built image only while those folders match byte for byte,
+    # modes included (#75).
+    for name, solution in (("nop", None), ("cheat-one", lab.task / "cheats/one")):
+        copy = validate.variant(lab.task, name, solution)
+        for folder in ("environment", "tests"):
+            mine = sorted(p.relative_to(copy / folder) for p in (copy / folder).rglob("*") if p.is_file())
+            theirs = sorted(p.relative_to(lab.task / folder) for p in (lab.task / folder).rglob("*") if p.is_file())
+            assert mine == theirs
+            for rel in mine:
+                assert (copy / folder / rel).read_bytes() == (lab.task / folder / rel).read_bytes()
+                assert (copy / folder / rel).stat().st_mode == (lab.task / folder / rel).stat().st_mode
+
+
+def test_settings_come_from_flag_then_env(lab, monkeypatch):
+    monkeypatch.setenv("ORL_VALIDATE_PARALLEL", "5")
+    assert validate._setting(None, "ORL_VALIDATE_PARALLEL", 2) == 5
+    assert validate._setting(3, "ORL_VALIDATE_PARALLEL", 2) == 3
+    with pytest.raises(ValueError):
+        validate._setting(0, "ORL_VALIDATE_PARALLEL", 2)
+
+
+def test_an_unknown_check_is_refused_not_cached(lab):
+    with pytest.raises(ValueError, match="unknown check"):
+        validate.run(lab.task, ["nope"])

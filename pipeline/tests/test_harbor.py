@@ -28,6 +28,9 @@ def test_command_is_sequential_and_never_retries():
     assert c[c.index("-n") + 1] == "1"
     assert c[c.index("--max-retries") + 1] == "0"
     assert "harbor==0.32.0" in c
+    # Variants reuse Harbor's content-addressed images; never force a
+    # rebuild and pay the install again (#75).
+    assert "--no-force-build" in c
 
 
 def test_command_names_the_model_and_the_hosts_it_may_reach():

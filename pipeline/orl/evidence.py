@@ -42,6 +42,11 @@ class Run:
     reward: float | None
     failure: str | None
     cost_usd: float | None
+    # Validation only: fingerprint of the solution/ a variant ran with, so a
+    # proven check is only reused for the same variant content. None in
+    # evidence recorded before incremental validation (#75) and in
+    # calibration runs, where the solution is the agent's own.
+    variant_digest: str | None = None
 
 
 def task_digest(task_dir: Path) -> str:
@@ -61,6 +66,23 @@ def task_digest(task_dir: Path) -> str:
             data = re.sub(rb'^difficulty = ".*"$', b'difficulty = "uncalibrated"', data, flags=re.M)
         content = hashlib.sha256(data).hexdigest()
         digest.update(f"{path.relative_to(task_dir).as_posix()}\0{content}\n".encode())
+    return digest.hexdigest()
+
+
+def folder_digest(folder: Path | None) -> str:
+    """Fingerprint of a folder's files (relative path, mode, content).
+
+    None (the nop variant, which replaces nothing) digests as the empty
+    folder. This is what makes a cached validation check mean "this exact
+    alternative/attack/oracle solution was already proven", since the task
+    digest deliberately excludes solution/ and cheats/.
+    """
+    digest = hashlib.sha256()
+    if folder is not None:
+        for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+            content = hashlib.sha256(path.read_bytes()).hexdigest()
+            mode = oct(path.stat().st_mode & 0o777)
+            digest.update(f"{path.relative_to(folder).as_posix()}\0{mode}\0{content}\n".encode())
     return digest.hexdigest()
 
 

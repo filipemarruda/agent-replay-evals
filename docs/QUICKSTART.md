@@ -430,7 +430,11 @@ fresh public clone's workflow.)
 
 Validation runs the battery from the README: do-nothing must score 0,
 the oracle and a second correct solution must score 1, and every
-attack must be rejected. Only then does calibration
+attack must be rejected. It is incremental: checks already proven for
+the same task digest are read back from evidence instead of re-run
+(`--force` overrides, `--repeat N` repeats the deterministic gates when
+flakiness is suspected, `--parallel N` sizes how many checks share the
+bench). Only then does calibration
 against real agents mean anything. Calibration runs a fixed agent
 pair today (Claude Code on a subscription token + Pi on prepaid
 quota); what each step does, how attempts are classified and resumed,

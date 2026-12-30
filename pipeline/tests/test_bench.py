@@ -36,3 +36,40 @@ def test_wait_reports_a_job_that_died_without_an_exit_code(fake_ssh):
 def test_lists_the_jobs_of_a_prefix(fake_ssh):
     fake_ssh.replies = [(0, "a-task-pi-1\na-task-pi-2\nother-1\n")]
     assert bench.jobs("a-task-pi-") == ["a-task-pi-1", "a-task-pi-2"]
+
+
+def test_push_skips_an_unchanged_tree(fake_ssh, tmp_path):
+    (tmp_path / "tasks").mkdir()
+    (tmp_path / "tasks/a.txt").write_text("same")
+    fake_ssh.replies = [(0, bench.repo_digest(tmp_path) + "\n")]
+    assert bench.push(tmp_path) is False
+    assert fake_ssh.calls == 1  # one marker read, no rsync
+
+
+def test_push_mirrors_and_records_the_digest(fake_ssh, tmp_path):
+    (tmp_path / "a.txt").write_text("new")
+    fake_ssh.replies = [(0, "stale\n"), (0, ""), (0, "")]
+    assert bench.push(tmp_path) is True
+    assert fake_ssh.calls == 3  # marker read, rsync, marker write
+    assert bench.repo_digest(tmp_path) in fake_ssh.stdin
+
+
+def test_repo_digest_ignores_what_the_mirror_ignores(tmp_path):
+    (tmp_path / "tasks/t").mkdir(parents=True)
+    (tmp_path / "tasks/t/AUTHORING.md").write_text("notes")
+    (tmp_path / "evidence").mkdir()
+    (tmp_path / "evidence/run.json").write_text("{}")
+    before = bench.repo_digest(tmp_path)
+    (tmp_path / "tasks/t/AUTHORING.md").write_text("other notes")
+    (tmp_path / "evidence/run.json").write_text('{"x": 1}')
+    assert bench.repo_digest(tmp_path) == before
+    (tmp_path / "tasks/t/solve.sh").write_text("echo hi")
+    assert bench.repo_digest(tmp_path) != before
+
+
+def test_wait_polls_fast_then_backs_off(fake_ssh, monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(bench.time, "sleep", sleeps.append)
+    fake_ssh.replies = [(0, "running\n")] * 4 + [(0, "exit 0\n")]
+    assert bench.wait("j") == 0
+    assert sleeps == [2.0, 4.0, 8.0, 10]

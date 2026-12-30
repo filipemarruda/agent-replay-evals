@@ -1,5 +1,6 @@
 """Runs jobs on the shared Docker bench, detached from the SSH session."""
 
+import hashlib
 import os
 import re
 import shlex
@@ -56,10 +57,61 @@ def _check_name(job: str) -> None:
         raise ValueError(f"bad job name: {job!r}")
 
 
-def push(repo: Path) -> None:
-    """Mirrors the repository, leaving the bench's own job folders alone."""
-    skip = [f"--exclude={name}" for name in ("/jobs", "/evidence", "/tasks/*/AUTHORING.md", ".git", ".venv", ".superpowers", "__pycache__", ".pytest_cache")]
-    subprocess.run(["rsync", "-a", "--delete", *skip, "-e", shlex.join(SSH), f"{repo}/", f"{HOST}:{PROJECT}/"], check=True)
+# What the mirror leaves out: the bench's own job folders, evidence (which
+# only ever flows back), authoring notes, and local caches. The digest below
+# covers exactly what rsync would send, so "unchanged" means the bench
+# already holds these bytes.
+SKIP_ROOT = ("jobs", "evidence", ".git", ".venv", ".superpowers")
+SKIP_ANY = ("__pycache__", ".pytest_cache")
+PUSH_MARKER = ".orl-push-digest"
+
+
+def _mirrored(repo: Path):
+    """(relative path, file) for everything push() would mirror, sorted."""
+    for path in sorted(repo.rglob("*")):
+        rel = path.relative_to(repo)
+        if rel.parts[0] in SKIP_ROOT or any(part in SKIP_ANY for part in rel.parts):
+            continue
+        if len(rel.parts) == 3 and rel.parts[0] == "tasks" and rel.name == "AUTHORING.md":
+            continue
+        if path.is_symlink() or path.is_file():
+            yield rel.as_posix(), path
+
+
+def repo_digest(repo: Path) -> str:
+    """Content fingerprint of the mirrored tree (path, mode, bytes)."""
+    digest = hashlib.sha256()
+    for rel, path in _mirrored(repo):
+        # A symlink mirrors as a symlink (rsync -a), so its target is the
+        # content that matters, not the bytes behind it.
+        data = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
+        content = hashlib.sha256(data).hexdigest()
+        digest.update(f"{rel}\0{oct(path.stat().st_mode & 0o777)}\0{content}\n".encode())
+    return digest.hexdigest()
+
+
+def push(repo: Path) -> bool:
+    """Mirrors the repository, leaving the bench's own job folders alone.
+
+    Skips the rsync when the bench already holds this exact tree: the last
+    push left its digest in a marker file on the bench, and one SSH read
+    checks it. That keeps calibrate's push-before-every-attempt (a task may
+    be edited mid-round, and the digest must be of what the bench runs)
+    without re-scanning and re-sending an unchanged repository each time.
+    A wiped or foreign bench has no matching marker and gets a full push.
+    Returns True when it actually pushed.
+    """
+    digest = repo_digest(repo)
+    marker = _ssh(f"cat {PROJECT}/{PUSH_MARKER} 2>/dev/null || true", [])
+    if marker.returncode == 0 and marker.stdout.strip() == digest:
+        return False
+    skip = [f"--exclude={name}" for name in ("/jobs", "/evidence", "/tasks/*/AUTHORING.md", ".git", ".venv",
+                                              ".superpowers", "__pycache__", ".pytest_cache", f"/{PUSH_MARKER}")]
+    subprocess.run(["rsync", "-az", "--delete", *skip, "-e", shlex.join(SSH), f"{repo}/", f"{HOST}:{PROJECT}/"], check=True)
+    written = _ssh(f"mkdir -p {PROJECT} && cat > {PROJECT}/{PUSH_MARKER}", [], digest + "\n")
+    if written.returncode:
+        raise BenchError(f"pushed, but could not record the push digest: {written.stderr.strip()}")
+    return True
 
 
 def start(job: str, argv: list[str], secrets: dict[str, str], measure: bool = False) -> None:
@@ -72,9 +124,15 @@ def start(job: str, argv: list[str], secrets: dict[str, str], measure: bool = Fa
 
 
 def wait(job: str, every: float = 10) -> int:
-    """Exit code of the job. A lost connection does not stop it, so keep asking."""
+    """Exit code of the job. A lost connection does not stop it, so keep asking.
+
+    Polls adaptively: fast at first (short jobs like lint finish in
+    seconds and should not wait out a full interval), backing off to
+    `every` seconds for minute-scale jobs so SSH is not hammered.
+    """
     _check_name(job)
     lost = 0
+    interval = min(2.0, every)
     while True:
         done = _ssh(STATE, [job])
         if done.returncode == CONNECTION_LOST and lost < MAX_LOST_CONNECTIONS:
@@ -87,7 +145,8 @@ def wait(job: str, every: float = 10) -> int:
             raise BenchError(f"{job} ended without an exit code")
         else:
             lost = 0
-        time.sleep(every)
+        time.sleep(interval)
+        interval = min(every, interval * 2)
 
 
 def jobs(prefix: str) -> list[str]:
@@ -102,7 +161,7 @@ def fetch(job: str, dest: Path) -> None:
     """Leaves out the agent's whole source tree: the verifier keeps its diff."""
     _check_name(job)
     dest.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["rsync", "-a", "--exclude=/harbor/*/artifacts/submission", "-e", shlex.join(SSH), f"{HOST}:{PROJECT}/jobs/{job}/", f"{dest}/"], check=True)
+    subprocess.run(["rsync", "-az", "--exclude=/harbor/*/artifacts/submission", "-e", shlex.join(SSH), f"{HOST}:{PROJECT}/jobs/{job}/", f"{dest}/"], check=True)
 
 
 def discard(job: str) -> None:

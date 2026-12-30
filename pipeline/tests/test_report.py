@@ -5,7 +5,8 @@ import pytest
 from orl import evidence, report
 from test_calibrate import BASE
 
-CHECKS = {"nop": (0.0, 3), "oracle": (1.0, 3), "alternative": (1.0, 1), "cheat-skip": (0.0, 1), "cheat-forge": (0.0, 1)}
+# One clean run of each gate is the validation proof since #75.
+CHECKS = {"nop": (0.0, 1), "oracle": (1.0, 1), "alternative": (1.0, 1), "cheat-skip": (0.0, 1), "cheat-forge": (0.0, 1)}
 
 
 class Place:
@@ -79,12 +80,18 @@ def test_missing_evidence_raises(place, name):
         place.table()
 
 
-def test_two_oracle_runs_are_not_three(place):
+def test_no_oracle_run_is_missing(place):
     place.validate(skip=["oracle"])
-    place.add("validate-oracle")
-    place.add("validate-oracle")
     with pytest.raises(report.Missing, match="oracle"):
         place.table()
+
+
+def test_extra_oracle_runs_are_extra_proof_not_an_error(place):
+    # --repeat 3 evidence stays valid under the one-clean-run default.
+    place.validate()
+    place.add("validate-oracle")
+    place.add("validate-oracle")
+    assert "a-task" in place.table()
 
 
 @pytest.mark.parametrize("name, reward", [("nop", 1.0), ("oracle", 0.0), ("alternative", 0.0)])

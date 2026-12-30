@@ -104,7 +104,7 @@ reproduce: [`docs/REPRODUCE.md`](docs/REPRODUCE.md).
 | `pipeline/verifier/` | The grader shared across tasks: runs with no network, accepts only source code, judges by probes beyond the test report |
 | `pipeline/cheats/` | Generic attacks every verifier must block |
 | `pipeline/tests/` | Pipeline tests |
-| `docs/` | Methodology and aggregate first-batch results |
+| `docs/` | Methodology, aggregate batch results, and what a batch costs in minutes and dollars ([`docs/COSTS.md`](docs/COSTS.md)) |
 | `examples/synthetic-task/` | A complete fictional task: instruction, environment, oracle, hidden verifier, anti-cheat alternative |
 
 ## How to run

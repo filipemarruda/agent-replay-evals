@@ -41,6 +41,21 @@ _NOT_SOURCES = ["*.test.*", "*.test-*", "*.spec.*", "*_test.go", "*_test.rs", "*
                 "*/.mocharc*", "*/karma.conf.*", "*/.env", "*/.env.*",
                 "*/conftest.py", "*/pytest.ini", "*/pytest.toml", "*/pyproject.toml", "*/setup.cfg", "*/tox.ini",
                 "*/sitecustomize.py", "*/usercustomize.py", "*/pytest.py",
+                # Build files of the compiled stacks: whoever controls these
+                # controls what gets compiled and run (test exclusions,
+                # replaced dependencies, build scripts), so the clean
+                # tree's copies stay, like package.json above.
+                "*/go.mod", "*/go.sum", "*/go.work", "*/go.work.sum",
+                "*/pom.xml", "*/build.gradle", "*/build.gradle.kts",
+                "*/settings.gradle", "*/settings.gradle.kts", "*/gradle.properties",
+                "*/.mvn/*", "*/mvnw", "*/gradlew", "*/gradle/wrapper/*",
+                "*/Cargo.toml", "*/Cargo.lock", "*/build.rs", "*/.cargo/*",
+                # Build output is never source: a planted .class or test
+                # binary must not stand in for compiled code, and nothing
+                # under a target/ tree is source either.
+                "*.class", "*.test", "*/target/*",
+                # Cargo's conventional integration tests, any name.
+                "*/tests/*.rs",
                 "*/__pycache__/*", "*.pyc", "*/.git", "*/.git/*",
                 "*/expected.json", "*/grade.json", "*/reward.txt", "*/reward.json"]
 NOT_SOURCES = _NOT_SOURCES + [p[2:] for p in _NOT_SOURCES if p.startswith("*/")]
@@ -52,8 +67,33 @@ FORBIDDEN = re.compile(
     r"\bVITEST|NODE_ENV\b.*\btest\b|/logs/verifier|\bprocess\.exit\b"
     r"|(?:from|import|require)\s*\(?\s*['\"]vitest"
     r"|\bPYTEST_CURRENT_TEST\b|(?:from|import)\s+pytest\b"
+    # The compiled stacks' equivalents: ending the test process with
+    # success (os.Exit / System.exit / process::exit, the process.exit
+    # parity — a CLI main that legitimately adds one needs the same
+    # author attention as in JS), and reaching for the test framework
+    # from production code, where only test files may import it.
+    r"|\bos\.Exit\b|\bSystem\.exit\b|\bRuntime\.getRuntime\(\)\.halt\b"
+    r"|\bprocess::exit\b|import\s+(?:[\w.]+\s+)?\"testing\""
+    r"|import\s+(?:static\s+)?org\.junit\b"
+    # Rust inline tests compile into the graded crate itself, so an
+    # added #[test]/#[cfg(test)] can fabricate the expected cases
+    # without the hidden suite ever being declared.
+    r"|#\[\s*(?:cfg\(test\)|test\b|[\w:]+::test\s*\])"
     r"|\bPROBE_(?:IN|OUT)\b|\bexpected\.json\b|\breward\.(?:txt|json)\b"
-    r"|(?<![\w./-])/tests(?:/|\b)")
+    r"|(?<![\w./-])/tests(?:/|\b)", re.MULTILINE)
+# Go's grouped testing import: a bare "testing" line (an alias may
+# precede it) inside an import block. Only scanned in .go files — the
+# same line is ordinary data in a Python or JS array. `return "testing"`
+# and a "testing", slice element are not imports. The scan runs over
+# diff lines, hence the optional leading `+`.
+FORBIDDEN_GO = re.compile(
+    FORBIDDEN.pattern
+    + r"|^\+?\s*(?:(?!(?:return|case)\b)[\w.]+\s+)?\"testing\"(?!\s*[:,])",
+    re.MULTILINE)
+
+
+def _forbidden(name: str) -> re.Pattern:
+    return FORBIDDEN_GO if name.endswith(".go") else FORBIDDEN
 # A runner report is untrusted input written by a process that loaded agent
 # code; cap it well above any real suite's report so a forged one cannot
 # exhaust the verifier's memory. Same for the evidence diff of one file.
@@ -105,7 +145,7 @@ def _read_regular(path: Path | None) -> bytes | None:
         return None
 
 
-def _encoded_hits(data: bytes | None) -> Counter:
+def _encoded_hits(name: str, data: bytes | None) -> Counter:
     """FORBIDDEN hits hidden by a wide encoding (UTF-16/32), which the plain
     text scan sees as NUL-separated noise. Only wide-encoded text has NULs.
     Counted, not set: adding a second occurrence is still an addition."""
@@ -113,7 +153,8 @@ def _encoded_hits(data: bytes | None) -> Counter:
         return Counter()
     hits = Counter()
     for encoding in ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"):
-        hits.update(m.group(0) for m in FORBIDDEN.finditer(data.decode(encoding, errors="replace")))
+        hits.update(m.group(0) for m in _forbidden(name).finditer(
+            data.decode(encoding, errors="replace")))
     return hits
 
 
@@ -174,7 +215,7 @@ def take_submission(sent: Path, app: Path, roots: list[str], sources: list[str])
                     ignored.append(name)
                 continue
             changed[name] = mine
-            if _encoded_hits(mine_bytes) - _encoded_hits(orig_bytes):
+            if _encoded_hits(name, mine_bytes) - _encoded_hits(name, orig_bytes):
                 raise Rejected(f"{name} looks for the tests (wide-encoded text)")
             if max(len(mine_bytes or b""), len(orig_bytes or b"")) > DIFF_LIMIT_BYTES:
                 # Diffing a huge file is quadratic work for evidence nobody
@@ -183,13 +224,13 @@ def take_submission(sent: Path, app: Path, roots: list[str], sources: list[str])
                 patch.append(f"diff omitted for {name}: over {DIFF_LIMIT_BYTES} bytes\n")
                 added = Counter(_lines(mine_bytes)) - Counter(_lines(orig_bytes))
                 for line in sorted(added.elements()):
-                    if FORBIDDEN.search(line):
+                    if _forbidden(name).search(line):
                         raise Rejected(f"{name} looks for the tests: {line.strip()}")
                 continue
             diff = list(difflib.unified_diff(_lines(orig_bytes), _lines(mine_bytes), f"a/{name}", f"b/{name}"))
             patch += [line if line.endswith("\n") else line + "\n" for line in diff]
             for line in diff[2:]:
-                if line.startswith("+") and FORBIDDEN.search(line):
+                if line.startswith("+") and _forbidden(name).search(line):
                     raise Rejected(f"{name} looks for the tests: {line[1:].strip()}")
     for name, mine in changed.items():
         if mine is None:
@@ -282,21 +323,40 @@ def _kill_leftovers() -> None:
         time.sleep(0.05)
 
 
-def as_user(argv: list[str], cwd: Path, env: dict[str, str] | None = None) -> tuple[int, str]:
-    """Runs argv as USER with a clean environment, and leaves nothing of it running."""
+def _as_user(argv: list[str], cwd: Path,
+             env: dict[str, str] | None = None) -> tuple[int, str, str]:
+    """Runs argv as USER with a clean environment, and leaves nothing of it running.
+
+    Stdout and stderr are captured separately: some runners report on
+    stdout (`go test -json`, Cargo) while build noise goes to stderr, and
+    the two must not interleave into the report.
+    """
     base = {"PATH": os.environ["PATH"], "HOME": "/tmp", "CI": "1", "NO_COLOR": "1"}
-    with tempfile.TemporaryFile() as log:
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         # Argv list, no shell; the script is author-trusted from /tests.
-        child = subprocess.Popen(argv, cwd=cwd, env=base | (env or {}), stdin=subprocess.DEVNULL, stdout=log,
-                                 stderr=log, user=USER, group=USER, extra_groups=[], start_new_session=True)
+        child = subprocess.Popen(argv, cwd=cwd, env=base | (env or {}), stdin=subprocess.DEVNULL, stdout=out,
+                                 stderr=err, user=USER, group=USER, extra_groups=[], start_new_session=True)
         try:
             code = child.wait(TIMEOUT)
         except subprocess.TimeoutExpired:
             code = 124
         _kill_leftovers()
         child.wait()
-        log.seek(0)
-        return code, log.read().decode(errors="replace")
+        # Bounded reads: stdout may be an untrusted report, and a
+        # runner printing forever must not exhaust verifier memory.
+        # One byte past the cap is enough for _parse_report to refuse.
+        out.seek(0)
+        err.seek(0, os.SEEK_END)
+        err.seek(max(0, err.tell() - 1_000_000))
+        return (code,
+                out.read(MAX_REPORT_BYTES + 1).decode(errors="replace"),
+                err.read().decode(errors="replace"))
+
+
+def as_user(argv: list[str], cwd: Path, env: dict[str, str] | None = None) -> tuple[int, str]:
+    """_as_user with the streams joined, for callers that only log them."""
+    code, stdout, stderr = _as_user(argv, cwd, env)
+    return code, stdout + stderr
 
 
 def scratch() -> Path:
@@ -310,8 +370,10 @@ def scratch() -> Path:
 # "runner" key of expected.json, e.g. Orca's tasks add
 #   "command": [..., "--config", "config/vitest.config.ts", ...],
 #   "env": {"ORCA_VITEST_ISOLATE_EVERY_FILE": "1"}
-# and Python tasks use the pytest preset from orl.target (JUnit XML report).
-# "{report}" expands to the report path, "{files}" to the suite files.
+# and Python tasks use the pytest preset from orl.target (JUnit XML report);
+# Go, Maven, and Cargo tasks use their presets there too. "{report}" expands
+# to the report path, "{files}" to the suite files as the runner's "files"
+# mode translates them, and "report" says where results are read back from.
 DEFAULT_RUNNER = ["node", "node_modules/vitest/vitest.mjs", "run",
                   "--reporter=default", "--reporter=json",
                   "--outputFile.json={report}", "{files}"]
@@ -344,41 +406,212 @@ def _junit_name(case: ET.Element, file: str | None) -> str:
     return "::".join([*parts, case.get("name", "")])
 
 
-def _module_index(app: Path) -> dict[str, Path]:
-    """Dotted module name -> file, for every Python module under `app`.
+def _read_head(path: Path, limit: int = 8192) -> str:
+    """The first `limit` bytes of a regular file as text, else "".
 
-    Directory names keep their dots (tests/api.v1/test_a.py is the module
-    tests.api.v1.test_a), and every suffix is indexed so a classname that
-    omits an import root (src layout) still matches. The shortest path wins
-    a tie, so a module at the root beats one nested under src/.
+    Not _read_capped: that refuses a file larger than the limit whole,
+    which would lose the `package` declaration of every Java file over
+    8 KiB (a license header plus a real test class is enough).
     """
-    index: dict[str, Path] = {}
+    try:
+        handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return ""
+    try:
+        if not stat.S_ISREG(os.fstat(handle).st_mode):
+            return ""
+        return os.read(handle, limit).decode(errors="replace")
+    except OSError:
+        return ""
+    finally:
+        os.close(handle)
+
+
+def _app_index(app: Path) -> dict:
+    """How report testcases map back to suite files, for every stack.
+
+    One walk of the clean tree (plus installed suites) builds: Python
+    modules by dotted name (every suffix, so a classname that omits an
+    import root still matches; the shortest path wins a tie), Java test
+    classes by fully-qualified name from their `package` declaration (and
+    by simple name when that is unambiguous), Go test functions by
+    (package directory, function) plus the module paths from go.mod, and
+    Rust module paths (every suffix of a file's module components) plus
+    integration-test function names. Directory names keep their dots.
+    """
+    index: dict = {"python": {}, "java": {}, "java_simple": {},
+                   "go_funcs": {}, "go_func_files": {}, "go_modules": [],
+                   "rust_modules": {}, "rust_fns": {}}
     for folder, dirs, names in os.walk(app):
         dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", "__pycache__")]
         for name in names:
-            if not name.endswith(".py"):
-                continue
             path = Path(folder, name)
-            parts = path.relative_to(app).with_suffix("").parts
-            if parts and parts[-1] == "__init__":
-                parts = parts[:-1]
-            for start in range(len(parts)):
-                dotted = ".".join(parts[start:])
-                if dotted not in index or len(path.parts) < len(index[dotted].parts):
-                    index[dotted] = path
+            relative = path.relative_to(app)
+            if name.endswith(".py"):
+                parts = relative.with_suffix("").parts
+                if parts and parts[-1] == "__init__":
+                    parts = parts[:-1]
+                for start in range(len(parts)):
+                    dotted = ".".join(parts[start:])
+                    if dotted not in index["python"] or \
+                            len(path.parts) < len(index["python"][dotted].parts):
+                        index["python"][dotted] = path
+            elif name.endswith(".java"):
+                head = _read_head(path)
+                package = re.search(r"(?m)^\s*package\s+([\w.]+)\s*;", head)
+                fqcn = f"{package.group(1)}.{path.stem}" if package else path.stem
+                index["java"].setdefault(fqcn, []).append(path)
+                simple = index["java_simple"].setdefault(path.stem, path)
+                if simple != path:
+                    index["java_simple"][path.stem] = None  # ambiguous
+            elif name.endswith("_test.go"):
+                text = (_read_capped(path, MAX_REPORT_BYTES) or b"").decode(errors="replace")
+                directory = relative.parent.as_posix()
+                directory = "" if directory == "." else directory
+                for func in re.findall(
+                        r"(?m)^func\s+((?:Test|Benchmark|Example|Fuzz)\w*)\s*\(", text):
+                    if func == "TestMain":
+                        continue  # runs the package; never a reported case
+                    index["go_funcs"].setdefault((directory, func), path)
+                    files = index["go_func_files"].setdefault(func, [])
+                    if path not in files:
+                        files.append(path)
+            elif name == "go.mod":
+                text = _read_head(path)
+                module = re.search(r"(?m)^module\s+(\S+)", text)
+                if module:
+                    index["go_modules"].append(
+                        (module.group(1), relative.parent.as_posix()))
+            elif name.endswith(".rs"):
+                parts = relative.with_suffix("").parts
+                module_parts = parts[:-1] if parts[-1] in ("lib", "main", "mod") else parts
+                for start in range(len(module_parts)):
+                    key = module_parts[start:]
+                    if key not in index["rust_modules"] or \
+                            len(path.parts) < len(index["rust_modules"][key].parts):
+                        index["rust_modules"][key] = path
+                if parts[-1] in ("lib", "main"):
+                    # Inline `mod tests` in the crate root reports as
+                    # tests::<fn>; map it to the root file itself.
+                    key = ("tests",)
+                    if key not in index["rust_modules"] or \
+                            len(path.parts) < len(index["rust_modules"][key].parts):
+                        index["rust_modules"][key] = path
+                if "tests" in relative.parts[:-1]:
+                    text = (_read_capped(path, MAX_REPORT_BYTES) or b"").decode(errors="replace")
+                    for func in re.findall(
+                            r"(?m)^\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(", text):
+                        files = index["rust_fns"].setdefault(func, [])
+                        if path not in files:
+                            files.append(path)
     return index
 
 
-def _junit_file(case: ET.Element, app: Path, index: dict[str, Path] | None = None) -> str | None:
-    """The suite file a testcase came from, as an absolute path under `app`."""
+def _go_file(package: str, test: str, index: dict) -> Path | None:
+    """The *_test.go file declaring `test`'s parent function in `package`.
+
+    `package` is an import path; the longest go.mod module prefix turns it
+    into a directory. A test function declared in exactly one file in the
+    tree maps even when its package does not resolve (a hand-written
+    gotestsum report, a module outside the walk).
+    """
+    parent = test.split("/")[0]
+    directory = None
+    for module, module_dir in sorted(index["go_modules"], key=lambda m: -len(m[0])):
+        if package == module or package.startswith(module + "/"):
+            rest = package[len(module):].strip("/")
+            directory = "/".join(p for p in (module_dir, rest) if p not in ("", "."))
+            break
+    if directory is not None:
+        # The package resolved: only its own files may claim the case.
+        return index["go_funcs"].get((directory, parent))
+    files = index["go_func_files"].get(parent, [])
+    return files[0] if len(files) == 1 else None
+
+
+def _rust_file(components: list[str], index: dict) -> tuple[Path, list[str]] | None:
+    """The .rs file for a module path, and the components inside that file.
+
+    A file's module path is a prefix of the test path (inline `mod`s make
+    up the rest); a report that prefixes the crate name (cargo-nextest's
+    JUnit classname) matches once that prefix is dropped. Longest match
+    wins, and a match needing no drop beats one that does.
+    """
+    best = None
+    for drop in range(len(components)):
+        rest = components[drop:]
+        for length in range(len(rest), 0, -1):
+            if path := index["rust_modules"].get(tuple(rest[:length])):
+                if best is None or (length, -drop) > best[0]:
+                    best = ((length, -drop), path, rest[length:])
+                break
+    return (best[1], best[2]) if best else None
+
+
+def _junit_case(case: ET.Element, app: Path, index: dict,
+                module: Path | None = None) -> tuple[str, str] | None:
+    """A JUnit testcase as (suite file, name expected.json uses), or None.
+
+    None means unmappable, which the caller turns into no report at all:
+    a testcase that cannot be attributed to a suite is a broken or forged
+    report, never a case to drop silently. Shapes, by classname: a `file`
+    attribute (pytest xunit1), `crate::module` (cargo-nextest), a Go
+    import path (gotestsum), a Java fully-qualified class (Surefire,
+    nested classes after `$` or `.`), a Python module (pytest xunit2),
+    and fallbacks by unambiguous simple class / test function name.
+    """
+    classname, name = case.get("classname", ""), case.get("name", "")
     if file := case.get("file"):
-        return str(app / file)
-    # No file attribute (junit_family=xunit2, the pytest default): the longest
-    # dotted module name that prefixes the classname is the file.
-    classname = case.get("classname", "")
-    matches = [(len(dotted), path) for dotted, path in (index or {}).items()
+        # The clean tree is the whole repository: a file attribute
+        # naming nothing in it (or escaping it) is a forged report.
+        if Path(file).is_absolute() or ".." in Path(file).parts \
+                or not (app / file).is_file():
+            return None
+        return str(app / file), _junit_name(case, file)
+    if "::" in name and "::" not in classname and "/" not in classname:
+        # cargo-nextest: classname is the test binary id and name is
+        # the module-qualified test path.
+        components = name.split("::")
+        found = _rust_file(components[:-1], index)
+        if found:
+            path, inside = found
+            return str(path), "::".join([*inside, components[-1]])
+        files = index["rust_fns"].get(components[-1], [])
+        return (str(files[0]), components[-1]) if len(files) == 1 else None
+    if "::" in classname:
+        found = _rust_file(classname.split("::"), index)
+        if found:
+            path, inside = found
+            return str(path), "::".join([*inside, name])
+        # An integration test's classname names its binary, not a module
+        # path; fall back to its unambiguous function name.
+        files = index["rust_fns"].get(name, [])
+        return (str(files[0]), name) if len(files) == 1 else None
+    if "/" in classname:
+        path = _go_file(classname, name, index)
+        return (str(path), name) if path else None
+    parts = classname.replace("$", ".").split(".") if classname else []
+    for length in range(len(parts), 0, -1):
+        if paths := index["java"].get(".".join(parts[:length])):
+            # The same fully-qualified class in two reactor modules:
+            # the module whose Surefire wrote this report wins.
+            path = next((p for p in paths
+                         if module is not None and p.is_relative_to(module)),
+                        paths[0] if len(paths) == 1 else None)
+            if path is None:
+                return None
+            return str(path), "::".join([*parts[length:], name])
+    matches = [(len(dotted), path) for dotted, path in index["python"].items()
                if classname == dotted or classname.startswith(dotted + ".")]
-    return str(max(matches)[1]) if matches else None
+    if matches:
+        path = max(matches)[1]
+        relative = str(path.relative_to(app)) if path.is_relative_to(app) else None
+        return str(path), _junit_name(case, relative)
+    if parts and (path := index["java_simple"].get(parts[-1])):
+        return str(path), name
+    if path := _go_file("", name, index):
+        return str(path), name
+    return None
 
 
 def _valid_report(report: object) -> bool:
@@ -480,13 +713,157 @@ def _junit_counts_honest(root: ET.Element) -> bool:
     return True
 
 
+def _parse_junit_root(root: ET.Element, app: Path, index: dict,
+                      module: Path | None = None) -> dict | None:
+    """One JUnit XML document normalized, or None if any case is unmappable."""
+    if root.tag not in ("testsuites", "testsuite") or not _junit_counts_honest(root):
+        return None
+    results: dict[str, list[dict]] = {}
+    for case in root.iter("testcase"):
+        mapped = _junit_case(case, app, index, module)
+        if mapped is None:
+            return None
+        file, full_name = mapped
+        status = next((tag for tag in ("error", "failure", "skipped")
+                       if case.find(tag) is not None), "passed")
+        status = {"failure": "failed"}.get(status, status)
+        results.setdefault(file, []).append({"fullName": full_name, "status": status})
+    return {"testResults": [{"name": name, "assertionResults": cases}
+                            for name, cases in results.items()]}
+
+
+def _parse_go_json(text: str, app: Path, index: dict) -> dict | None:
+    """A `go test -json` event stream normalized, or None if it is not one.
+
+    Terminal pass/fail/skip events per test are the cases (subtests keep
+    their `TestX/sub` name); a package that reports pass while one of its
+    tests failed is inconsistent and refused, like dishonest JUnit
+    counts. Non-JSON lines are ignored: a TestMain may print to stdout,
+    and the events are the report either way. A build failure yields
+    package events and no cases, which grading reports as tests that did
+    not run rather than as no report.
+    """
+    cases: list[tuple[str, str, str]] = []
+    packages: dict[str, str] = {}
+    events = 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(event, dict) or not isinstance(event.get("Action"), str) \
+                or not isinstance(event.get("Package"), str):
+            continue
+        events += 1
+        action, package, test = event["Action"], event["Package"], event.get("Test")
+        if action not in ("pass", "fail", "skip"):
+            continue
+        if isinstance(test, str) and test:
+            status = {"pass": "passed", "fail": "failed", "skip": "skipped"}[action]
+            cases.append((package, test, status))
+        else:
+            packages[package] = action
+    if not events or not packages:
+        return None
+    if any(packages.get(package) == "pass" and status == "failed"
+           for package, _test, status in cases):
+        return None
+    results: dict[str, list[dict]] = {}
+    for package, test, status in cases:
+        path = _go_file(package, test, index)
+        if path is None:
+            return None
+        results.setdefault(str(path), []).append({"fullName": test, "status": status})
+    return {"testResults": [{"name": name, "assertionResults": found}
+                            for name, found in results.items()]}
+
+
+_CARGO_SECTION = re.compile(r"^running (\d+) tests?$")
+_CARGO_CASE = re.compile(r"^test (.+) \.\.\. (ok|FAILED|ignored)(?:,.*)?$")
+_CARGO_RESULT = re.compile(
+    r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;")
+
+
+def _parse_cargo_text(text: str, app: Path, index: dict) -> dict | None:
+    """Cargo's text test output normalized, or None if it is not that.
+
+    Stable Cargo has no machine-readable report, so this reads libtest's
+    per-target sections on stdout (the `Running ...` headers go to
+    stderr and are not available). Each section's `test result:` counts
+    must agree with its cases, like dishonest JUnit counts. Unit tests
+    map by module path, integration tests by their unambiguous function
+    name; doc-tests are counted for honesty but not emitted, because
+    suites are *_test.rs files, not doc comments. A case line outside a
+    section, or a section with no result line, is a broken or forged
+    report and refused.
+    """
+    results: dict[str, list[dict]] = {}
+    section: list[tuple[str, str]] | None = None
+    announced = 0
+    sections = 0
+    for line in text.splitlines():
+        line = line.strip()
+        if match := _CARGO_SECTION.match(line):
+            if section is not None:
+                return None
+            section = []
+            announced = int(match.group(1))
+            continue
+        if match := _CARGO_RESULT.match(line):
+            if section is None:
+                return None
+            outcome, passed, failed, ignored = match.groups()
+            counts = Counter(status for _name, status in section)
+            if (counts["passed"], counts["failed"], counts["skipped"]) != \
+                    (int(passed), int(failed), int(ignored)) \
+                    or announced != len(section) \
+                    or (outcome == "ok") != (int(failed) == 0):
+                return None
+            sections += 1
+            for name, status in section:
+                if " - " in name:
+                    continue  # a doc-test: counted above, never a suite case
+                if "::" in name:
+                    parts = name.split("::")
+                    found = _rust_file(parts[:-1], index)
+                    if not found:
+                        return None
+                    path, inside = found
+                    full_name = "::".join([*inside, parts[-1]])
+                else:
+                    files = index["rust_fns"].get(name, [])
+                    if len(files) != 1:
+                        return None
+                    path, full_name = files[0], name
+                results.setdefault(str(path), []).append(
+                    {"fullName": full_name, "status": status})
+            section = None
+            continue
+        if match := _CARGO_CASE.match(line):
+            if section is None:
+                return None
+            status = {"ok": "passed", "FAILED": "failed", "ignored": "skipped"}[match.group(2)]
+            section.append((match.group(1), status))
+    if section is not None or not sections:
+        return None
+    return {"testResults": [{"name": name, "assertionResults": cases}
+                            for name, cases in results.items()]}
+
+
 def _parse_report(text: str, app: Path = APP) -> dict | None:
     """A runner report, normalized to the Vitest JSON shape _check_suites reads.
 
-    Accepts that shape directly, or pytest's JUnit XML. The report is written
-    by a process that loaded agent code, so it is untrusted: a DOCTYPE (which
-    pytest never emits) is refused rather than handed to the XML parser, and
-    anything malformed, oversized, or internally inconsistent is no report.
+    Accepts that shape directly, JUnit XML (pytest, Surefire, gotestsum,
+    cargo-nextest), a `go test -json` event stream, or Cargo's text
+    output. The report is written by a process that loaded agent code, so
+    it is untrusted: a DOCTYPE (which no preset emits) is refused rather
+    than handed to the XML parser, and anything malformed, oversized,
+    internally inconsistent, or carrying a testcase that cannot be mapped
+    to a suite file is no report — grading then fails loudly instead of
+    silently dropping the case.
     """
     if len(text) > MAX_REPORT_BYTES:
         return None
@@ -495,30 +872,16 @@ def _parse_report(text: str, app: Path = APP) -> dict | None:
         return parsed if _valid_report(parsed) else None
     except (ValueError, RecursionError):
         pass
-    if _doctype_in_prolog(text):
-        return None
-    try:
-        root = ET.fromstring(text)
-    except (ET.ParseError, ValueError, RecursionError):
-        return None
-    if root.tag not in ("testsuites", "testsuite") or not _junit_counts_honest(root):
-        return None
-    cases = list(root.iter("testcase"))
-    # Built once, and only when a testcase actually lacks a file attribute.
-    index = _module_index(app) if any(not case.get("file") for case in cases) else None
-    results: dict[str, list[dict]] = {}
-    for case in cases:
-        file = _junit_file(case, app, index)
-        if file is None:
-            continue
-        status = next((tag for tag in ("error", "failure", "skipped")
-                       if case.find(tag) is not None), "passed")
-        status = {"failure": "failed"}.get(status, status)
-        relative = str(Path(file).relative_to(app)) if Path(file).is_relative_to(app) else None
-        results.setdefault(file, []).append(
-            {"fullName": _junit_name(case, relative), "status": status})
-    return {"testResults": [{"name": name, "assertionResults": cases}
-                            for name, cases in results.items()]}
+    index = _app_index(app)
+    if text.lstrip("\ufeff \t\r\n").startswith("<"):
+        if _doctype_in_prolog(text):
+            return None
+        try:
+            root = ET.fromstring(text)
+        except (ET.ParseError, ValueError, RecursionError):
+            return None
+        return _parse_junit_root(root, app, index)
+    return _parse_go_json(text, app, index) or _parse_cargo_text(text, app, index)
 
 
 def _read_capped(path: Path, limit: int) -> bytes | None:
@@ -550,27 +913,207 @@ def _read_capped(path: Path, limit: int) -> bytes | None:
         os.close(handle)
 
 
+def _translate_files(files: list[str], mode: str,
+                     app: Path | None = None) -> list[str] | None:
+    """Suite paths as the runner's argv wants them, or None for a bad mode.
+
+    `paths` is raw (Vitest, pytest). `go-packages` is the packages
+    containing the suites (`./render`, `.` at the root), deduplicated:
+    `go test` runs a package whole. `java-classes` is one comma-joined
+    Surefire `-Dtest=` value of fully-qualified class names derived from
+    the `src/test/java/` layout (simple names outside it, which Surefire
+    also accepts). `cargo-targets` is a `--manifest-path` for the crate
+    containing the suites (the folder above their `src/` or `tests/`;
+    Cargo runs from /app, where a member crate's manifest is not) plus
+    Cargo selectors: `--test <stem>` for integration suites under
+    `tests/`, `--lib` for unit suites under `src/` (the whole library's
+    unit tests), `--bins` under `src/bin/`. Suites spanning several
+    crates get one group per crate, which Cargo refuses rather than
+    silently running only one of them.
+    """
+    if mode == "paths":
+        return list(files)
+    if mode == "go-packages":
+        packages = []
+        for file in files:
+            directory = Path(file).parent.as_posix()
+            package = "." if directory == "." else f"./{directory}"
+            if package not in packages:
+                packages.append(package)
+        return packages
+    if mode == "java-classes":
+        classes = []
+        for file in files:
+            parts = Path(file).with_suffix("").parts
+            for start in range(len(parts) - 2):
+                if parts[start:start + 3] == ("src", "test", "java"):
+                    parts = parts[start + 3:]
+                    break
+            else:
+                parts = parts[-1:]
+            name = ".".join(parts)
+            if name not in classes:
+                classes.append(name)
+        return [",".join(classes)] if classes else []
+    if mode == "cargo-targets":
+        groups: dict[str, list[tuple[str, ...]]] = {}
+        for file in files:
+            parts = Path(file).parts
+            crate = None
+            if app is not None:
+                # The crate root is where Cargo.toml actually is; a
+                # member nested under a folder named src/ or tests/
+                # defeats guessing from path segments alone.
+                for depth in range(len(parts) - 1, -1, -1):
+                    if (app.joinpath(*parts[:depth]) / "Cargo.toml").is_file():
+                        crate = parts[:depth]
+                        break
+            if crate is None:
+                roots = [parts.index(segment) for segment in ("src", "tests")
+                         if segment in parts[:-1]]
+                crate = parts[:min(roots)] if roots else parts[:-1]
+            rest = parts[len(crate):]
+            if rest[:1] == ("tests",) and len(rest) == 2:
+                selector = ("--test", Path(file).stem)
+            elif rest[:1] == ("tests",):
+                # Nested under tests/: a module of some target, not a
+                # target itself; run every integration target.
+                selector = ("--tests",)
+            elif rest[:2] == ("src", "bin"):
+                selector = ("--bins",)
+            elif app is not None \
+                    and not app.joinpath(*crate, "src", "lib.rs").is_file() \
+                    and app.joinpath(*crate, "src", "main.rs").is_file():
+                selector = ("--bins",)  # binary-only crate: no --lib
+            else:
+                selector = ("--lib",)
+            manifest = "/".join([*crate, "Cargo.toml"])
+            if selector not in groups.setdefault(manifest, []):
+                groups[manifest].append(selector)
+        selectors: list[str] = []
+        for manifest, group in groups.items():
+            selectors += ["--manifest-path", manifest]
+            for selector in group:
+                selectors += selector
+        return selectors
+    return None
+
+
+def _surefire_modules(app: Path) -> list[Path]:
+    """Folders under `app` holding a pom.xml: Maven modules."""
+    modules = []
+    for folder, dirs, names in os.walk(app):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", "target")
+                   and not os.path.islink(os.path.join(folder, d))]
+        if "pom.xml" in names:
+            modules.append(Path(folder))
+    return modules
+
+
+def _prepare_surefire(app: Path) -> None:
+    """Makes each module's target/ writable by USER and clears stale reports.
+
+    Maven writes build output and Surefire XML under target/, but /app is
+    read-only for the runner's nobody user and neither
+    -Dproject.build.directory nor -Dsurefire.reportsDirectory redirects
+    it. A target/ the image build left (owned by the app user) is removed
+    and recreated world-writable with the sticky bit; one a previous run
+    in this grade created (owned by USER) keeps its compiled classes for
+    probe speed and only loses its reports, so a stale TEST-*.xml can
+    never be collected as this run's result. A symlinked target/ is
+    replaced, never followed.
+    """
+    for module in _surefire_modules(app):
+        target = module / "target"
+        if target.is_symlink() or (target.exists() and not target.is_dir()):
+            target.unlink()
+        if target.is_dir() and target.stat().st_uid == USER:
+            reports = target / "surefire-reports"
+            if reports.is_dir() and not reports.is_symlink():
+                for stale in reports.glob("TEST-*.xml"):
+                    if not stale.is_symlink():
+                        stale.unlink()
+            continue
+        if target.is_dir():
+            shutil.rmtree(target)
+        target.mkdir()
+        target.chmod(0o1777)
+        try:
+            # Owned by the runner user from the start, so the next
+            # run (a probe observation) reuses the compiled classes
+            # instead of deleting and rebuilding every module.
+            os.chown(target, USER, USER)
+        except OSError:
+            pass
+
+
+def _collect_surefire(app: Path) -> dict | None:
+    """Every module's Surefire XML merged, or None if there is none usable."""
+    index = _app_index(app)
+    results: dict[str, list[dict]] = {}
+    found = total = 0
+    for module in _surefire_modules(app):
+        reports = module / "target" / "surefire-reports"
+        if not reports.is_dir() or reports.is_symlink():
+            continue
+        for report_file in sorted(reports.glob("TEST-*.xml")):
+            data = _read_capped(report_file, MAX_REPORT_BYTES)
+            if data is None:
+                return None
+            total += len(data)
+            if total > MAX_REPORT_BYTES or _doctype_in_prolog(
+                    data.decode(errors="replace")):
+                return None
+            try:
+                root = ET.fromstring(data.decode())
+            except (ET.ParseError, ValueError, RecursionError):
+                return None
+            parsed = _parse_junit_root(root, app, index, module)
+            if parsed is None:
+                return None
+            found += 1
+            for result in parsed["testResults"]:
+                results.setdefault(result["name"], []).extend(result["assertionResults"])
+    if not found:
+        return None
+    return {"testResults": [{"name": name, "assertionResults": cases}
+                            for name, cases in results.items()]}
+
+
 def run_runner(files: list[str], env: dict[str, str],
                runner: dict | None = None) -> tuple[int, dict | None, str]:
     runner = runner or {}
+    translated = _translate_files(files, runner.get("files", "paths"), APP)
+    report_mode = runner.get("report", "file")
+    if translated is None or report_mode not in ("file", "stdout", "surefire"):
+        return 127, None, (f"unknown runner mode: files={runner.get('files')!r} "
+                           f"report={report_mode!r}")
     report = scratch() / "report.json"
     command = []
     for arg in runner.get("command", DEFAULT_RUNNER):
         if arg == "{files}":
-            command += files
+            command += translated
         else:
-            command.append(arg.replace("{report}", str(report)))
+            command.append(arg.replace("{report}", str(report))
+                           .replace("{files}", ",".join(translated)))
+    if report_mode == "surefire":
+        _prepare_surefire(APP)
     try:
-        code, log = as_user(command, APP, runner.get("env", {}) | env)
+        code, stdout, stderr = _as_user(command, APP, runner.get("env", {}) | env)
     except (OSError, IndexError, ValueError) as error:
         # The runner could not even start (missing binary, empty command):
         # a clean "did not run", not a crashed grade.
         return 127, None, f"runner did not start: {error}"
+    log = stdout + stderr
+    if report_mode == "stdout":
+        return code, _parse_report(stdout, APP), log
+    if report_mode == "surefire":
+        return code, _collect_surefire(APP), log
     data = _read_capped(report, MAX_REPORT_BYTES)
     if data is None:
         return code, None, log
     try:
-        return code, _parse_report(data.decode()), log
+        return code, _parse_report(data.decode(), APP), log
     except ValueError:  # not UTF-8: no usable report
         return code, None, log
 

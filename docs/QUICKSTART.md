@@ -32,8 +32,8 @@ Target-specific settings are environment variables, not code edits:
 | `ORL_BASE_IMAGE` | Docker base image for task environments | `python:3.12-slim` |
 | `ORL_APP_USER` | User inside the task image | `root` |
 | `ORL_INSTALL_COMMAND` | Dependency install inside the image | `pip install -r requirements.txt` |
-| `ORL_RUNNER` | Test-runner preset written into `expected.json` (`vitest` or `pytest`) | `pytest` |
-| `ORL_RUNNER_COMMAND` | Custom runner command, shell-split; needs `{report}` and `{files}` | (preset) |
+| `ORL_RUNNER` | Test-runner preset written into `expected.json` (`vitest`, `pytest`, `go`, `maven`, or `cargo`) | `pytest` |
+| `ORL_RUNNER_COMMAND` | Custom runner command, shell-split; needs `{files}` (and `{report}` unless the preset reads results from stdout or Surefire XML) | (preset) |
 | `ORL_RUNNER_ENV` | Runner env as a JSON object of strings, replacing the preset's (written into the task files: configuration only, never credentials) | (preset) |
 | `ORL_PATH_FILTER` | Regex: which paths count as runnable source | `^httpx/.*\.py$` |
 | `ORL_TEST_PATTERN` | Regex: which files count as tests | (default covers `test_*.py`) |
@@ -63,6 +63,59 @@ image without pytest; and the base image matches the candidate's era
 (3.12 for a February 2024 commit), because that file's pins predate 3.13.
 In general: install whatever makes the target's own test suite runnable,
 on a Python the target supported at the candidate commit.
+
+### Compiled stacks (Go, Java/Maven, Rust)
+
+The `go`, `maven`, and `cargo` presets run offline in the verifier (no
+network, tests execute as a user that owns nothing in `/app`), so the
+image build must warm a dependency cache the verifier user can read.
+The presets point at fixed cache locations; the install command's job
+is to populate them. `ORL_APP_USER=root` lets the install write under
+`/opt`:
+
+| Stack | `ORL_BASE_IMAGE` | `ORL_INSTALL_COMMAND` |
+|---|---|---|
+| Go | `golang:1.27-bookworm` | `GOMODCACHE=/opt/gomodcache go mod download && chmod -R a+rX /opt/gomodcache` |
+| Java (Maven) | `maven:3.9.9-eclipse-temurin-21` | `mvn -B -Dmaven.repo.local=/opt/m2 -Dtest=NoSuchTest -Dsurefire.failIfNoSpecifiedTests=false test && chmod -R a+rX /opt/m2` |
+| Rust | `rust:1-bookworm` | `CARGO_HOME=/opt/cargo cargo fetch && chmod -R a+rX /opt/cargo` |
+
+Pin the base image to the candidate's era, as with Python. The
+verifier itself is Python (`tests/test.sh` execs `python3`), which
+these base images do not guarantee: set
+`ORL_VERIFIER_SETUP='apt-get update && apt-get install -y python3 && install -d -m 1777 /tmp/task-temp'`
+so the verifier image installs it. Notes per stack:
+
+- **Go** (`go test -json`, results parsed from stdout): `{files}`
+  translates to the suites' packages, and a package runs whole — every
+  test in it must be green at the parent commit except the fixed ones.
+  The build cache lives under the runner's `/tmp` home, so the first
+  grade in a container pays the compile. A root-level package cannot
+  be a task yet ([#38](https://github.com/filipemarruda/agent-replay-evals/issues/38));
+  subpackages work.
+- **Java/Maven** (Surefire JUnit XML, collected by the verifier):
+  `{files}` translates to fully-qualified class names from the
+  `src/test/java/` layout, and a class runs whole. Maven runs from
+  `/app`, so the build needs a root `pom.xml` (a reactor is fine —
+  modules without the named classes are skipped); a single module in a
+  subfolder needs `ORL_RUNNER_COMMAND` with `-f <module>/pom.xml`
+  layered on the `maven` preset, which keeps its translation and
+  report modes. Warm the whole reactor, not just the graded module: a
+  sibling module whose plugins are missing from `/opt/m2` fails the
+  build offline even though its tests never run. Gradle has no preset
+  yet ([#47](https://github.com/filipemarruda/agent-replay-evals/issues/47)).
+- **Rust** (`cargo test`, text output parsed and count-checked):
+  `{files}` translates to `--manifest-path` for the suites' crate plus
+  target selectors (`--test <stem>` for integration suites, `--lib`
+  for unit suites — the whole library's unit tests). Suites spanning
+  several crates are refused rather than silently running one crate,
+  and integration test function names must be unique across the
+  selected targets (Cargo's text sections do not name their target;
+  a cargo-nextest JUnit report via a custom command avoids both
+  limits). The preset sets `RUSTUP_HOME=/usr/local/rustup`, where the
+  official `rust` image keeps the toolchain its cargo proxy needs;
+  override it with `ORL_RUNNER_ENV` on a different image. Commit
+  `Cargo.lock`: the verifier cannot write one into the read-only
+  tree.
 
 ## 2. Mine candidates
 
@@ -118,10 +171,9 @@ directory named `tasks` and point `ORL_REPO` at its parent before
 validating. Re-running `scaffold` for the same commit is safe and keeps
 hand-finished files; a different commit under an existing `--name` is
 refused. The test-runner preset
-comes from `ORL_RUNNER` (above); `--runner pytest` or `--runner vitest`
-overrides it for one scaffold, with `ORL_RUNNER_COMMAND` /
-`ORL_RUNNER_ENV` still layering on top. `orl scaffold --help` lists
-every option.
+comes from `ORL_RUNNER` (above); `--runner <preset>` overrides it for
+one scaffold, with `ORL_RUNNER_COMMAND` / `ORL_RUNNER_ENV` still
+layering on top. `orl scaffold --help` lists every option.
 
 This writes `tasks/httpx-example/` with `environment/`, `solution/`,
 `tests/`, and `task.toml`. Two files are then finished by hand — this is
@@ -134,28 +186,34 @@ the actual task-authoring work, and the part that must stay private:
   test-runner command is scaffolded from the target configuration
   (`--runner`, else `ORL_RUNNER` / `ORL_RUNNER_COMMAND` /
   `ORL_RUNNER_ENV`, or `Target(runner=...)` in code); with none set,
-  all-Python suites get the pytest preset and everything else the
-  Vitest one, so check it matches your stack — Go and Java suites are
-  mined and scaffolded, but have no runner preset yet, so those stacks
-  need a hand-written `ORL_RUNNER_COMMAND` today (see
+  the preset is guessed from the suites — all-Python pytest, all-Go
+  `go`, all-Java `maven`, all-Rust `cargo`, anything else Vitest — so
+  check it matches your stack (see
   [`VALIDATION-MATRIX.md`](VALIDATION-MATRIX.md)). Name the tests the way
-  your runner reports them: Vitest
-  full names (`describe > test`), or for pytest the nodeid without its
-  file part (`test_plain`, `test_param[1]`, `TestThing::test_method`).
-  The pytest preset writes a JUnit XML report, which the verifier reads
-  alongside Vitest JSON. The runner's `driver` entry names the throwaway
-  test file probes run through it (`test_{id}.py` for pytest,
-  `{id}.test.ts` for Vitest), so probe drivers are written in the
-  target's own test idiom.
+  your runner reports them: Vitest full names (`describe > test`); for
+  pytest the nodeid without its file part (`test_plain`,
+  `test_param[1]`, `TestThing::test_method`); for Go the test function
+  (`TestAdd`, subtests `TestAdd/sub_case`); for Java the method
+  (`adds`, nested classes `Nested::adds`); for Rust the function
+  (`api_adds`, unit tests by module path inside the file,
+  `tests::adds`). The verifier reads Vitest JSON, JUnit XML (pytest,
+  Surefire, gotestsum, cargo-nextest), `go test -json` events, and
+  Cargo's text output; a reported testcase it cannot map back to a
+  suite file fails grading loudly instead of being dropped. The
+  runner's `driver` entry names the throwaway test file probes run
+  through it (`test_{id}.py`, `{id}.test.ts`, `probe_{id}_test.go`,
+  `orl_probe_{id}_test.rs`, and for Java the fixed
+  `OrlProbeDriverTest.java` — a public class must match its file name,
+  so never name a real suite that), so probe drivers are written in
+  the target's own test idiom.
 - `alternative/solve.sh` — a second correct solution, written a different
   way than the golden patch. Validation refuses to run without it: it
   proves the verifier accepts correct answers it has never seen.
 - `cheats/<name>/solve.sh` — at least one attack that must score 0.
   `orl.scaffold.common_cheats(task, target, test)` generates the generic
-  set — note its templates target Node/Vitest projects; for Python (like
-  this walkthrough) write the equivalents by hand (deleting tests,
-  forging the score file, monkeypatching the test runner) plus
-  task-specific plausible-but-wrong patches.
+  set — its templates branch on the target/test file extensions
+  (Node/Vitest, Python, Go, Java, Rust spellings of the same attacks);
+  add task-specific plausible-but-wrong patches on top.
 - Every hand-written `solve.sh` needs its executable bit
   (`chmod +x alternative/solve.sh cheats/*/solve.sh`), or Harbor cannot
   run it and validation fails for the wrong reason.

@@ -156,7 +156,21 @@ suites instead of reporting plain success.
   attribute nor a Python module for the parser to map testcases back
   to suites, so they would be silently dropped. Until this lands, the
   Go/Java rows prove mine → scaffold → local gates, not the Harbor /
-  Docker-bench verifier path.
+  Docker-bench verifier path. *Update:* #37 has landed — `go`,
+  `maven`, and `cargo` presets with `{files}` translation (packages,
+  class names, Cargo target selectors), report parsing for
+  `go test -json`, Surefire/gotestsum/cargo-nextest JUnit XML, and
+  Cargo text output, unmappable testcases failing loudly instead of
+  being dropped, and anti-cheat parity for the compiled stacks. The
+  gin and gson candidates above were re-scaffolded with the presets
+  and re-gated locally through the verifier itself (gin: nop fails,
+  oracle passes, 72 s cold-cache / 2.6 s warm; gson: nop fails on the
+  fixed tests and the oracle's suite passes 28/28, ~72 s per gate —
+  but the reactor still exits nonzero offline because a sibling
+  module's plugin was missing from the prefetched cache, which is
+  exactly the warm-the-whole-reactor caveat in the QUICKSTART). Gradle remains unpreset
+  ([#47](https://github.com/filipemarruda/agent-replay-evals/issues/47)),
+  and the Docker-bench path for these images is still unproven.
 - **Root-package layouts** ([#38](https://github.com/filipemarruda/agent-replay-evals/issues/38)),
   as above: gin's core, and by extension cobra, echo, testify, zap.
 - **Mining requires a PR reference in the subject**
@@ -175,10 +189,13 @@ suites instead of reporting plain success.
 - Gates ran **locally**, not through Harbor on a Docker bench: no
   container isolation, no agent attempts, no calibration. For
   zustand the scaffolded runner is the real Vitest preset; for gin
-  and gson the gates used each project's native runner directly,
-  because no preset exists yet (#37). This proves the gate *logic*
-  (nop fails, oracle passes, wrong-but-plausible is rejected) on
-  three stacks; it does not prove the bench path for Go/Java images.
+  and gson the gates originally used each project's native runner
+  directly, because no preset existed yet — since #37 landed, both
+  were re-gated through the scaffolded presets and the verifier
+  (see the update under Gaps), still locally. This proves the gate
+  *logic* (nop fails, oracle passes, wrong-but-plausible is
+  rejected) on three stacks; it does not prove the bench path for
+  Go/Java images.
 - The second-correct-solution (`alternative`) gate was not run; only
   the oracle proves a correct patch scores 1 here.
 - One candidate per repository, chosen for unit-test simplicity.
@@ -203,9 +220,10 @@ study's shape (zustand needed nothing; gin and gson needed the
 documented configuration), and the matrix earned its keep by finding
 one silent, score-corrupting bug class (unrecognized test files →
 empty suites → free 1, hidden tests in the golden patch) that neither
-the Orca batch nor the HTTPX validation could have surfaced. What
-remains stack-specific work, now filed: runner presets and report
-parsing for Go/Java, root-package grading, and mining histories
-without PR references. Budget authoring and calibration, as before —
+the Orca batch nor the HTTPX validation could have surfaced. Runner
+presets and report parsing for Go/Java (and Rust) have since landed
+(#37); what remains stack-specific work, now filed: a Gradle preset
+(#47), root-package grading, and mining histories without PR
+references. Budget authoring and calibration, as before —
 and, for a new stack, one matrix row like this before promising a
 batch.

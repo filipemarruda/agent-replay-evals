@@ -392,6 +392,7 @@ def test_forged_or_malformed_junit_is_refused(text, tmp_path):
 
 
 def test_junit_doctype_inside_failure_text_is_data(tmp_path):
+    (tmp_path / "t.py").write_text("")
     cases = ('<testcase classname="t" name="test_x" file="t.py">'
              "<failure><![CDATA[expected <!DOCTYPE html>]]></failure></testcase>")
     report = grade._parse_report(_junit('tests="1" failures="1"', cases), tmp_path)
@@ -400,6 +401,7 @@ def test_junit_doctype_inside_failure_text_is_data(tmp_path):
 
 
 def test_junit_honest_counts_pass(tmp_path):
+    (tmp_path / "t.py").write_text("")
     report = grade._parse_report(_junit('tests="1" failures="0" errors="0" skipped="0"'), tmp_path)
     assert report["testResults"][0]["assertionResults"][0]["status"] == "passed"
 
@@ -415,7 +417,7 @@ def test_namespaced_junit_fails_closed(tmp_path):
 @pytest.mark.parametrize("error", [FileNotFoundError("nope"), IndexError("empty"), PermissionError("no")])
 def test_runner_that_cannot_start_is_a_clean_failure(tmp_path, monkeypatch, error):
     monkeypatch.setattr(grade, "scratch", lambda: tmp_path)
-    monkeypatch.setattr(grade, "as_user", lambda *a: (_ for _ in ()).throw(error))
+    monkeypatch.setattr(grade, "_as_user", lambda *a: (_ for _ in ()).throw(error))
     code, report, log = grade.run_runner(["x.test.ts"], {}, {"command": ["nope", "{files}"]})
     assert (code, report) == (127, None) and "did not start" in log
 
@@ -428,9 +430,9 @@ def test_oversized_report_file_is_not_read(tmp_path, monkeypatch):
         # Otherwise valid and passing: only the size guard can refuse it.
         valid = {"testResults": [], "padding": "x" * 100}
         (tmp_path / "report.json").write_text(json.dumps(valid))
-        return 0, "log"
+        return 0, "log", ""
 
-    monkeypatch.setattr(grade, "as_user", as_user)
+    monkeypatch.setattr(grade, "_as_user", as_user)
     assert grade.run_runner(["x"], {}, {"command": ["r", "{report}", "{files}"]})[1] is None
 
 
@@ -580,9 +582,9 @@ def test_special_report_files_are_no_report(tmp_path, monkeypatch, kind):
         else:
             (tmp_path / "real.json").write_text(json.dumps({"testResults": []}))
             os.symlink(tmp_path / "real.json", report)
-        return 0, "log"
+        return 0, "log", ""
 
-    monkeypatch.setattr(grade, "as_user", as_user)
+    monkeypatch.setattr(grade, "_as_user", as_user)
     code, report, _log = grade.run_runner(["x"], {}, {"command": ["r", "{report}", "{files}"]})
     assert (code, report) == (0, None)
 
@@ -648,6 +650,7 @@ def test_accessible_tests_folder_fails_closed(tmp_path, monkeypatch):
 
 
 def test_doctype_scan_survives_many_comments(tmp_path):
+    (tmp_path / "t.py").write_text("")
     comments = "<!-- x -->" * 20000
     assert grade._parse_report(comments + "<!DOCTYPE testsuites>" + _junit(), tmp_path) is None
     report = grade._parse_report(comments + _junit(), tmp_path)
@@ -703,6 +706,7 @@ def test_fuzzed_reward_outcomes(tmp_path, monkeypatch):
 
 
 def test_deeply_nested_junit_counts(tmp_path):
+    (tmp_path / "t.py").write_text("")
     depth = 2000
     text = ("<testsuites>" + '<testsuite tests="1" failures="0">' * depth
             + '<testcase classname="t" name="test_x" file="t.py" />'

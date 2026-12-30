@@ -159,9 +159,11 @@ Two steps remain before any discrimination claim can be made:
    task-specific attacks), including re-checking the three excluded
    tests and adding behavioural probes.
 2. Calibration with more than one agent setup, which spends prepaid
-   model quota and runs on the same bench over SSH. The pipeline
-   stops starting new runs once recorded spend reaches US$5, but a
-   run already started can take the total past that, so US$5 is a
+   model quota and runs on the same bench over SSH. The spend guard
+   covers only the prepaid-quota agent: it stops starting its runs
+   when recorded spend plus the largest previous run would cross
+   US$5, but a run already started can take the total past that, and
+   the subscription agent is not subject to the guard. US$5 is a
    stopping threshold, not a hard cap.
 
 Both were deliberately not run without the owner's explicit go-ahead

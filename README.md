@@ -60,8 +60,8 @@ calibration findings in [`docs/RESULTS.md`](docs/RESULTS.md). A second,
 harder batch of six tasks has since been built and locally gated
 (384 candidates mined, 74 after a harder filter, 6 selected; oracle
 patches of 158–383 lines against 39–209 in batch 1), but not yet
-calibrated: that step spends prepaid model quota (the pipeline
-stops starting runs at US$5 of recorded spend) and awaits the
+calibrated: that step spends prepaid model quota (guarded by a US$5
+stopping threshold for the prepaid agent) and awaits the
 owner's go-ahead, so no discrimination claim is made for it yet.
 Aggregate progress report in [`docs/RESULTS.md`](docs/RESULTS.md). A second
 case study mined a Python repository (HTTPX) to check the pipeline is

@@ -1,9 +1,43 @@
 [project]
-name = "orl"
+# Distribution name on PyPI; the import package and the console command
+# stay `orl`. Prepared for publication but not yet published — see
+# docs/PUBLISHING.md in the repository root.
+name = "agent-replay-evals"
 version = "0.1.0"
 description = "Builds, validates and calibrates replay eval tasks for coding agents from a repository's history"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Filipe Arruda" }]
 requires-python = ">=3.12"
 dependencies = []
+keywords = [
+  "llm-evals",
+  "coding-agents",
+  "harbor",
+  "reinforcement-learning",
+  "benchmarks",
+  "verifier",
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Software Development :: Quality Assurance",
+  "Topic :: Software Development :: Testing",
+]
+
+[project.urls]
+Homepage = "https://github.com/filipemarruda/agent-replay-evals"
+Repository = "https://github.com/filipemarruda/agent-replay-evals"
+Issues = "https://github.com/filipemarruda/agent-replay-evals/issues"
+Documentation = "https://github.com/filipemarruda/agent-replay-evals/blob/main/docs/QUICKSTART.md"
 
 [project.scripts]
 orl = "orl.cli:main"
@@ -22,9 +56,12 @@ packages = ["orl"]
 [tool.hatch.build.targets.wheel.force-include]
 "verifier/grade.py" = "orl/verifier/grade.py"
 "verifier/test.sh" = "orl/verifier/test.sh"
+# Same for the generic cheat templates: without them an installed
+# scaffold would produce a task with no attack cases.
+"cheats" = "orl/cheats"
 
 [tool.uv]
-dev-dependencies = ["pytest>=8", "pytest-cov>=6"]
+dev-dependencies = ["pytest>=8", "pytest-cov>=6", "pyyaml>=6"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

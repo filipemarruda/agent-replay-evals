@@ -88,3 +88,34 @@ jobs:
       # dependencies (~1 minute cold), so it stays a manual command.
       - name: Reproduce smoke check (synthetic battery only)
         run: uv run --directory pipeline orl reproduce --synthetic-only
+      # The Gradle preset (#47) cannot be validated in the sandbox it
+      # was developed in (Gradle's daemon/client loopback IPC does not
+      # work there), so CI is its empirical check: a pinned Gradle
+      # grades a synthetic multi-project build through the real
+      # verifier path, offline against a read-only cache, as nobody.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Cache the pinned Gradle distribution
+        uses: actions/cache@v4
+        with:
+          path: /tmp/gradle-dist
+          key: gradle-8.14.3-bin
+      - name: Install the pinned Gradle
+        run: |
+          set -euo pipefail
+          if [ ! -x /tmp/gradle-dist/gradle-8.14.3/bin/gradle ]; then
+            mkdir -p /tmp/gradle-dist
+            curl -fsSL https://services.gradle.org/distributions/gradle-8.14.3-bin.zip \
+              -o /tmp/gradle-8.14.3-bin.zip
+            unzip -q /tmp/gradle-8.14.3-bin.zip -d /tmp/gradle-dist
+          fi
+          sudo ln -sf /tmp/gradle-dist/gradle-8.14.3/bin/gradle /usr/local/bin/gradle
+          gradle --version
+      - name: Gradle preset smoke (real Gradle, offline, as nobody)
+        timeout-minutes: 15
+        run: >-
+          sudo env "PATH=$PATH" "JAVA_HOME=$JAVA_HOME" ORL_GRADLE_SMOKE=1
+          pipeline/.venv/bin/python -m pytest -q -s
+          pipeline/tests/test_gradle_smoke.py

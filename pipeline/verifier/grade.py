@@ -49,6 +49,11 @@ _NOT_SOURCES = ["*.test.*", "*.test-*", "*.spec.*", "*_test.go", "*_test.rs", "*
                 "*/go.mod", "*/go.sum", "*/go.work", "*/go.work.sum",
                 "*/pom.xml", "*/build.gradle", "*/build.gradle.kts",
                 "*/settings.gradle", "*/settings.gradle.kts", "*/gradle.properties",
+                # Any Gradle script a build file applies, the version
+                # catalog, and buildSrc build logic (compiled and run
+                # at configuration time) steer the build the same way.
+                "*.gradle", "*.gradle.kts", "*/gradle/*.toml", "*/buildSrc/*",
+                "*/build-logic/*",
                 "*/.mvn/*", "*/mvnw", "*/gradlew", "*/gradle/wrapper/*",
                 "*/Cargo.toml", "*/Cargo.lock", "*/build.rs", "*/.cargo/*",
                 # The same for the generic build tools a root-level
@@ -63,7 +68,7 @@ _NOT_SOURCES = ["*.test.*", "*.test-*", "*.spec.*", "*_test.go", "*_test.rs", "*
                 # Build output is never source: a planted .class or test
                 # binary must not stand in for compiled code, and nothing
                 # under a target/ tree is source either.
-                "*.class", "*.test", "*/target/*",
+                "*.class", "*.test", "*/target/*", "*/build/*", "*/.gradle/*",
                 # Cargo's conventional integration tests, any name.
                 "*/tests/*.rs",
                 "*/__pycache__/*", "*.pyc", "*/.git", "*/.git/*",
@@ -497,8 +502,9 @@ def scratch() -> Path:
 #   "command": [..., "--config", "config/vitest.config.ts", ...],
 #   "env": {"ORCA_VITEST_ISOLATE_EVERY_FILE": "1"}
 # and Python tasks use the pytest preset from orl.target (JUnit XML report);
-# Go, Maven, and Cargo tasks use their presets there too. "{report}" expands
-# to the report path, "{files}" to the suite files as the runner's "files"
+# Go, Maven, Gradle, and Cargo tasks use their presets there too.
+# "{report}" expands to the report path, "{files}" to the suite files
+# as the runner's "files"
 # mode translates them, and "report" says where results are read back from.
 DEFAULT_RUNNER = ["node", "node_modules/vitest/vitest.mjs", "run",
                   "--reporter=default", "--reporter=json",
@@ -717,6 +723,11 @@ def _junit_case(case: ET.Element, app: Path, index: dict,
         path = _go_file(classname, name, index)
         return (str(path), name) if path else None
     parts = classname.replace("$", ".").split(".") if classname else []
+    # Gradle's JUnit XML names a method "adds()", Surefire's "adds":
+    # normalize so expected.json names a Java test the same way under
+    # either preset.
+    if name.endswith("()"):
+        name = name[:-2]
     for length in range(len(parts), 0, -1):
         if paths := index["java"].get(".".join(parts[:length])):
             # The same fully-qualified class in two reactor modules:
@@ -1048,7 +1059,9 @@ def _translate_files(files: list[str], mode: str,
     `go test` runs a package whole. `java-classes` is one comma-joined
     Surefire `-Dtest=` value of fully-qualified class names derived from
     the `src/test/java/` layout (simple names outside it, which Surefire
-    also accepts). `cargo-targets` is a `--manifest-path` for the crate
+    also accepts); `gradle-classes` is the same class names as repeated
+    `--tests <class>` pairs, the only shape Gradle's test filter takes
+    (no comma list). `cargo-targets` is a `--manifest-path` for the crate
     containing the suites (the folder above their `src/` or `tests/`;
     Cargo runs from /app, where a member crate's manifest is not) plus
     Cargo selectors: `--test <stem>` for integration suites under
@@ -1067,7 +1080,7 @@ def _translate_files(files: list[str], mode: str,
             if package not in packages:
                 packages.append(package)
         return packages
-    if mode == "java-classes":
+    if mode in ("java-classes", "gradle-classes"):
         classes = []
         for file in files:
             parts = Path(file).with_suffix("").parts
@@ -1080,6 +1093,8 @@ def _translate_files(files: list[str], mode: str,
             name = ".".join(parts)
             if name not in classes:
                 classes.append(name)
+        if mode == "gradle-classes":
+            return [arg for name in classes for arg in ("--tests", name)]
         return [",".join(classes)] if classes else []
     if mode == "cargo-targets":
         groups: dict[str, list[tuple[str, ...]]] = {}
@@ -1136,50 +1151,76 @@ def _surefire_modules(app: Path) -> list[Path]:
     return modules
 
 
-def _prepare_surefire(app: Path) -> None:
-    """Makes each module's target/ writable by USER and clears stale reports.
+def _prepare_output_dir(path: Path, reports: tuple[str, ...] = (),
+                        clear: tuple[str, ...] = ()) -> None:
+    """Makes a build-output folder writable by USER and clears stale reports.
 
-    Maven writes build output and Surefire XML under target/, but /app is
-    read-only for the runner's nobody user and neither
-    -Dproject.build.directory nor -Dsurefire.reportsDirectory redirects
-    it. A target/ the image build left (owned by the app user) is removed
-    and recreated world-writable with the sticky bit; one a previous run
-    in this grade created (owned by USER) keeps its compiled classes for
-    probe speed and only loses its reports, so a stale TEST-*.xml can
-    never be collected as this run's result. A symlinked target/ is
-    replaced, never followed.
+    The folder a compiled runner writes into (Maven's target/, Gradle's
+    build/ and .gradle/) sits in a tree that is read-only for the
+    runner's nobody user. One the image build left (owned by the app
+    user) is removed and recreated world-writable with the sticky bit;
+    one a previous run in this grade created (owned by USER) keeps its
+    compiled classes for probe speed and only loses its reports, so a
+    stale TEST-*.xml can never be collected as this run's result. A
+    symlinked folder is replaced, never followed.
+    """
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        path.unlink()
+    if path.is_dir() and path.stat().st_uid == USER:
+        folder = path.joinpath(*reports) if reports else None
+        # A symlinked component (build/test-results -> elsewhere) must
+        # not let the stale-report clearing delete files outside the
+        # build tree as root.
+        if folder is not None and folder.is_dir() and not any(
+                path.joinpath(*reports[:i]).is_symlink()
+                for i in range(1, len(reports) + 1)):
+            for stale in folder.glob("TEST-*.xml"):
+                if not stale.is_symlink():
+                    stale.unlink()
+        for relative in clear:
+            planted = path / relative
+            if planted.is_symlink() or planted.is_file():
+                planted.unlink()
+            elif planted.is_dir():
+                shutil.rmtree(planted)
+        return
+    if path.is_dir():
+        shutil.rmtree(path)
+    path.mkdir(parents=True)
+    path.chmod(0o1777)
+    try:
+        # Owned by the runner user from the start, so the next run (a
+        # probe observation) reuses the compiled classes instead of
+        # deleting and rebuilding every module.
+        os.chown(path, USER, USER)
+    except OSError:
+        pass
+
+
+def _prepare_surefire(app: Path) -> None:
+    """Each Maven module's target/ writable by USER, stale reports cleared.
+
+    Neither -Dproject.build.directory nor -Dsurefire.reportsDirectory
+    redirects Surefire's XML (verified against Surefire 3.6.1), so the
+    reports land in the tree and the verifier prepares for them.
     """
     for module in _surefire_modules(app):
-        target = module / "target"
-        if target.is_symlink() or (target.exists() and not target.is_dir()):
-            target.unlink()
-        if target.is_dir() and target.stat().st_uid == USER:
-            reports = target / "surefire-reports"
-            if reports.is_dir() and not reports.is_symlink():
-                for stale in reports.glob("TEST-*.xml"):
-                    if not stale.is_symlink():
-                        stale.unlink()
-            continue
-        if target.is_dir():
-            shutil.rmtree(target)
-        target.mkdir()
-        target.chmod(0o1777)
-        try:
-            # Owned by the runner user from the start, so the next
-            # run (a probe observation) reuses the compiled classes
-            # instead of deleting and rebuilding every module.
-            os.chown(target, USER, USER)
-        except OSError:
-            pass
+        _prepare_output_dir(module / "target", ("surefire-reports",))
 
 
-def _collect_surefire(app: Path) -> dict | None:
-    """Every module's Surefire XML merged, or None if there is none usable."""
+def _collect_junit_dirs(app: Path, report_dirs: list[tuple[Path, Path]]) -> dict | None:
+    """TEST-*.xml under each (reports folder, module) merged, or None.
+
+    None when no report file is usable: a missing, oversized, DOCTYPE-
+    carrying, malformed, or unmappable report is no report at all, so
+    grading fails loudly instead of collecting a partial truth. The
+    module attributes a class name that exists in two modules to the
+    module whose runner wrote this report.
+    """
     index = _app_index(app)
     results: dict[str, list[dict]] = {}
     found = total = 0
-    for module in _surefire_modules(app):
-        reports = module / "target" / "surefire-reports"
+    for reports, module in report_dirs:
         if not reports.is_dir() or reports.is_symlink():
             continue
         for report_file in sorted(reports.glob("TEST-*.xml")):
@@ -1206,12 +1247,210 @@ def _collect_surefire(app: Path) -> dict | None:
                             for name, cases in results.items()]}
 
 
+def _collect_surefire(app: Path) -> dict | None:
+    """Every module's Surefire XML merged, or None if there is none usable."""
+    return _collect_junit_dirs(app, [
+        (module / "target" / "surefire-reports", module)
+        for module in _surefire_modules(app)])
+
+
+# The Gradle preset's init script (#47): a multi-project build applies
+# the --tests filter to every project's test task, and a project with
+# no matching test fails the build. There is no CLI flag for that, so
+# the verifier writes this script before each Gradle run and the preset
+# passes it with -I — Maven's -Dsurefire.failIfNoSpecifiedTests=false
+# equivalent. A class found in no project still yields no report
+# cases, which fails grading.
+GRADLE_INIT = Path("/tmp/orl-gradle-init.gradle")
+# The preset's GRADLE_USER_HOME (orl.target.GRADLE_RUNNER): the one
+# home the verifier prepares, because it knows the path is its own.
+GRADLE_HOME = Path("/tmp/orl-gradle-home")
+_GRADLE_INIT_SCRIPT = """// Written by the verifier before each Gradle run: let projects that
+// contain none of the named test classes pass their test task.
+allprojects {
+    tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+        it.filter.failOnNoMatchingTests = false
+    }
+}
+"""
+
+
+def _write_gradle_init() -> None:
+    """The init script at GRADLE_INIT, replaced safely or not at all.
+
+    Whatever sits at the path (a symlink the runner user planted before
+    the first run, a previous grade's copy) is removed, never followed,
+    and the script is created exclusively: if something reappears in
+    between, the grade fails closed instead of running a script the
+    agent chose. The sticky bit on /tmp keeps the nobody user from
+    replacing the root-owned file between runs.
+    """
+    try:
+        if GRADLE_INIT.is_symlink() or GRADLE_INIT.is_file():
+            GRADLE_INIT.unlink()
+        elif GRADLE_INIT.is_dir():
+            shutil.rmtree(GRADLE_INIT)
+        handle = os.open(GRADLE_INIT, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        with os.fdopen(handle, "w") as script:
+            script.write(_GRADLE_INIT_SCRIPT)
+    except OSError as error:
+        raise Rejected(f"cannot write the Gradle init script: {error}") from None
+
+
+def _gradle_projects(app: Path) -> list[Path]:
+    """Folders under `app` holding a Gradle build or settings file."""
+    projects = []
+    for folder, dirs, names in os.walk(app):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", "target",
+                                                "build", ".gradle")
+                   and not os.path.islink(os.path.join(folder, d))]
+        if {"build.gradle", "build.gradle.kts",
+                "settings.gradle", "settings.gradle.kts"} & set(names):
+            projects.append(Path(folder))
+    return projects
+
+
+def _gradle_report_dirs(app: Path) -> list[tuple[Path, Path]]:
+    """Every project's (build/test-results/test, project) under `app`.
+
+    Found by walking for the report folder itself, not only under
+    folders with a build file: a subproject whose build logic lives in
+    the root build file still writes reports, and a stale one there
+    must be cleared and collected like any other. Symlinked folders are
+    never descended into, so a link cannot pull reports from outside
+    the tree.
+    """
+    found = []
+    for folder, dirs, _names in os.walk(app):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", "target",
+                                                ".gradle")
+                   and not os.path.islink(os.path.join(folder, d))]
+        if Path(folder).name == "build":
+            reports = Path(folder) / "test-results" / "test"
+            if reports.is_dir() and not (Path(folder) / "test-results").is_symlink() \
+                    and not reports.is_symlink():
+                found.append((reports, Path(folder).parent))
+            dirs[:] = []  # build output holds no nested projects
+    return found
+
+
+def _gradle_included_projects(app: Path) -> list[Path]:
+    """Subproject folders a settings file includes, build file or not.
+
+    A subproject configured entirely from the root build file has no
+    build.gradle of its own, so _gradle_projects misses it and its
+    build/ would stay unwritable. The settings file's include lines
+    name it (`include 'app', ':lib:core'`, `include(":app")`); a
+    custom projectDir assignment is not parsed. Included builds
+    (`includeBuild 'build-logic'`) are roots of their own and are
+    returned too, with their own settings parsed in turn.
+    """
+    found: list[Path] = []
+    seen: set[Path] = set()
+    queue = _gradle_projects(app)
+    while queue:
+        project = queue.pop()
+        for name in ("settings.gradle", "settings.gradle.kts"):
+            settings = project / name
+            if not settings.is_file() or settings.is_symlink():
+                continue
+            text = (_read_capped(settings, MAX_REPORT_BYTES) or b"").decode(
+                errors="replace")
+            for line in text.splitlines():
+                for kind, rest in re.findall(
+                        r"\b(includeBuild|include)\b(.*)", line):
+                    for quoted in re.findall(r"['\"]([^'\"]+)['\"]", rest):
+                        if kind == "include":
+                            folder = project.joinpath(
+                                *quoted.strip(":").split(":"))
+                        else:
+                            folder = project / quoted
+                        if folder.is_dir() and not folder.is_symlink() \
+                                and folder not in seen:
+                            seen.add(folder)
+                            found.append(folder)
+                            queue.append(folder)
+    return found
+
+
+# Init scripts Gradle loads automatically from a user home or project
+# .gradle folder, beside the verifier's own -I script.
+_GRADLE_INIT_FILES = ("init.d", "init.gradle", "init.gradle.kts")
+
+
+def _clear_gradle_init_scripts(home: Path) -> None:
+    """Planted init scripts out of a custom Gradle user home.
+
+    Only when the runner user could have planted them (it owns the
+    home or the home is world-writable): a read-only warmed cache
+    keeps whatever its author put there, and the rest of the home is
+    never touched.
+    """
+    if not home.is_dir() or home.is_symlink():
+        return
+    info = home.stat()
+    if info.st_uid != USER and not info.st_mode & 0o002:
+        return
+    for name in _GRADLE_INIT_FILES:
+        planted = home / name
+        if planted.is_symlink() or planted.is_file():
+            planted.unlink()
+        elif planted.is_dir():
+            shutil.rmtree(planted)
+
+
+def _prepare_gradle(app: Path, env: dict[str, str] | None = None) -> None:
+    """Init script written; each project's build/ writable, stale cleared.
+
+    Gradle writes build output and JUnit XML under each project's
+    build/, and project state under the root project's .gradle/ — both
+    in a tree read-only for the nobody user. Every project folder (a
+    build/settings file, or a settings include with neither) gets a
+    writable build/ and .gradle/: the root project is where the runner
+    starts (/app), a custom command may root it in a subfolder with
+    -p, and an included build is a root of its own. A build/ holding
+    stale reports under a folder with no build file is prepared as
+    well. Kept .gradle/ and preset-home folders lose any planted init
+    scripts (init.d/, init.gradle[.kts]): one agent code planted
+    during a run would execute at configuration time in the next,
+    before the verifier's own. A custom GRADLE_USER_HOME keeps its
+    cache; only init scripts the runner user could have planted are
+    cleared from it.
+    """
+    _write_gradle_init()
+    prepared: set[Path] = set()
+
+    def prepare(path: Path, reports: tuple[str, ...] = (),
+                clear: tuple[str, ...] = ()) -> None:
+        if path not in prepared:
+            prepared.add(path)
+            _prepare_output_dir(path, reports, clear)
+
+    projects = _gradle_projects(app) + _gradle_included_projects(app)
+    for project in projects:
+        prepare(project / "build", ("test-results", "test"))
+        prepare(project / ".gradle", clear=_GRADLE_INIT_FILES)
+    prepare(app / ".gradle", clear=_GRADLE_INIT_FILES)
+    for reports, project in _gradle_report_dirs(app):
+        prepare(project / "build", ("test-results", "test"))
+    home = (env or {}).get("GRADLE_USER_HOME", str(GRADLE_HOME))
+    if home == str(GRADLE_HOME):
+        prepare(GRADLE_HOME, clear=_GRADLE_INIT_FILES)
+    else:
+        _clear_gradle_init_scripts(Path(home))
+
+
+def _collect_gradle(app: Path) -> dict | None:
+    """Every project's Gradle JUnit XML merged, or None if none usable."""
+    return _collect_junit_dirs(app, _gradle_report_dirs(app))
+
+
 def run_runner(files: list[str], env: dict[str, str],
                runner: dict | None = None) -> tuple[int, dict | None, str]:
     runner = runner or {}
     translated = _translate_files(files, runner.get("files", "paths"), APP)
     report_mode = runner.get("report", "file")
-    if translated is None or report_mode not in ("file", "stdout", "surefire"):
+    if translated is None or report_mode not in ("file", "stdout", "surefire", "gradle"):
         return 127, None, (f"unknown runner mode: files={runner.get('files')!r} "
                            f"report={report_mode!r}")
     report = scratch() / "report.json"
@@ -1224,6 +1463,8 @@ def run_runner(files: list[str], env: dict[str, str],
                            .replace("{files}", ",".join(translated)))
     if report_mode == "surefire":
         _prepare_surefire(APP)
+    if report_mode == "gradle":
+        _prepare_gradle(APP, runner.get("env", {}))
     try:
         code, stdout, stderr = _as_user(command, APP, runner.get("env", {}) | env)
     except (OSError, IndexError, ValueError) as error:
@@ -1235,6 +1476,8 @@ def run_runner(files: list[str], env: dict[str, str],
         return code, _parse_report(stdout, APP), log
     if report_mode == "surefire":
         return code, _collect_surefire(APP), log
+    if report_mode == "gradle":
+        return code, _collect_gradle(APP), log
     data = _read_capped(report, MAX_REPORT_BYTES)
     if data is None:
         return code, None, log

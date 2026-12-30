@@ -29,6 +29,5 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
-    incremental_reviews: true
 chat:
   auto_reply: true

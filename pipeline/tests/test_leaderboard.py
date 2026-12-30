@@ -88,6 +88,9 @@ def test_malformed_input_is_rejected(data):
 @pytest.mark.parametrize("overrides", [
     {"tasks": 0}, {"tasks": None}, {"tasks": True}, {"attempts_per_task": 0},
     {"agent": ""}, {"agent": "two\nlines"}, {"model": 3},
+    {"agent": "carriage\rreturn"}, {"agent": "escape\x1b[31mred"},
+    {"cost_basis": "free"},
+    {"cost_basis": "subscription_flat"},  # per-attempt cost also set
     {"passed_attempts": 19},                       # more passes than scored
     {"scored_attempts": 19, "passed_attempts": 19},  # infra attempts counted
     {"scored_attempts": 0, "passed_attempts": 0},
@@ -138,11 +141,36 @@ def test_pipes_in_names_are_escaped():
     assert "a\\|b + model-x" in text
 
 
+def test_markdown_in_labels_is_escaped():
+    text = leaderboard.table({"rows": [row(agent="[click](https://x.example)",
+                                           model="<b>*m*</b>")]})
+    assert "[click]" not in text and "\\[click\\]" in text
+    assert "<b>" not in text and "\\<b\\>" in text
+
+
 def test_cost_and_time_formatting():
     text = leaderboard.table({"rows": [row(
         mean_cost_usd_per_scored_attempt=2.5,
         mean_wall_time_seconds_per_scored_attempt=42)]})
     assert "US$2.50" in text and "42 s" in text
+    whole = leaderboard.table({"rows": [row(mean_cost_usd_per_scored_attempt=1.0)]})
+    assert "US$1.00" in whole
+    tiny = leaderboard.table({"rows": [row(
+        mean_cost_usd_per_scored_attempt=0.00001,
+        mean_wall_time_seconds_per_scored_attempt=0.2)]})
+    assert "<US$0.0001" in tiny and "<1 s" in tiny
+
+
+def test_subscription_cost_renders_as_flat_not_unmeasured():
+    text = leaderboard.table({"rows": [row(
+        cost_basis="subscription_flat", mean_cost_usd_per_scored_attempt=None)]})
+    assert "flat subscription (not per attempt)" in text
+
+
+def test_batch_rows_must_share_the_sampling_budget():
+    with pytest.raises(leaderboard.Invalid, match="disagree on attempts_per_task"):
+        leaderboard.table({"rows": [row(), row(agent="b", attempts_per_task=5,
+                                               scored_attempts=18)]})
 
 
 def test_cli_renders_a_file(tmp_path, capsys):
@@ -159,6 +187,10 @@ def test_cli_rejects_bad_input(tmp_path):
         cli.main(["leaderboard", str(source)])
     with pytest.raises(SystemExit, match="cannot read"):
         cli.main(["leaderboard", str(tmp_path / "missing.json")])
+    binary = tmp_path / "binary.json"
+    binary.write_bytes(b"\xff\xfe{}")
+    with pytest.raises(SystemExit, match="cannot read"):
+        cli.main(["leaderboard", str(binary)])
 
 
 def test_published_batch1_example_matches_the_doc():

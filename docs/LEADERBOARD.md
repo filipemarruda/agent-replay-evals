@@ -75,8 +75,11 @@ failure analysis was worth more than the pass rates.
   the other columns look.
 - **Mean cost / scored attempt**: mean charged cost per scored attempt,
   when measured. For a subscription agent the marginal dollar cost is
-  the flat subscription; say so instead of printing a fake per-attempt
-  price. Unmeasured means `not measured`, never an estimate.
+  the flat subscription, so the row declares
+  `"cost_basis": "subscription_flat"` (with no per-attempt figure) and
+  renders as such instead of printing a fake per-attempt price or
+  pretending the cost is unmeasured. Unmeasured means `not measured`,
+  never an estimate.
 - **Mean wall time / scored attempt**: mean elapsed time per scored
   attempt, when measured, on the stated setup. Attempts run sequentially
   on an idle bench (see [`METHODOLOGY.md`](METHODOLOGY.md)), so this is
@@ -117,7 +120,8 @@ failure analysis was worth more than the pass rates.
    `attempts_per_task`. Optional (null renders as `not published` /
    `not measured`): `scored_attempts` + `passed_attempts` (together),
    `resolved_tasks`, `discriminating_tasks`,
-   `mean_cost_usd_per_scored_attempt`,
+   `mean_cost_usd_per_scored_attempt` (plus `cost_basis`:
+   `per_attempt` by default, or `subscription_flat`),
    `mean_wall_time_seconds_per_scored_attempt`, `date` (`YYYY-MM-DD`),
    `pipeline_version`. Inconsistent aggregates — more passes than scored
    attempts, scored attempts beyond tasks × attempts per task (that is

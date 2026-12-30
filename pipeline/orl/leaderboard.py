@@ -20,6 +20,7 @@ from pathlib import Path
 REQUIRED = ("batch", "agent", "model", "tasks", "attempts_per_task")
 OPTIONAL = ("scored_attempts", "passed_attempts", "resolved_tasks",
             "discriminating_tasks", "mean_cost_usd_per_scored_attempt",
+            "cost_basis",
             "mean_wall_time_seconds_per_scored_attempt", "date",
             "pipeline_version")
 FIELDS = frozenset(REQUIRED + OPTIONAL)
@@ -36,8 +37,10 @@ class Invalid(ValueError):
 
 def _text(row: dict, field: str, where: str) -> str:
     value = row[field]
-    if not isinstance(value, str) or not value.strip() or "\n" in value:
-        raise Invalid(f"{where}: {field} must be a non-empty single-line string")
+    if not isinstance(value, str) or not value.strip() \
+            or any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise Invalid(f"{where}: {field} must be a non-empty single-line string "
+                      "without control characters")
     return value
 
 
@@ -84,6 +87,16 @@ def _validate(row: object, index: int) -> dict:
     for field in ("mean_cost_usd_per_scored_attempt",
                   "mean_wall_time_seconds_per_scored_attempt"):
         clean[field] = _mean(row, field, where)
+
+    basis = row.get("cost_basis", "per_attempt")
+    if basis not in ("per_attempt", "subscription_flat"):
+        raise Invalid(f"{where}: cost_basis must be \"per_attempt\" or "
+                      "\"subscription_flat\"")
+    if basis == "subscription_flat" \
+            and clean["mean_cost_usd_per_scored_attempt"] is not None:
+        raise Invalid(f"{where}: a flat subscription has no per-attempt cost; "
+                      "leave mean_cost_usd_per_scored_attempt null")
+    clean["cost_basis"] = basis
 
     date = row.get("date")
     if date is not None:
@@ -153,7 +166,7 @@ def load(data: object) -> list[dict]:
         # Tasks and the discriminating band are properties of the batch,
         # pooled across pairs; rows of one batch must not disagree on them.
         batch = batches.setdefault(row["batch"], {})
-        for field in ("tasks", "discriminating_tasks"):
+        for field in ("tasks", "attempts_per_task", "discriminating_tasks"):
             if row[field] is None:
                 continue
             known = batch.setdefault(field, row[field])
@@ -164,7 +177,11 @@ def load(data: object) -> list[dict]:
 
 
 def _cell(text: str) -> str:
-    return text.replace("\\", "\\\\").replace("|", "\\|")
+    # Labels are data, not markup: escape what could turn a cell into a
+    # link, emphasis, code span, or raw HTML when the table is published.
+    for char in "\\`*_[]<>|":
+        text = text.replace(char, f"\\{char}")
+    return text
 
 
 def _rate(numerator: int | None, denominator: int, unpublished: str) -> str:
@@ -173,20 +190,26 @@ def _rate(numerator: int | None, denominator: int, unpublished: str) -> str:
     return f"{numerator}/{denominator} ({100 * numerator / denominator:.1f}%)"
 
 
-def _cost(value: float | None) -> str:
+def _cost(row: dict) -> str:
+    if row["cost_basis"] == "subscription_flat":
+        return "flat subscription (not per attempt)"
+    value = row["mean_cost_usd_per_scored_attempt"]
     if value is None:
         return "not measured"
-    text = f"{value:,.4f}".rstrip("0")
-    if text.endswith("."):
-        text += "00"
-    elif len(text.rsplit(".", 1)[1]) == 1:
-        text += "0"
-    return f"US${text}"
+    if 0 < value < 0.00005:
+        return "<US$0.0001"
+    text = f"{value:,.4f}"
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    whole, _, fraction = text.partition(".")
+    return f"US${whole}.{fraction.ljust(2, '0')}"
 
 
 def _time(value: float | None) -> str:
     if value is None:
         return "not measured"
+    if 0 < value < 0.5:
+        return "<1 s"
     if value < 90:
         return f"{value:.0f} s"
     return f"{value / 60:.1f} min"
@@ -205,7 +228,7 @@ def render(rows: list[dict]) -> str:
             pass_at_1,
             _rate(row["resolved_tasks"], row["tasks"], "not published"),
             _rate(row["discriminating_tasks"], row["tasks"], "not published"),
-            _cost(row["mean_cost_usd_per_scored_attempt"]),
+            _cost(row),
             _time(row["mean_wall_time_seconds_per_scored_attempt"]),
             row["date"] or "not published",
             _cell(row["pipeline_version"]) if row["pipeline_version"] else "not published",
@@ -227,7 +250,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     try:
         data = json.loads(Path(args.input).read_text())
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         sys.exit(f"orl leaderboard: cannot read {args.input}: {error}")
     try:
         print(table(data))

@@ -40,6 +40,19 @@ The first batch was mined from Orca's history: six tasks (bug, feature, refactor
 
 Details in [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md).
 
+## Quickstart: the synthetic example
+
+The real tasks stay private, but a complete fictional one is public so the
+full cycle can be seen and run. Plain Python 3, no installs:
+
+```bash
+python3 examples/synthetic-task/validate.py
+```
+
+It proves the validation battery on a toy bug: doing nothing scores 0, the
+oracle solution scores 1, and a plausible-but-wrong patch is rejected.
+See [`examples/synthetic-task/`](examples/synthetic-task/).
+
 ## What's here
 
 | Folder | Contents |
@@ -49,6 +62,7 @@ Details in [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md).
 | `pipeline/cheats/` | Generic attacks every verifier must block |
 | `pipeline/tests/` | Pipeline tests |
 | `docs/` | Methodology |
+| `examples/synthetic-task/` | A complete fictional task: instruction, environment, oracle, hidden verifier, anti-cheat alternative |
 
 ## How to run
 

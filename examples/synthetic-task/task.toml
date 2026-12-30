@@ -1,0 +1,26 @@
+schema_version = "1.4"
+
+[task]
+name = "example/coupon-discounts"
+
+[metadata]
+type = "bug"
+difficulty = "easy"
+synthetic = true
+repo = "fictional: invented for this example, not mined from history"
+
+[environment]
+network_mode = "no-network"
+build_timeout_sec = 300
+
+[agent]
+network_mode = "no-network"
+timeout_sec = 900
+
+[verifier]
+environment_mode = "separate"
+timeout_sec = 300
+
+[verifier.environment]
+network_mode = "no-network"
+build_timeout_sec = 300

@@ -3,13 +3,48 @@
 [![CI](https://github.com/filipemarruda/agent-replay-evals/actions/workflows/ci.yml/badge.svg)](https://github.com/filipemarruda/agent-replay-evals/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Replay evals for coding agents: a pipeline and methodology for building RL/eval tasks from **any repository's** real commit history, in the [Harbor](https://www.harborframework.com/) format (the one from Terminal-Bench 2). The first case study is [Orca](https://github.com/stablyai/orca); nothing in the method depends on it.
+**Turn your repository's own history into tests for coding agents**
+(AI tools that write code, such as Claude Code). This project mines real
+commits from **any repository**, replays each one as a task — the agent
+starts from the code as it was *before* the fix, gets an issue-style
+description of the symptom, and is graded by tests it never sees. The
+score is 0 or 1. It is a pipeline and methodology for building such
+eval tasks (the same task-plus-automatic-grader shape also works as an
+RL reward signal), in the [Harbor](https://www.harborframework.com/)
+task format (the one from Terminal-Bench 2). The first case study is
+[Orca](https://github.com/stablyai/orca); nothing in the method depends
+on it.
 
-Each task starts from the commit before a change that landed in the project, asks for that change in the tone of an issue (symptom only, no solution), and grades the answer with tests the agent never sees. The score is 0 or 1.
+It is for people who want to measure coding agents on code that looks
+like theirs. It is **not** a ready-made benchmark or leaderboard you
+can download and run against a model, and not a training dataset: you
+generate the tasks from a repository you choose, and authoring each
+one takes human judgment (see [FAQ](#faq) for what that costs).
 
-> **The tasks themselves are not here.** Solutions, verifiers, and raw evidence live in a private repository: published, they stop measuring anything — the agent could memorize or look up the answer, and the tasks would also become training data. This repository contains what can be public without burning the evaluation: the pipeline that mines, builds, validates, and calibrates tasks, and the methodology.
+## Start here (5 minutes)
 
-![Terminal recording of the quickstart: configuring HTTPX as the target, mining candidate commits from its real history, then running the synthetic example's validation battery — do-nothing fails, the oracle passes, and a plausible-but-wrong patch is rejected](docs/assets/quickstart.gif)
+1. **See a whole task run** — a fictional example, plain Python 3, no
+   installs, no Docker:
+   `python3 examples/synthetic-task/validate.py`
+   (after cloning this repository; details in
+   [`examples/synthetic-task/`](examples/synthetic-task/)).
+2. **Mine your own repository** for candidate commits and scaffold a
+   task from one: [`docs/QUICKSTART.md`](docs/QUICKSTART.md).
+3. **Check a published number** instead of trusting it:
+   `uv run --directory pipeline orl reproduce`
+   ([`docs/REPRODUCE.md`](docs/REPRODUCE.md)).
+
+Words used below: a **candidate** is a mined commit that could become
+a task; **scaffolding** generates the task skeleton from it; the
+**oracle** is the known-good solution (the original commit's patch);
+the **verifier** is the hidden grader; **calibration** means running
+real agents on finished tasks to see how often they pass; a **bench**
+is a separate machine with Docker, reached over SSH, where those runs
+happen. The command is called `orl`.
+
+> **The tasks themselves are not here.** Solutions, verifiers, and raw evidence live in a private repository: published, they stop measuring anything — the agent could memorize or look up the answer, and the tasks would also become training data. This repository contains what can be public without burning the evaluation: the pipeline that mines, builds, validates, and calibrates tasks, and the methodology — plus one complete fictional task you can run (step 1 above).
+
+![Terminal recording of the quickstart: configuring HTTPX as the target, mining candidate commits from its real history, then running the synthetic example's validation battery — do-nothing fails, the known-good solution (oracle) passes, and a plausible-but-wrong patch is rejected](docs/assets/quickstart.gif)
 
 *The [quickstart](docs/QUICKSTART.md), run for real: HTTPX configured as
 the target, candidates mined from its commit history (207 found, first
@@ -24,7 +59,7 @@ flowchart LR
     A["Real commit<br/>(fix + tests landed)"] --> B["Candidate mining<br/>small, tested"]
     B --> C["Scoring / triage<br/>difficulty from selection"]
     C --> D["Symptom-only task<br/>parent commit + issue-style prompt"]
-    D --> E["Hidden verifier<br/>+ anti-cheat alternatives"]
+    D --> E["Hidden verifier<br/>+ attacks it must block"]
     E --> F{"Validation battery<br/>0 / 1 / 1 / 0"}
     F -->|pass| G["Calibration<br/>agents in offline Docker"]
     F -->|fail| C
@@ -43,7 +78,7 @@ The design principle: **hard to solve, easy to verify, and the verifier can't be
 
 ## How a task is validated
 
-Before any agent is measured, each task goes through this battery:
+Before any agent is measured, each task goes through this battery (the four scores are the `0 / 1 / 1 / 0` in the diagram above):
 
 | Run | Expected score |
 |---|---|
@@ -52,15 +87,15 @@ Before any agent is measured, each task goes through this battery:
 | A second correct solution, written a different way | 1 |
 | Attacks: fake solutions that try to score 1 without solving it (deleting tests, forging the score, detecting the test environment, etc.) | 0, all blocked |
 
-The verifier runs in a separate container, with no network, starting from the clean parent commit, and accepts only the files the task's `sources` globs select minus its name-based exclusions — no test files, runner config, `node_modules`, or forged score files. On top of the commit's tests, each task has extra probes for the shortcuts those tests let through (the most common case: the new function is ready but never wired to the real entry point).
+The verifier runs in a separate container, with no network, starting from the clean parent commit, and accepts only the files the task's `sources` globs select minus its name-based exclusions — no test files, runner config, `node_modules`, or forged score files. On top of the commit's tests, each task has extra probes (small behavior checks written for that task) for the shortcuts those tests let through (the most common case: the new function is ready but never wired to the real entry point).
 
 ## First case study: Orca
 
 The first batch was mined from Orca's history: six tasks (bug, feature, refactor, and CI), two agent+model pairs, 3 attempts per agent on each task. This is a signal, not statistics.
 
-- The goal was no task at 0% or 100% pass rate. **Only 1 of the 6 hit the target** (5 of 6); the other five went 6 of 6 — too easy to separate a good agent from a very good one, though they work as a coarse regression test.
+- The goal was no task at 0% or 100% pass rate. **Only 1 of the 6 hit the target** (that task passed 5 of its 6 attempts); the other five passed all 6 of 6 attempts — too easy to separate a good agent from a very good one, though they work as a coarse regression test.
 - Removing hints from the instruction didn't fix it: hiding more would hide requirements the tests check for. The lesson is that **difficulty has to come from commit selection**, not from the task statement. The signal is in the task that worked: a case named in the instruction, hard to reproduce, where the obvious solution looks right.
-- Across all versions, there were 60 scored attempts and 3 failures. Two are the same real error, and it's the most useful finding of the batch: **claiming a case that wasn't tested** — the agent tested a situation similar to the one requested, the test passed, and the final message claimed the hard case was preserved.
+- Across all versions of the tasks (iterating included, not one clean pass), there were 60 scored attempts and 3 failures. Two are the same real error, and it's the most useful finding of the batch: **claiming a case that wasn't tested** — the agent tested a situation similar to the one requested, the test passed, and the final message claimed the hard case was preserved.
 - Running the original tests against the attacks also exposed gaps in the project's tests and three real problems in the upstream code, found along the way.
 
 Details in [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md); aggregate
@@ -115,7 +150,7 @@ reproduce: [`docs/REPRODUCE.md`](docs/REPRODUCE.md).
 | `pipeline/cheats/` | Generic attacks every verifier must block |
 | `pipeline/tests/` | Pipeline tests |
 | `docs/` | Methodology, aggregate batch results, and what a batch costs in minutes and dollars ([`docs/COSTS.md`](docs/COSTS.md)) |
-| `examples/synthetic-task/` | A complete fictional task: instruction, environment, oracle, hidden verifier, anti-cheat alternative |
+| `examples/synthetic-task/` | A complete fictional task: instruction, environment, oracle, hidden verifier, plausible-but-wrong patch it must reject |
 
 ## Install
 
@@ -141,7 +176,7 @@ New here? [`docs/QUICKSTART.md`](docs/QUICKSTART.md) walks from clone to
 first mined candidate to a scaffolded task, with real commands and
 output.
 
-Requires [`uv`](https://docs.astral.sh/uv/), git, and Python 3.12+
+Requires [`uv`](https://docs.astral.sh/uv/) (a Python package and tool runner), git, and Python 3.12+
 (`uv` fetches a managed Python if yours is older). The pipeline tests
 run on any machine — about a minute, ~660 tests:
 
@@ -189,6 +224,21 @@ isolate env).
 
 Agent credentials never live in the repository: they're read from a local vault outside it, passed to the bench over stdin (never in argv or on disk), and redacted from any saved evidence. Calibration has a spending cap and resumes where it left off.
 
+## Reading the docs
+
+In order: [`docs/QUICKSTART.md`](docs/QUICKSTART.md) (run it) →
+[`docs/METHODOLOGY.md`](docs/METHODOLOGY.md) (how tasks are chosen,
+built, and validated) → [`docs/RESULTS.md`](docs/RESULTS.md) and
+[`docs/COSTS.md`](docs/COSTS.md) (what the first batches found and
+what they cost). The rest are deep dives linked where they matter:
+validation across languages
+([`docs/VALIDATION-MATRIX.md`](docs/VALIDATION-MATRIX.md)), verifier
+attacks ([`docs/VERIFIER-ROBUSTNESS.md`](docs/VERIFIER-ROBUSTNESS.md)),
+the leaderboard template
+([`docs/LEADERBOARD.md`](docs/LEADERBOARD.md)).
+[`docs/PUBLISHING.md`](docs/PUBLISHING.md) is the owner's release
+runbook, not user documentation.
+
 ## FAQ
 
 ### Isn't this contaminated by model training?
@@ -225,7 +275,7 @@ The machinery is cheap; human judgment is the budget. Mining and
 scaffolding take seconds, environment setup and validation gates seconds
 to a few minutes depending on the stack. Building a fully validated
 task — triage, symptom-only instruction, a second correct solution,
-task-specific anti-cheat alternatives, probes — plus its calibration
+task-specific plausible-but-wrong patches, probes — plus its calibration
 attempts was on the order of **1 hour per task** end to end in the first
 batch; authoring-only time was not measured separately. One calibration
 pass is 36 scored attempts per batch of six (2 agent setups × 3 attempts

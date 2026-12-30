@@ -162,8 +162,10 @@ attempt at a time on an idle Docker bench
 
 Infrastructure failures (the model never answered, the sandbox never
 came up) are dropped and retried, so started runs can exceed scored
-attempts; the calibrator stops after more than 2 infrastructure
-failures on one task/agent pair. Iterating also multiplies attempts:
+attempts; within one calibrator invocation, the round stops after
+more than 2 infrastructure failures on one task/agent pair — but that
+counter is per invocation, so restarting the round resets it and
+retries across restarts are not bounded by it. Iterating also multiplies attempts:
 batch 1 recorded **60 scored attempts across all task versions**
 (README), against the 36 a single final pass needs — derived ratio
 ~1.7×, the price of hardening tasks that calibrated too easy. Budget
@@ -194,6 +196,11 @@ the spend guard, whose semantics are in the code
   started can take the total past it. Runs that never reached the
   model are not charged; a charged run with no recorded cost stops
   the round rather than being guessed at.
+- The guard assumes **one calibrator process at a time** (the
+  sequential, idle-bench design above). It reads recorded spend
+  before each run and reserves nothing, so two concurrent calibrator
+  processes could both pass the check before either run is recorded
+  and overshoot by more than one run.
 
 What US$5 covers depends entirely on the per-run charge, which is
 the unmeasured quantity. Labelled illustrative arithmetic — if every
@@ -207,11 +214,17 @@ while `spent + c ≤ US$5`, so at most `5 / c` prepaid runs start:
 | US$0.50 | 10 | ~0.6 of a batch |
 | US$1.00 | 5 | ~0.3 of a batch |
 
-Equivalently, derived: one batch's 18 prepaid runs fit under the
-guard only if the average charge stays at or below
-US$5 / 18 ≈ **US$0.28 per run** (and the largest-run term makes the
-real bound slightly stricter). Per task, the prepaid side is
-3 runs, i.e. `3c` dollars under the same uniform-charge assumption.
+Equivalently, under that same uniform-charge assumption, one
+batch's 18 prepaid runs all start only if
+`c ≤ US$5 / 18 ≈ US$0.28 per run`. That is an illustration, not a
+bound the guard enforces on real charges: with varying charges the
+last run can overshoot, so all 18 can complete with an actual
+average above US$0.28 (17 runs at US$0.25 pass the check for an 18th,
+which could then charge US$1 and finish at US$5.25), and the
+largest-previous-run term can also stop a batch whose average is
+below US$0.28 if one early run was expensive. Per task, the prepaid
+side is 3 runs, i.e. `3c` dollars under the uniform-charge
+assumption.
 Which row of that table reality sits in is exactly what batch 2's
 calibration will measure; until then, treat US$5 as "a guardrail
 that stops a runaway round", not as a priced batch.

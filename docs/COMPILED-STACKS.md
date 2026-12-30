@@ -38,7 +38,8 @@ so the verifier image installs it. Notes per stack:
   The build cache lives under the runner's `/tmp` home, so the first
   grade in a container pays the compile. A root-level package (gin,
   echo, cobra) works too: scaffold it with `--sources '*.go'` (see
-  "Root-package layouts" below). The whole package still runs: if
+  ["Root-package layouts"](QUICKSTART.md#root-package-layouts) in
+  the quickstart). The whole package still runs: if
   unrelated tests in it cannot pass as the verifier's unprivileged
   user in a read-only `/app` (gin's root package has tests that write
   into the working directory and bind unix sockets), scope the runner

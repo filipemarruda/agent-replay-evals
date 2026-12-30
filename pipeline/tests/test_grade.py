@@ -1199,3 +1199,124 @@ def test_worker_env_caps_and_override(monkeypatch):
     assert grade._quota_cpus(150000, 100000) == 1
     assert grade._quota_cpus(400000, 100000) == 4
     assert grade._quota_cpus(-1, 100000) is None
+
+
+# --- Persistent transform cache (#78) -------------------------------------
+# The cache is baked into the verifier image at build time and read-only
+# to the runner user at grade time. A poisoned cache file is executed by
+# Vitest until its source changes, so the one thing that must never
+# happen is the runner reading a cache the agent's code could write.
+
+VITEST = {"command": ["node", "node_modules/vitest/vitest.mjs", "run",
+                      "--outputFile.json={report}", "{files}"]}
+
+
+def _cache_tree(app, mode):
+    for name in grade.CACHE_DIRS:
+        folder = app / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "entry").write_text("transformed")
+        folder.chmod(mode)
+
+
+def test_baked_read_only_cache_is_enabled(tmp_path):
+    _cache_tree(tmp_path, 0o755)
+    env = grade._cache_env(VITEST, tmp_path)
+    assert env["VITEST_FS_MODULE_CACHE"] == "true"
+    assert env["NODE_COMPILE_CACHE"] == str(tmp_path / grade.COMPILE_CACHE)
+
+
+def test_writable_cache_is_never_read(tmp_path):
+    # One writable cache directory poisons the whole mechanism: agent
+    # code running as USER could plant entries a later phase executes.
+    _cache_tree(tmp_path, 0o755)
+    (tmp_path / "node_modules/.vitest-cache").chmod(0o777)
+    assert grade._cache_env(VITEST, tmp_path) == {"VITEST_FS_MODULE_CACHE": "false"}
+
+
+def test_no_cache_and_other_runners_are_untouched(tmp_path):
+    assert grade._cache_env(VITEST, tmp_path) == {}
+    _cache_tree(tmp_path, 0o755)
+    pytest_runner = {"command": ["python", "-m", "pytest", "{files}"]}
+    assert grade._cache_env(pytest_runner, tmp_path) == {}
+
+
+def test_no_transform_cache_escape_hatch(tmp_path, monkeypatch):
+    _cache_tree(tmp_path, 0o755)
+    runner = VITEST | {"env": {"ORL_NO_TRANSFORM_CACHE": "1"}}
+    assert grade._cache_env(runner, tmp_path) == {"VITEST_FS_MODULE_CACHE": "false"}
+    monkeypatch.setenv("ORL_NO_TRANSFORM_CACHE", "1")
+    assert grade._cache_env(VITEST, tmp_path) == {"VITEST_FS_MODULE_CACHE": "false"}
+
+
+def test_warm_cache_installs_suites_then_removes_and_locks(tmp_path, monkeypatch):
+    app, tests = tmp_path / "app", tmp_path / "tests"
+    write(app, {"src/a.ts": "export const a = 1\n"})
+    write(tests, {
+        "suites/src/a.test.ts": "hidden test\n",
+        "expected.json": json.dumps({
+            "roots": ["src"], "sources": ["src/*"],
+            "suites": [{"file": "src/a.test.ts", "tests": [], "fixed": []}],
+            "runner": VITEST, "probes": [], "structure": []}),
+    })
+    seen = {}
+
+    def fake_run(files, env, runner):
+        seen["files"] = files
+        seen["suite_present"] = (app / "src/a.test.ts").exists()
+        seen["env"] = env
+        # The runner writes cache entries as USER during warmup.
+        entry = app / "node_modules/.vitest-cache/entry"
+        entry.write_text("transformed")
+        entry.chmod(0o666)
+        return 1, None, "fixed tests fail on the parent tree, as expected"
+
+    monkeypatch.setattr(grade, "run_runner", fake_run)
+    grade.warm_cache(app, tests)
+    assert seen["files"] == ["src/a.test.ts"] and seen["suite_present"]
+    assert seen["env"]["VITEST_FS_MODULE_CACHE"] == "true"
+    # Suites never sit readable in the image's /app, and the cache the
+    # grade will read is read-only to the runner user.
+    assert not (app / "src/a.test.ts").exists()
+    entry = app / "node_modules/.vitest-cache/entry"
+    assert entry.stat().st_mode & 0o777 == 0o644
+    assert not grade._writable_by_user(app / "node_modules/.vitest-cache")
+    assert grade._cache_env(VITEST, app)["VITEST_FS_MODULE_CACHE"] == "true"
+
+
+def test_warm_cache_failure_never_fails_the_build(tmp_path, monkeypatch):
+    app, tests = tmp_path / "app", tmp_path / "tests"
+    write(app, {"src/a.ts": "export const a = 1\n"})
+    write(tests, {
+        "suites/src/a.test.ts": "hidden test\n",
+        "expected.json": json.dumps({
+            "roots": ["src"], "sources": ["src/*"],
+            "suites": [{"file": "src/a.test.ts", "tests": [], "fixed": []}],
+            "runner": VITEST, "probes": [], "structure": []}),
+    })
+
+    def boom(files, env, runner):
+        raise RuntimeError("runner exploded")
+
+    monkeypatch.setattr(grade, "run_runner", boom)
+    grade.warm_cache(app, tests)  # must not raise
+    assert not (app / "src/a.test.ts").exists()
+    # Even after a failed warmup, whatever cache exists is locked down.
+    assert not grade._writable_by_user(app / "node_modules/.vitest-cache")
+
+
+def test_warm_cache_skips_non_vitest_runners(tmp_path, monkeypatch):
+    app, tests = tmp_path / "app", tmp_path / "tests"
+    write(app, {"src/a.py": "a = 1\n"})
+    write(tests, {
+        "suites/src/test_a.py": "hidden test\n",
+        "expected.json": json.dumps({
+            "roots": ["src"], "sources": ["src/*"],
+            "suites": [{"file": "src/test_a.py", "tests": [], "fixed": []}],
+            "runner": {"command": ["python", "-m", "pytest", "{files}"]},
+            "probes": [], "structure": []}),
+    })
+    monkeypatch.setattr(grade, "run_runner",
+                        lambda *a: pytest.fail("pytest must not warm a vitest cache"))
+    grade.warm_cache(app, tests)
+    assert not (app / "node_modules").exists()

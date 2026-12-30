@@ -1580,6 +1580,152 @@ def _worker_env(workers: int) -> dict[str, str]:
             "RUST_TEST_THREADS": str(workers)}
 
 
+# Persistent transform cache (#78). A verifier trial spends most of its
+# runner time transforming/importing the same module graph every
+# container, because the runner caches die with the container. The fix
+# is not a shared volume — Harbor's separate verifier environment takes
+# no user mounts, and a writable cache shared between variants would be
+# a state channel between runs that must stay independent. Instead the
+# cache is warmed once, at verifier-image build time (warm_cache below,
+# run from the scaffolded tests/Dockerfile), and baked into the image:
+# keyed by the image itself, which Harbor tags by a hash of tests/, so
+# a changed task, suite, dependency tree, or runner config is a
+# different image with a freshly warmed cache, and no variant, attack,
+# or agent run can write back into it — container writes are
+# copy-on-write and discarded. At grade time the baked cache is
+# read-only to USER: a poisoned cache file is executed by Vitest until
+# its source changes (measured, Vitest 5.1), so a cache the runner user
+# can write is a cache the agent's code can poison for the probe phase
+# of the same grade. Read-only misses degrade gracefully: changed
+# files simply transform in memory again. Where no baked cache exists
+# (old images, other runners, CI), behavior is exactly as before.
+#
+# Vitest >= 4.0.11 persists transformed modules under
+# node_modules/.experimental-vitest-cache (experimental, opt-in),
+# Vitest 5 under node_modules/.vitest-cache (on by default, env
+# VITEST_FS_MODULE_CACHE); older Vitest has no persistent transform
+# cache, but Node's compile cache still saves re-compiling the runner
+# and its externalized dependencies on every trial.
+CACHE_DIRS = ("node_modules/.vitest-cache",
+              "node_modules/.experimental-vitest-cache",
+              "node_modules/.cache/node-compile-cache")
+COMPILE_CACHE = "node_modules/.cache/node-compile-cache"
+
+
+def _is_vitest(runner: dict | None) -> bool:
+    command = (runner or {}).get("command", DEFAULT_RUNNER)
+    return any(Path(arg).name in ("vitest", "vitest.mjs") for arg in command)
+
+
+def _writable_by_user(path: Path) -> bool:
+    """Could USER (nobody) write here? Mode bits only: the verifier runs
+    as root, so os.access would answer for root, not for the runner."""
+    try:
+        info = path.stat()
+    except OSError:
+        return False
+    if info.st_uid == USER:
+        return bool(info.st_mode & 0o200)
+    if info.st_gid == USER:
+        return bool(info.st_mode & 0o020)
+    return bool(info.st_mode & 0o002)
+
+
+def _cache_env(runner: dict | None, app: Path = APP) -> dict[str, str]:
+    """Env that lets the runner read the baked transform cache, or that
+    disables persistent caching when reading it would be unsafe.
+
+    Only a cache USER cannot write is ever read: if any cache directory
+    is writable by the runner user, agent code could have planted the
+    entries a later phase executes, so the persistent cache is switched
+    off for this run instead. ORL_NO_TRANSFORM_CACHE=1 (runner env in
+    expected.json, or the verifier's own environment) is the escape
+    hatch. A task's explicit VITEST_FS_MODULE_CACHE / NODE_COMPILE_CACHE
+    in its runner env still wins, layered over this in run_runner.
+    """
+    if not _is_vitest(runner):
+        return {}
+    runner_env = (runner or {}).get("env", {})
+    if (runner_env.get("ORL_NO_TRANSFORM_CACHE") == "1"
+            or os.environ.get("ORL_NO_TRANSFORM_CACHE") == "1"):
+        return {"VITEST_FS_MODULE_CACHE": "false"}
+    present = [app / name for name in CACHE_DIRS if (app / name).is_dir()]
+    if not present:
+        return {}
+    if any(_writable_by_user(path) for path in present):
+        return {"VITEST_FS_MODULE_CACHE": "false"}
+    env = {"VITEST_FS_MODULE_CACHE": "true"}
+    if (app / COMPILE_CACHE).is_dir():
+        env["NODE_COMPILE_CACHE"] = str(app / COMPILE_CACHE)
+    return env
+
+
+def _lock_cache(app: Path) -> None:
+    """Make every cache entry read-only to USER (root-owned image layer
+    modes: directories 755, files 644), whatever the warmup left."""
+    for name in CACHE_DIRS:
+        root = app / name
+        if not root.is_dir() or root.is_symlink():
+            continue
+        for path in [root, *root.rglob("*")]:
+            if path.is_symlink():
+                path.unlink()
+            elif path.is_dir():
+                path.chmod(0o755)
+            else:
+                path.chmod(0o644)
+
+
+def warm_cache(app: Path = APP, tests: Path = TESTS) -> None:
+    """Warm the transform cache at verifier-image build time (#78).
+
+    Installs the hidden suites over the parent-commit tree — the nop
+    state every variant starts from — runs the runner once so the
+    module graph transforms into the persistent cache, removes the
+    suites again (they must not sit readable in the image's /app), and
+    locks the cache read-only. The runner's verdict here means
+    nothing: on the parent tree the fixed tests are expected to fail.
+    Warming is an optimization, never a gate: any failure leaves a
+    cold cache and a build that still succeeds, because a task whose
+    suites cannot run at build time must fail in validation, where the
+    failure is reported, not silently at image build.
+    """
+    try:
+        expected = json.loads((tests / "expected.json").read_text())
+    except (OSError, ValueError):
+        return
+    runner = expected.get("runner")
+    if not _is_vitest(runner) or not expected.get("suites"):
+        return
+    for name in CACHE_DIRS:
+        folder = app / name
+        folder.mkdir(parents=True, exist_ok=True)
+        # Writable while warming (the runner runs as USER); locked
+        # read-only below, before the image layer is committed.
+        folder.chmod(0o777)
+        for parent in folder.parents:
+            if parent == app:
+                break
+            parent.chmod(0o755)
+    installed = []
+    try:
+        for name, path in _files(tests, "suites").items():
+            target = app / Path(name).relative_to("suites")
+            _install(path, target, app)
+            installed.append(target)
+        env = {"VITEST_FS_MODULE_CACHE": "true",
+               "NODE_COMPILE_CACHE": str(app / COMPILE_CACHE)}
+        run_runner([s["file"] for s in expected["suites"]], env, runner)
+    except Exception as error:  # noqa: BLE001 - warming must not fail the build
+        print(f"transform cache warmup skipped: {error}")
+    finally:
+        for target in installed:
+            target.unlink(missing_ok=True)
+        _lock_cache(app)
+    warmed = [name for name in CACHE_DIRS
+              if (app / name).is_dir() and any((app / name).rglob("*"))]
+    print(f"transform cache warmed: {', '.join(warmed) or 'nothing cached'}")
+
 
 def run_runner(files: list[str], env: dict[str, str],
                runner: dict | None = None) -> tuple[int, dict | None, str]:
@@ -1605,7 +1751,8 @@ def run_runner(files: list[str], env: dict[str, str],
     command = _limit_workers(command, workers)
     try:
         code, stdout, stderr = _as_user(
-            command, APP, _worker_env(workers) | runner.get("env", {}) | env)
+            command, APP, _worker_env(workers) | _cache_env(runner)
+            | runner.get("env", {}) | env)
     except (OSError, IndexError, ValueError) as error:
         # The runner could not even start (missing binary, empty command):
         # a clean "did not run", not a crashed grade.
@@ -1802,4 +1949,9 @@ def main(sent: Path = SENT, app: Path = APP, tests: Path = TESTS, out: Path = OU
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--warm-cache"]:
+        # Verifier-image build time only (see warm_cache): bake the
+        # transform cache into the image, read-only. Never a grade.
+        warm_cache()
+    else:
+        main()

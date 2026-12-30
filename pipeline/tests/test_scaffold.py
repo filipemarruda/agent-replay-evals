@@ -452,6 +452,11 @@ def test_root_package_scaffolds_with_the_root_artifact(tmp_path, monkeypatch):
     assert "ln -s /app /submission" in agent
     verifier = (task / "tests/Dockerfile").read_text()
     assert "/submission" not in verifier
+    # The transform cache is warmed into the verifier image only (#78);
+    # the agent image must never carry it (it is warmed from the hidden
+    # suites).
+    assert "grade.py --warm-cache" in verifier
+    assert "warm-cache" not in agent
     config = tomllib.loads((task / "task.toml").read_text())
     [artifact] = config["artifacts"]
     assert artifact["source"] == "/submission"

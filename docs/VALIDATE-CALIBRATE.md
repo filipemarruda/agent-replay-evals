@@ -75,6 +75,34 @@ install is paid once per distinct environment. The pipeline passes
 `tests/` is a different hash and rebuilds, which is correct: it is a
 different task.
 
+**The transform cache is baked into the verifier image.** A trial's
+verifier phase is mostly transforming/importing the same module graph
+every container (measured on the reference bench: verifier ≈ 5 min of
+a ≈ 7.4 min trial, of which the runner reports only ≈ 1.5 min of test
+time). The scaffolded `tests/Dockerfile` therefore ends with
+`python3 /tests/grade.py --warm-cache`: at image build time the hidden
+suites run once over the parent-commit tree, the suites are removed
+again, and the runner's persistent cache (Vitest's filesystem module
+cache where the version has one, plus Node's compile cache) is left in
+the image **read-only to the runner user**. Every variant, repetition,
+and calibration attempt then starts warm; the expected saving is the
+≈ 3.5 min of repeated transform per trial (30–45% of a validation
+trial, ≈ 2.1 h on a sequential 36-attempt calibration round), to be
+confirmed on the bench when validation resumes. The design is
+deliberately not a shared volume: Harbor's separate verifier
+environment takes no user mounts, and a writable cache shared between
+variants would be a state channel between independent runs — a
+poisoned cache file is executed by Vitest until its source changes.
+Baked into the image, the cache is keyed by the image hash (a changed
+task, suite, dependency tree, or runner config rebuilds and rewarms),
+no run can write back into it, and changed source files simply miss
+and transform in memory. If a cache directory is ever writable by the
+runner user, the verifier refuses to read it and disables persistent
+caching for that run. To opt out entirely, delete the warmup line from
+`tests/Dockerfile` and rebuild, or set `ORL_NO_TRANSFORM_CACHE=1` in
+the runner env of `tests/expected.json`. Runners other than Vitest do
+not warm a cache yet; they behave exactly as before.
+
 **Sizing `--parallel`, and reading throughput.** Each check holds one
 container at a time (agent, then verifier) of 4 CPUs / 5 GB as
 scaffolded, so keep `parallel × 5 GB` inside bench memory and

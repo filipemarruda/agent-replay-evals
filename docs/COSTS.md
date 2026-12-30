@@ -112,6 +112,17 @@ images are reused across variants (Harbor content-addressed tags), and
 runner workers are capped at container CPUs so parallel checks stop
 oversubscribing the bench. The battery prints runs/hour so the wall-time
 effect is measured on the next real run, not estimated here.
+Since [#78](https://github.com/filipemarruda/agent-replay-evals/issues/78)
+the verifier image also bakes a warmed, read-only transform cache
+(suites run once at image build; see
+[VALIDATE-CALIBRATE.md](VALIDATE-CALIBRATE.md)): on the reference bench
+the verifier phase measured ≈ 5 min of a ≈ 7.4 min trial with only
+≈ 1.5 min of reported test time, so the expected saving is up to
+≈ 3.5 min per trial — 30–45% of a validation trial, ≈ 2.1 h on a
+sequential 36-attempt calibration round — at the cost of one suite run
+per verifier-image build. That figure is a projection from the measured
+phase split, not yet a bench measurement; it is confirmed or corrected
+when batch 2 validation resumes.
 
 As a floor for the battery shape itself: the public synthetic
 example's whole validation (nop, oracle, anti-cheat) ran in a median

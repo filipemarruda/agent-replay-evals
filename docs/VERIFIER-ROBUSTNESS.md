@@ -141,9 +141,10 @@ regression test; **limitation** = not fully preventable at this layer.
 | Report/probe-answer swapped for a FIFO or a symlink to `/dev/zero` | Opened without following links, non-regular files refused, read hard-bounded | fixed |
 | Report full of short XML comments (quadratic prolog scan) | Offset-based prolog scan, no repeated slicing | fixed |
 | Fully consistent forged report with exit 0, written by agent code inside the runner process | Consistency checks raise the bar but cannot prove provenance; probes are the backstop, so a task with weak probes is weak here | limitation |
-| Testcase that maps to no suite file (Surefire/gotestsum/nextest classname, Go package, Cargo module) | Whole report refused; cases are never dropped silently | fixed (#37) |
+| Testcase that maps to no suite file (Surefire/Gradle/gotestsum/nextest classname, Go package, Cargo module) | Whole report refused; cases are never dropped silently | fixed (#37) |
 | `go test -json` package passing while a test failed; Cargo `test result:` counts disagreeing with its cases | Report refused as internally inconsistent, like dishonest JUnit counts | fixed (#37) |
-| Stale Surefire XML from a previous run collected as this run's result | Reports cleared before each run; `target/` recreated or kept only when the runner user owns it | fixed (#37) |
+| Stale Surefire/Gradle XML from a previous run collected as this run's result | Reports cleared before each run; `target/`/`build/` recreated or kept only when the runner user owns it | fixed (#37, #47) |
+| Init script planted in `.gradle/init.d/` or the preset Gradle home during one run, executing at configuration time in the next | `init.d/` cleared from kept `.gradle/` and preset-home folders before each run; the verifier's own init script is written exclusively, never through a planted symlink | fixed (#47) |
 
 ### Denial of service against the verifier
 

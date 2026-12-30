@@ -32,8 +32,8 @@ Target-specific settings are environment variables, not code edits:
 | `ORL_BASE_IMAGE` | Docker base image for task environments | `python:3.12-slim` |
 | `ORL_APP_USER` | User inside the task image | `root` |
 | `ORL_INSTALL_COMMAND` | Dependency install inside the image | `pip install -r requirements.txt` |
-| `ORL_RUNNER` | Test-runner preset written into `expected.json` (`vitest`, `pytest`, `go`, `maven`, or `cargo`) | `pytest` |
-| `ORL_RUNNER_COMMAND` | Custom runner command, shell-split; needs `{files}` (and `{report}` unless the preset reads results from stdout or Surefire XML) | (preset) |
+| `ORL_RUNNER` | Test-runner preset written into `expected.json` (`vitest`, `pytest`, `go`, `maven`, `gradle`, or `cargo`) | `pytest` |
+| `ORL_RUNNER_COMMAND` | Custom runner command, shell-split; needs `{files}` (and `{report}` unless the preset reads results from stdout or Surefire/Gradle XML) | (preset) |
 | `ORL_RUNNER_ENV` | Runner env as a JSON object of strings, replacing the preset's (written into the task files: configuration only, never credentials) | (preset) |
 | `ORL_PATH_FILTER` | Regex: which paths count as runnable source | `^httpx/.*\.py$` |
 | `ORL_TEST_PATTERN` | Regex: which files count as tests | (default covers `test_*.py`) |
@@ -64,10 +64,11 @@ image without pytest; and the base image matches the candidate's era
 In general: install whatever makes the target's own test suite runnable,
 on a Python the target supported at the candidate commit.
 
-### Compiled stacks (Go, Java/Maven, Rust)
+### Compiled stacks (Go, Java/Maven, Java/Gradle, Rust)
 
-The `go`, `maven`, and `cargo` presets run offline in the verifier (no
-network, tests execute as a user that owns nothing in `/app`), so the
+The `go`, `maven`, `gradle`, and `cargo` presets run offline in the
+verifier (no network, tests execute as a user that owns nothing in
+`/app`), so the
 image build must warm a dependency cache the verifier user can read.
 The presets point at fixed cache locations; the install command's job
 is to populate them. `ORL_APP_USER=root` lets the install write under
@@ -77,6 +78,7 @@ is to populate them. `ORL_APP_USER=root` lets the install write under
 |---|---|---|
 | Go | `golang:1.27-bookworm` | `GOMODCACHE=/opt/gomodcache go mod download && chmod -R a+rX /opt/gomodcache` |
 | Java (Maven) | `maven:3.9.9-eclipse-temurin-21` | `mvn -B -Dmaven.repo.local=/opt/m2 -Dtest=NoSuchTest -Dsurefire.failIfNoSpecifiedTests=false test && chmod -R a+rX /opt/m2` |
+| Java (Gradle) | `gradle:8.14.3-jdk21` | `printf 'allprojects { tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { it.filter.failIfNoMatchingTests = false } }\n' > /tmp/orl-init.gradle && GRADLE_USER_HOME=/tmp/gradle-warm gradle --no-daemon -I /tmp/orl-init.gradle test --tests NoSuchTest && mkdir -p /opt/gradle-ro-cache && cp -r /tmp/gradle-warm/caches/modules-2 /opt/gradle-ro-cache/ && find /opt/gradle-ro-cache \( -name '*.lock' -o -name gc.properties \) -delete && chmod -R a+rX /opt/gradle-ro-cache` |
 | Rust | `rust:1-bookworm` | `CARGO_HOME=/opt/cargo cargo fetch && chmod -R a+rX /opt/cargo` |
 
 Pin the base image to the candidate's era, as with Python. The
@@ -107,8 +109,35 @@ so the verifier image installs it. Notes per stack:
   layered on the `maven` preset, which keeps its translation and
   report modes. Warm the whole reactor, not just the graded module: a
   sibling module whose plugins are missing from `/opt/m2` fails the
-  build offline even though its tests never run. Gradle has no preset
-  yet ([#47](https://github.com/filipemarruda/agent-replay-evals/issues/47)).
+  build offline even though its tests never run.
+- **Java/Gradle** (JUnit XML under each project's
+  `build/test-results/test/`, collected by the verifier): `{files}`
+  translates to repeated `--tests <class>` pairs (Gradle takes one
+  class pattern per flag, no comma list), and a class runs whole.
+  Java suites guess the `maven` preset — the suites alone cannot tell
+  the two build tools apart — so select this one explicitly
+  (`ORL_RUNNER=gradle` or `orl scaffold --runner gradle`). Gradle runs
+  from `/app`, so the build needs its settings/build files there (a
+  multi-project build is fine: the verifier writes an init script
+  setting `failIfNoMatchingTests=false` and the preset passes it with
+  `-I`, so projects containing none of the named classes pass their
+  `test` task, while a class found in no project still fails grading;
+  a build rooted in a subfolder needs `ORL_RUNNER_COMMAND` with
+  `-p <dir>` layered on the preset, keeping the `-I` flag). Only the
+  `test` task's reports are collected, so suites must run under it,
+  not a custom `integrationTest` task. Offline dependencies come from
+  the read-only cache in the table above: the install command warms a
+  throwaway Gradle user home with a no-match test run (resolving every
+  plugin and dependency without running a test) and copies its
+  `modules-2` into `/opt/gradle-ro-cache`, which the preset points
+  `GRADLE_RO_DEP_CACHE` at — that variable names the directory
+  *containing* `modules-2`. `GRADLE_USER_HOME` itself is still written
+  to (locks, caches) even offline, so the preset puts it under `/tmp`;
+  a cache miss fails loudly instead of reaching for the network. The
+  preset runs the base image's `gradle`, pinned to the candidate's
+  era, not `./gradlew`: the wrapper would need its distribution
+  already in the image to run offline. Warm the whole build, not just
+  the graded project, for the same reason as Maven.
 - **Rust** (`cargo test`, text output parsed and count-checked):
   `{files}` translates to `--manifest-path` for the suites' crate plus
   target selectors (`--test <stem>` for integration suites, `--lib`
@@ -263,17 +292,19 @@ the actual task-authoring work, and the part that must stay private:
   (`--runner`, else `ORL_RUNNER` / `ORL_RUNNER_COMMAND` /
   `ORL_RUNNER_ENV`, or `Target(runner=...)` in code); with none set,
   the preset is guessed from the suites — all-Python pytest, all-Go
-  `go`, all-Java `maven`, all-Rust `cargo`, anything else Vitest — so
-  check it matches your stack (see
+  `go`, all-Java `maven` (Gradle targets select `--runner gradle`
+  explicitly), all-Rust `cargo`, anything else Vitest — so check it
+  matches your stack (see
   [`VALIDATION-MATRIX.md`](VALIDATION-MATRIX.md)). Name the tests the way
   your runner reports them: Vitest full names (`describe > test`); for
   pytest the nodeid without its file part (`test_plain`,
   `test_param[1]`, `TestThing::test_method`); for Go the test function
   (`TestAdd`, subtests `TestAdd/sub_case`); for Java the method
-  (`adds`, nested classes `Nested::adds`); for Rust the function
+  (`adds`, nested classes `Nested::adds`; Gradle's XML writes
+  `adds()`, which the verifier normalizes); for Rust the function
   (`api_adds`, unit tests by module path inside the file,
   `tests::adds`). The verifier reads Vitest JSON, JUnit XML (pytest,
-  Surefire, gotestsum, cargo-nextest), `go test -json` events, and
+  Surefire, Gradle, gotestsum, cargo-nextest), `go test -json` events, and
   Cargo's text output; a reported testcase it cannot map back to a
   suite file fails grading loudly instead of being dropped. The
   runner's `driver` entry names the throwaway test file probes run

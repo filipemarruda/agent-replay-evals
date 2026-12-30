@@ -451,3 +451,17 @@ def test_is_source_scopes_a_root_glob_to_the_top_level():
     # Build files are never sources, even under a bare '*' (#38).
     for name in ("go.mod", "package.json", "pom.xml", "Cargo.toml", "Makefile"):
         assert not scaffold.is_source(name, ["*"]), name
+
+
+def test_gradle_runner_reaches_expected_json(repo, tmp_path, monkeypatch):
+    # Java suites guess Maven; a Gradle target selects its preset
+    # explicitly, and its translation/report modes reach expected.json.
+    root, commit, parent = repo
+    monkeypatch.setenv("ORL_RUNNER", "gradle")
+    task = scaffold.create("demo-gradle", commit, parent, ["src/*"], root,
+                           tmp_path / "tasks")
+    runner = _expected_runner(task)
+    assert runner["command"][0] == "gradle"
+    assert (runner["files"], runner["report"], runner["driver"]) == \
+        ("gradle-classes", "gradle", "OrlProbeDriverTest.java")
+    assert runner["env"]["GRADLE_RO_DEP_CACHE"] == "/opt/gradle-ro-cache"

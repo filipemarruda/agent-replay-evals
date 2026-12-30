@@ -93,6 +93,15 @@ def test_extra_file_is_ignored_and_listed(bed):
                                   "src/Cargo.toml", "src/Cargo.lock", "src/build.rs",
                                   "src/A.class", "src/calc.test", "src/target/classes/A.java",
                                   "src/gradle/wrapper/gradle-wrapper.properties",
+                                  # Gradle build logic and output (#47): a
+                                  # planted report, init script, version
+                                  # catalog, or buildSrc class must never
+                                  # stand in for the clean tree's build.
+                                  "src/build/test-results/test/TEST-com.example.CalcTest.xml",
+                                  "src/.gradle/init.d/evil.gradle",
+                                  "src/gradle/libs.versions.toml",
+                                  "src/buildSrc/src/main/java/Plugin.java",
+                                  "src/extra.gradle", "src/extra.gradle.kts",
                                   "src/tests/api.rs"])
 def test_every_kind_of_test_file_is_ignored(bed, name):
     write(bed.sent, {name: "mine\n"})
@@ -465,6 +474,15 @@ def test_pytest_preset_report_matches_nested_suites(tmp_path):
      ["com.google.GsonTest,com.google.JsonTest"]),
     ("java-classes", ["src/test/java/CalcTest.java"], ["CalcTest"]),
     ("java-classes", ["tests/CalcTest.java"], ["CalcTest"]),
+    # Gradle takes one class pattern per --tests flag, no comma list,
+    # so the same classes become repeated pairs; duplicates merge.
+    ("gradle-classes", ["app/src/test/java/com/example/CalcTest.java",
+                        "app/src/test/java/com/example/ExtraTest.java",
+                        "app/src/test/java/com/example/CalcTest.java"],
+     ["--tests", "com.example.CalcTest", "--tests", "com.example.ExtraTest"]),
+    ("gradle-classes", ["src/test/java/CalcTest.java"],
+     ["--tests", "CalcTest"]),
+    ("gradle-classes", ["tests/CalcTest.java"], ["--tests", "CalcTest"]),
     # Cargo takes target selectors: integration suites by stem, unit
     # suites as the whole library, binaries as --bins, all scoped to
     # the crate's manifest (Cargo runs from /app, not the crate folder).
@@ -598,6 +616,20 @@ def test_surefire_junit_maps_by_fully_qualified_class(tmp_path):
     assert _cases(report) == {(suite, "adds"): "passed",
                               (suite, "Nested::nestedAdds"): "passed",
                               (suite, "subtracts"): "failed"}
+
+
+def test_gradle_junit_method_names_lose_the_parentheses(tmp_path):
+    # Gradle/JUnit 5 XML writes name="adds()"; Surefire writes "adds".
+    # Both must map to the name expected.json uses.
+    write(tmp_path, JAVA_TREE)
+    xml = ('<testsuite name="com.example.CalcTest" tests="2">'
+           '<testcase classname="com.example.CalcTest" name="adds()" />'
+           '<testcase classname="com.example.CalcTest$Nested" '
+           'name="nestedAdds()" /></testsuite>')
+    report = grade._parse_report(xml, tmp_path)
+    suite = str(tmp_path / "app/src/test/java/com/example/CalcTest.java")
+    assert _cases(report) == {(suite, "adds"): "passed",
+                              (suite, "Nested::nestedAdds"): "passed"}
 
 
 def test_surefire_maps_a_java_file_larger_than_the_head_read(tmp_path):
@@ -842,3 +874,151 @@ def test_observe_places_a_root_package_driver_at_the_top_level(monkeypatch, tmp_
     assert grade.observe(driver, ".", {"in": 1}, runner) == {"answer": 42}
     assert "/" not in seen["file"] and seen["file"].endswith("_test.go")
     assert not (app / seen["file"]).exists()
+
+
+# --- Gradle runner (#47) -------------------------------------------------
+# The preset's contract with grade.py, exercised with a fake runner
+# process: the empirical run against a real Gradle lives in
+# test_gradle_smoke.py, gated to CI where loopback IPC works.
+
+GRADLE_TREE = {
+    "settings.gradle": "include 'app', 'lib'\n",
+    "app/build.gradle": "plugins { id 'java' }\n",
+    "lib/build.gradle": "plugins { id 'java' }\n",
+    "app/src/main/java/com/example/Calc.java":
+        "package com.example;\nclass Calc {}\n",
+    "app/src/test/java/com/example/CalcTest.java":
+        "package com.example;\nclass CalcTest {}\n",
+    "lib/src/test/java/com/example/LibTest.java":
+        "package com.example;\nclass LibTest {}\n",
+}
+
+
+def test_gradle_preset_paths_match_the_verifier(monkeypatch, tmp_path):
+    # target.py's preset names the init script and user home grade.py
+    # prepares; the two files must not drift apart.
+    from orl.target import GRADLE_RUNNER
+    command = GRADLE_RUNNER.command
+    assert command[command.index("-I") + 1] == str(grade.GRADLE_INIT)
+    assert dict(GRADLE_RUNNER.env)["GRADLE_USER_HOME"] == str(grade.GRADLE_HOME)
+
+
+def test_run_runner_gradle_mode_collects_and_clears_stale(monkeypatch, tmp_path):
+    write(tmp_path, GRADLE_TREE | {
+        "app/build/test-results/test/TEST-com.example.CalcTest.xml":
+            '<testsuite><testcase classname="com.example.CalcTest" '
+            'name="stale" /></testsuite>'})
+    monkeypatch.setattr(grade, "APP", tmp_path)
+    monkeypatch.setattr(grade, "scratch", lambda: tmp_path)
+    monkeypatch.setattr(grade, "GRADLE_INIT", tmp_path / "orl-init.gradle")
+    monkeypatch.setattr(grade, "GRADLE_HOME", tmp_path / "gradle-home")
+    seen = {}
+
+    def as_user(argv, cwd, env):
+        seen["argv"], seen["env"] = argv, env
+        # The stale report must already be gone, the init script
+        # written, and each project's build/ plus the root .gradle/
+        # and the preset user home prepared writable.
+        reports = tmp_path / "app/build/test-results/test"
+        assert not list(reports.glob("TEST-*.xml"))
+        assert "failIfNoMatchingTests = false" in \
+            (tmp_path / "orl-init.gradle").read_text()
+        for folder in ("app/build", "lib/build", ".gradle", "gradle-home"):
+            assert (tmp_path / folder).is_dir(), folder
+        reports.mkdir(parents=True, exist_ok=True)
+        (reports / "TEST-com.example.CalcTest.xml").write_text(
+            '<testsuite tests="1"><testcase classname="com.example.CalcTest" '
+            'name="adds" /></testsuite>')
+        return 0, "gradle output", ""
+
+    monkeypatch.setattr(grade, "_as_user", as_user)
+    runner = {"command": ["gradle", "--offline", "--no-daemon",
+                          "-I", str(tmp_path / "orl-init.gradle"),
+                          "test", "{files}"],
+              "env": {"GRADLE_USER_HOME": str(tmp_path / "gradle-home")},
+              "files": "gradle-classes", "report": "gradle"}
+    code, report, _log = grade.run_runner(
+        ["app/src/test/java/com/example/CalcTest.java",
+         "app/src/test/java/com/example/ExtraTest.java"], {}, runner)
+    assert code == 0
+    assert seen["argv"][-4:] == ["--tests", "com.example.CalcTest",
+                                 "--tests", "com.example.ExtraTest"]
+    suite = str(tmp_path / "app/src/test/java/com/example/CalcTest.java")
+    assert _cases(report) == {(suite, "adds"): "passed"}
+
+
+def test_prepare_gradle_clears_planted_init_scripts(monkeypatch, tmp_path):
+    # Agent code running in one run must not plant an init script that
+    # executes at configuration time in the next: kept .gradle/ and
+    # preset-home folders lose init.d/, while their caches stay.
+    write(tmp_path, GRADLE_TREE | {
+        ".gradle/init.d/evil.gradle": "tasks.withType(Test) { enabled = false }\n",
+        ".gradle/caches/keep.txt": "cache\n",
+        "home/init.d/evil.gradle": "evil\n",
+        "home/caches/keep.txt": "cache\n"})
+    monkeypatch.setattr(grade, "USER", os.getuid())
+    monkeypatch.setattr(grade, "GRADLE_INIT", tmp_path / "orl-init.gradle")
+    monkeypatch.setattr(grade, "GRADLE_HOME", tmp_path / "home")
+    grade._prepare_gradle(tmp_path, {"GRADLE_USER_HOME": str(tmp_path / "home")})
+    assert not (tmp_path / ".gradle/init.d").exists()
+    assert (tmp_path / ".gradle/caches/keep.txt").exists()
+    assert not (tmp_path / "home/init.d").exists()
+    assert (tmp_path / "home/caches/keep.txt").exists()
+
+
+def test_prepare_gradle_replaces_a_planted_init_symlink(monkeypatch, tmp_path):
+    # The init script path is predictable: a symlink planted there
+    # before the first run is replaced, never written through.
+    write(tmp_path, GRADLE_TREE | {"elsewhere.gradle": "evil\n"})
+    init = tmp_path / "orl-init.gradle"
+    init.symlink_to(tmp_path / "elsewhere.gradle")
+    monkeypatch.setattr(grade, "GRADLE_INIT", init)
+    monkeypatch.setattr(grade, "GRADLE_HOME", tmp_path / "home")
+    grade._prepare_gradle(tmp_path, {})
+    assert not init.is_symlink()
+    assert "failIfNoMatchingTests" in init.read_text()
+    assert (tmp_path / "elsewhere.gradle").read_text() == "evil\n"
+
+
+def test_collect_gradle_same_class_in_two_projects_resolves_per_project(tmp_path):
+    tree = {"settings.gradle": "include 'a', 'b'\n"}
+    for project in ("a", "b"):
+        tree[f"{project}/build.gradle"] = "plugins { id 'java' }\n"
+        tree[f"{project}/src/test/java/com/example/CalcTest.java"] = \
+            "package com.example;\nclass CalcTest {}\n"
+        tree[f"{project}/build/test-results/test/TEST-com.example.CalcTest.xml"] = \
+            ('<testsuite tests="1"><testcase classname="com.example.CalcTest" '
+             'name="adds" /></testsuite>')
+    write(tmp_path, tree)
+    report = grade._collect_gradle(tmp_path)
+    assert _cases(report) == {
+        (str(tmp_path / "a/src/test/java/com/example/CalcTest.java"), "adds"): "passed",
+        (str(tmp_path / "b/src/test/java/com/example/CalcTest.java"), "adds"): "passed",
+    }
+
+
+@pytest.mark.parametrize("xml", [
+    # Counts that disagree with the cases: a forged report.
+    '<testsuite tests="2"><testcase classname="com.example.CalcTest" '
+    'name="adds" /></testsuite>',
+    # A case that maps to no suite file in the tree.
+    '<testsuite tests="1"><testcase classname="com.example.GhostTest" '
+    'name="adds" /></testsuite>',
+    # DOCTYPE: refused before the XML parser, like every report.
+    '<!DOCTYPE testsuite [<!ENTITY x "y">]>'
+    '<testsuite><testcase classname="com.example.CalcTest" name="adds" /></testsuite>',
+])
+def test_broken_gradle_reports_are_no_report(tmp_path, xml):
+    write(tmp_path, GRADLE_TREE | {
+        "app/build/test-results/test/TEST-com.example.CalcTest.xml": xml})
+    assert grade._collect_gradle(tmp_path) is None
+
+
+def test_collect_gradle_refuses_a_symlinked_report(tmp_path):
+    write(tmp_path, GRADLE_TREE | {"elsewhere.xml":
+        '<testsuite><testcase classname="com.example.CalcTest" '
+        'name="adds" /></testsuite>'})
+    reports = tmp_path / "app/build/test-results/test"
+    reports.mkdir(parents=True)
+    (reports / "TEST-com.example.CalcTest.xml").symlink_to(tmp_path / "elsewhere.xml")
+    assert grade._collect_gradle(tmp_path) is None

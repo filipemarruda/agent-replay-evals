@@ -19,12 +19,14 @@ class Runner:
     verifier has nothing to judge. `files` says how the verifier translates
     suite paths before expanding: raw `paths` (Vitest, pytest), the packages
     containing them (`go-packages`), the test class names they declare
-    (`java-classes`, one comma-joined `-Dtest=` value), or Cargo target
-    selectors (`cargo-targets`). `report` says where the verifier reads the
+    (`java-classes`, one comma-joined `-Dtest=` value), repeated Gradle
+    `--tests` pairs (`gradle-classes`), or Cargo target selectors
+    (`cargo-targets`). `report` says where the verifier reads the
     results back from: the `{report}` file the command writes (required in
     the command for this mode; Vitest JSON or JUnit XML), the command's
-    stdout (`stdout`: `go test -json` events or Cargo's text output), or
-    Surefire's per-class XML under each module's `target/` (`surefire`).
+    stdout (`stdout`: `go test -json` events or Cargo's text output),
+    Surefire's per-class XML under each module's `target/` (`surefire`),
+    or Gradle's per-class XML under each project's `build/` (`gradle`).
     See `pipeline/verifier/grade.py`. `driver` names the throwaway test
     file a probe runs through this runner, so it must match what the runner
     collects; `{id}` expands to a random hex string, and only a runner
@@ -41,16 +43,16 @@ class Runner:
     report: str = "file"
 
     def __post_init__(self) -> None:
-        if self.files not in ("paths", "go-packages", "java-classes", "cargo-targets"):
+        if self.files not in ("paths", "go-packages", "java-classes", "gradle-classes", "cargo-targets"):
             raise ValueError(f"unknown runner files translation: {self.files!r}")
-        if self.report not in ("file", "stdout", "surefire"):
+        if self.report not in ("file", "stdout", "surefire", "gradle"):
             raise ValueError(f"unknown runner report mode: {self.report!r}")
         if not any("{files}" in arg for arg in self.command):
             raise ValueError("runner command needs a {files} placeholder: "
                              f"{' '.join(self.command)!r}")
         if self.report == "file" and not any("{report}" in arg for arg in self.command):
             raise ValueError("runner command needs a {report} placeholder "
-                             "(or a stdout/surefire report mode): "
+                             "(or a stdout/surefire/gradle report mode): "
                              f"{' '.join(self.command)!r}")
         if not self.driver or "/" in self.driver:
             raise ValueError(f"runner driver must be a plain file name: {self.driver!r}")
@@ -117,6 +119,39 @@ MAVEN_RUNNER = Runner(
     files="java-classes",
     report="surefire")
 
+# Gradle takes one class pattern per --tests flag (no comma list), and
+# writes one JUnit XML per class under each project's
+# build/test-results/test/ — so the verifier translates {files} to
+# repeated --tests pairs, clears stale reports, makes each project's
+# build/ (and the root .gradle/) writable by its nobody user, and
+# collects the XML itself, like Surefire. A multi-project build applies
+# the --tests filter to every project's test task, and a project with
+# no matching test fails the build; there is no CLI flag for that, so
+# the preset passes an init script the verifier writes before each run
+# (grade.py's GRADLE_INIT, failIfNoMatchingTests=false — the equivalent
+# of Maven's -Dsurefire.failIfNoSpecifiedTests=false; a class found in
+# no project still yields no report cases, which fails grading). A
+# custom command layered on this preset must keep the -I flag, and the
+# preset command only runs through the verifier, which writes that
+# file. --offline: dependencies come from the read-only cache the image
+# build warmed (the QUICKSTART pattern copies modules-2 into
+# /opt/gradle-ro-cache, world-readable; GRADLE_RO_DEP_CACHE points at
+# the directory containing modules-2), never the network, and a cache
+# miss fails loudly. GRADLE_USER_HOME is still written to (locks,
+# caches, the single-use daemon's registry) even offline, so it lives
+# under /tmp where the nobody user can write; --no-daemon keeps no
+# daemon alive between runs for the verifier's leftover sweep to kill.
+# The driver name is fixed, like Maven's: a Java public class must
+# match its file name.
+GRADLE_RUNNER = Runner(
+    command=("gradle", "--offline", "--no-daemon", "--console=plain",
+             "-I", "/tmp/orl-gradle-init.gradle", "test", "{files}"),
+    env=(("GRADLE_USER_HOME", "/tmp/orl-gradle-home"),
+         ("GRADLE_RO_DEP_CACHE", "/opt/gradle-ro-cache")),
+    driver="OrlProbeDriverTest.java",
+    files="gradle-classes",
+    report="gradle")
+
 # Cargo takes target selectors, not files: an integration suite
 # tests/foo_test.rs becomes --test foo_test, a unit suite under src/
 # becomes --lib (the whole library's unit tests, like Go's package
@@ -140,7 +175,7 @@ CARGO_RUNNER = Runner(
     report="stdout")
 
 RUNNERS = {"vitest": VITEST_RUNNER, "pytest": PYTEST_RUNNER, "go": GO_RUNNER,
-           "maven": MAVEN_RUNNER, "cargo": CARGO_RUNNER}
+           "maven": MAVEN_RUNNER, "gradle": GRADLE_RUNNER, "cargo": CARGO_RUNNER}
 
 
 def _runner_from_env(preset: str | None = None) -> Runner | None:
@@ -201,16 +236,19 @@ class Target:
     artifact_excludes: tuple[str, ...] = (
         ".git", "node_modules", "__pycache__", "*.test.*", "*.spec.*", "test_*.py", "*_test.py",
         "*_test.go", "*_test.rs", "*/tests/*.rs", "Test*.java", "*/Test*.java", "*Test.java", "*Tests.java", "*TestCase.java",
-        "*.class", "*.test", "target", "*/target")
+        "*.class", "*.test", "target", "*/target", "build", "*/build",
+        ".gradle", "*/.gradle")
     # None: guess from the scaffolded suites (see runner_for).
     runner: Runner | None = None
 
     def runner_for(self, suites: list[str]) -> Runner:
         """The configured runner, or a guess from the suites' stack.
 
-        All-Python suites get pytest, all-Go the go preset, all-Java Maven,
-        all-Rust Cargo; anything mixed or unknown keeps the historical
-        Vitest default, so configure those targets explicitly.
+        All-Python suites get pytest, all-Go the go preset, all-Java Maven
+        (a Gradle target sets ORL_RUNNER=gradle explicitly: the suites
+        alone cannot tell the two Java build tools apart), all-Rust
+        Cargo; anything mixed or unknown keeps the historical Vitest
+        default, so configure those targets explicitly.
         """
         if self.runner is not None:
             return self.runner

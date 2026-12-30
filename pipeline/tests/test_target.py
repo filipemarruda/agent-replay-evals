@@ -1,6 +1,7 @@
 import pytest
 
-from orl.target import (CARGO_RUNNER, GO_RUNNER, MAVEN_RUNNER, ORCA, PYTEST_RUNNER,
+from orl.target import (CARGO_RUNNER, GO_RUNNER, GRADLE_RUNNER, MAVEN_RUNNER, ORCA,
+                        PYTEST_RUNNER,
                         RUNNERS, VITEST_RUNNER, Runner, Target)
 
 RUNNER_VARS = ("ORL_RUNNER", "ORL_RUNNER_COMMAND", "ORL_RUNNER_ENV")
@@ -168,6 +169,7 @@ def test_runner_guess_covers_the_compiled_stacks():
 
 
 @pytest.mark.parametrize("name,preset", [("go", GO_RUNNER), ("maven", MAVEN_RUNNER),
+                                         ("gradle", GRADLE_RUNNER),
                                          ("cargo", CARGO_RUNNER), ("Go", GO_RUNNER)])
 def test_orl_runner_picks_the_compiled_presets(monkeypatch, name, preset):
     monkeypatch.setenv("ORL_RUNNER", name)
@@ -179,12 +181,15 @@ def test_compiled_presets_translate_files_and_read_reports_their_way():
     # writes a {report} file: the modes are the contract with grade.py.
     assert (GO_RUNNER.files, GO_RUNNER.report) == ("go-packages", "stdout")
     assert (MAVEN_RUNNER.files, MAVEN_RUNNER.report) == ("java-classes", "surefire")
+    assert (GRADLE_RUNNER.files, GRADLE_RUNNER.report) == ("gradle-classes", "gradle")
     assert (CARGO_RUNNER.files, CARGO_RUNNER.report) == ("cargo-targets", "stdout")
-    for runner in (GO_RUNNER, MAVEN_RUNNER, CARGO_RUNNER):
+    for runner in (GO_RUNNER, MAVEN_RUNNER, GRADLE_RUNNER, CARGO_RUNNER):
         assert any("{files}" in arg for arg in runner.command)
         assert not any("{report}" in arg for arg in runner.command)
     assert GO_RUNNER.command[:3] == ("go", "test", "-json")
     assert "-Dtest={files}" in MAVEN_RUNNER.command
+    # Gradle's --tests pairs come from {files} translation, after `test`.
+    assert GRADLE_RUNNER.command[-2:] == ("test", "{files}")
     assert CARGO_RUNNER.command[:2] == ("cargo", "test")
 
 
@@ -196,10 +201,20 @@ def test_compiled_presets_are_offline_and_name_collectable_drivers():
     assert dict(GO_RUNNER.env)["GOMODCACHE"] == "/opt/gomodcache"
     assert "-o" in MAVEN_RUNNER.command
     assert "-Dmaven.repo.local=/opt/m2" in MAVEN_RUNNER.command
+    assert "--offline" in GRADLE_RUNNER.command
+    assert "--no-daemon" in GRADLE_RUNNER.command
+    # The init script the verifier writes (multi-project --tests), the
+    # writable user home, and the read-only cache the image warmed.
+    assert GRADLE_RUNNER.command[GRADLE_RUNNER.command.index("-I") + 1] == \
+        "/tmp/orl-gradle-init.gradle"
+    assert dict(GRADLE_RUNNER.env) == {
+        "GRADLE_USER_HOME": "/tmp/orl-gradle-home",
+        "GRADLE_RO_DEP_CACHE": "/opt/gradle-ro-cache"}
     assert "--offline" in CARGO_RUNNER.command
     assert dict(CARGO_RUNNER.env)["CARGO_HOME"] == "/opt/cargo"
     assert GO_RUNNER.driver == "probe_{id}_test.go"
     assert MAVEN_RUNNER.driver == "OrlProbeDriverTest.java"
+    assert GRADLE_RUNNER.driver == "OrlProbeDriverTest.java"
     assert CARGO_RUNNER.driver == "orl_probe_{id}_test.rs"
 
 
@@ -213,6 +228,8 @@ def test_unknown_files_or_report_mode_is_refused():
 def test_a_stdout_or_surefire_runner_needs_no_report_placeholder():
     assert Runner(command=("go", "test", "-json", "{files}"),
                   files="go-packages", report="stdout")
+    assert Runner(command=("gradle", "test", "{files}"),
+                  files="gradle-classes", report="gradle")
     with pytest.raises(ValueError, match=r"\{report\}"):
         Runner(command=("go", "test", "{files}"), files="go-packages")
 
@@ -237,11 +254,26 @@ def test_runner_env_replacement_keeps_the_preset_modes(monkeypatch):
 
 
 def test_every_preset_is_selectable_by_name():
-    assert set(RUNNERS) == {"vitest", "pytest", "go", "maven", "cargo"}
+    assert set(RUNNERS) == {"vitest", "pytest", "go", "maven", "gradle", "cargo"}
 
 
 def test_artifact_excludes_cover_build_output():
     # A planted .class or Go test binary in the submission artifact must
     # never reach the verifier as if it were source.
-    for pattern in ("*.class", "*.test", "target", "*/target", "*/tests/*.rs"):
+    for pattern in ("*.class", "*.test", "target", "*/target", "build", "*/build",
+                    ".gradle", "*/.gradle", "*/tests/*.rs"):
         assert pattern in Target().artifact_excludes
+
+
+def test_custom_command_keeps_the_gradle_modes(monkeypatch):
+    # A wrapped gradle command (the wrapper script, extra flags) still
+    # translates {files} to --tests pairs and collects build/ XML; it
+    # must keep the -I init script for multi-project builds.
+    monkeypatch.setenv("ORL_RUNNER", "gradle")
+    monkeypatch.setenv(
+        "ORL_RUNNER_COMMAND",
+        "./gradlew --offline --no-daemon -I /tmp/orl-gradle-init.gradle test {files}")
+    runner = Target.from_env().runner
+    assert (runner.files, runner.report, runner.driver) == \
+        ("gradle-classes", "gradle", "OrlProbeDriverTest.java")
+    assert runner.env == GRADLE_RUNNER.env

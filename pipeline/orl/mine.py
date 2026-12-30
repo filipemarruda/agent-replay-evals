@@ -138,7 +138,10 @@ def select(log: str, path_filter: re.Pattern = RUNNABLE, test_pattern: re.Patter
                 kind, pull_request = _kind_and_pull_request(match)
                 found.append(Candidate(commit, kind, pull_request, subject, sources, tests))
 
-    for line in log.splitlines():
+    # LF only: splitlines() also breaks at U+2028 and friends, which
+    # can occur inside a commit subject and forge a commit boundary.
+    for line in log.split("\n"):
+        line = line[:-1] if line.endswith("\r") else line
         if _COMMIT_LINE.match(line):
             flush()
             commit, subject = line.split("\t", 1)

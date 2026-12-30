@@ -357,7 +357,12 @@ def _show_many(repo: Path, commit: str, files: list[str]) -> dict[str, bytes]:
         return {}
     request = b"\0".join(f"{commit}:{f}".encode() for f in files) + b"\0"
     result = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch", "-z"],
-                            input=request, capture_output=True, check=True)
+                            input=request, capture_output=True)
+    if result.returncode != 0:
+        # NUL-terminated batch input needs Git >= 2.38; the documented
+        # prerequisite has no minimum version, so older Git keeps the
+        # previous per-file reads (slower, same bytes).
+        return {f: _git(repo, "show", f"{commit}:{f}") for f in files}
     out, contents, at = result.stdout, {}, 0
     for file in files:
         # Slice only the header: partition on out[at:] would copy all

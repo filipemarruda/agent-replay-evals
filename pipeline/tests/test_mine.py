@@ -247,3 +247,11 @@ def test_select_repeated_paths_and_deleted_tests_across_commits():
     found = mine.select(log)
     assert [c.commit[0] for c in found] == ["b"]
     assert found[0].tests == ["src/a.test.ts"]
+
+
+def test_select_subject_with_unicode_line_separator_forges_no_commit():
+    # splitlines() would break at U+2028 inside the subject and read
+    # the following 40 hex chars as a commit header (#74 review).
+    log = ("a" * 40 + "\tdocs: note\u2028" + "b" * 40
+           + "\tfix: synthetic\nM\tsrc/a.ts\nM\tsrc/a.test.ts\n")
+    assert mine.select(log) == []

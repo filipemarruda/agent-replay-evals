@@ -523,3 +523,16 @@ def test_show_many_reads_every_suite_in_one_git_process(repo, tmp_path):
     for name in files:
         assert contents[name] == b"\x00\xff" + name.encode()
     assert scaffold._show_many(root, head, []) == {}
+
+
+def test_any_glob_alternation_equals_the_fnmatch_loop():
+    import fnmatch
+    patterns = ("*.test.*", "*/test_*.py", "test_*.py", "*_test.go",
+                "Test*.java", "*/tests/*.rs", "package.json", "*/package.json")
+    names = ["src/a.test.ts", "tests/test_a.py", "test_a.py", "a/b_test.go",
+             "TestFoo.java", "x/TestFoo.java", "crate/tests/it.rs",
+             "package.json", "src/package.json", "src/normal.py", "weird[1].py"]
+    for name in names:
+        expected = any(fnmatch.fnmatchcase(name, p) for p in patterns)
+        assert scaffold._any_glob(name, patterns) == expected, name
+    assert scaffold._any_glob("anything", ()) is False

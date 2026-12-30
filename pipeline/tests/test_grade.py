@@ -1143,3 +1143,13 @@ def test_junit_python_module_lookup_takes_the_longest_prefix(tmp_path):
     assert report is not None
     [result] = report["testResults"]
     assert result["name"].endswith("pkg/mod/sub.py")
+
+
+def test_junit_python_module_with_dollar_in_filename(tmp_path):
+    # The Java "$" normalization must not leak into the Python lookup.
+    write(tmp_path, {"test_money$usd.py": ""})
+    xml = ('<testsuite tests="1" failures="0" errors="0" skipped="0">'
+           '<testcase classname="test_money$usd" name="test_x"/></testsuite>')
+    report = grade._parse_report(xml, tmp_path)
+    assert report is not None
+    assert report["testResults"][0]["name"].endswith("test_money$usd.py")

@@ -783,9 +783,12 @@ def _junit_case(case: ET.Element, app: Path, index: dict,
     # probing prefixes longest-first is the same longest match the
     # scan over every module found, without O(cases x modules) — a
     # 20k-case report over a 5k-module tree took 17s that way.
-    path = next((index["python"][".".join(parts[:length])]
-                 for length in range(len(parts), 0, -1)
-                 if ".".join(parts[:length]) in index["python"]), None)
+    # Raw classname, not the Java-normalized parts: a module file may
+    # legitimately contain a "$" (test_money$usd.py).
+    raw_parts = classname.split(".") if classname else []
+    path = next((index["python"][".".join(raw_parts[:length])]
+                 for length in range(len(raw_parts), 0, -1)
+                 if ".".join(raw_parts[:length]) in index["python"]), None)
     if path is not None:
         relative = str(path.relative_to(app)) if path.is_relative_to(app) else None
         return str(path), _junit_name(case, relative)

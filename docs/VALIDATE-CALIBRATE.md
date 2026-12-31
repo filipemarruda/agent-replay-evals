@@ -676,9 +676,13 @@ looks like it holds a secret.
 `orl status` renders the saved evidence as one page: per task, the
 nop/oracle/alternative gates, attacks blocked, calibration passes and
 band, run counts, median trial time, phase-segment medians and
-recorded cost. A **Running now** section shows the trials executing
-at this moment — task (anonymized with the same labels), agent vs
-verifier phase, elapsed time, and the variant when it can be known —
+recorded cost. Labels say what the agent's task actually is, not the
+internal mechanism: a **Running now** section leads each trial
+executing at this moment with what is being attempted about the
+task's problem ("Agent trying to fix: …", "Cheat attempt on …: trying
+to fool the verifier — it must be rejected", "Correct fix being
+checked on … — it must pass"), with task, variant, agent-vs-verifier
+phase and elapsed time subordinate —
 detected from Harbor's trial containers via the Docker CLI on the
 same machine, enriched by the bench's job units; without Docker it
 degrades to an honest "unavailable" and shows evidence only
@@ -687,9 +691,11 @@ seconds from `/status.json`, in place, with an "updated Xs ago"
 indicator. Cost is labeled as what it is: a historical total across
 all recorded evidence, split into prepaid charged vs nominal
 subscription-paid, with the last 24h shown separately — not the
-current round's spend. Variants are labeled in plain language
-(correct solution, do-nothing baseline, anti-cheat attack the
-verifier must reject). The code is public, the data is local:
+current round's spend. The same plain language runs through the
+whole first screen — proven fair tests, leaving it broken fails,
+cheats caught, sometimes fixed — with specific detail on expand.
+Anonymized mode shows neither title nor problem, only the generic
+intent ("Correct fix being checked on this task — it must pass"). The code is public, the data is local:
 serving binds only private addresses, so the local panel is detailed
 by default — real task names, and with `--tasks DIR` the real title,
 symptom/expected sections, what the verifier checks (suite files and

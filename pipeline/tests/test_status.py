@@ -85,7 +85,7 @@ def test_server_serves_aggregates_read_only(tmp_path):
     try:
         port = server.server_address[1]
         page = urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5).read().decode()
-        assert "secret-task-name" not in page and "sometimes solved" in page
+        assert "secret-task-name" not in page and "sometimes fixed" in page
         data = json.loads(urllib.request.urlopen(
             f"http://127.0.0.1:{port}/status.json", timeout=5).read())
         assert data["totals"]["runs"] == 7
@@ -111,17 +111,17 @@ def test_html_file_and_cli(tmp_path, capsys):
 
 def test_verdict_first_details_on_demand():
     summary = status.summarize(battery())
-    assert "pass every safety check" in summary["verdict"]
+    assert "proven fair tests" in summary["verdict"]
     assert "signal, not a ranking" in summary["verdict"]
     assert summary["state"].startswith("idle")
     assert len(summary["recent_runs"]) == 7
     assert all(r["task"].startswith("Task ") for r in summary["recent_runs"])
     page = status.render_html(summary)
     assert page.index("Verdict") < page.index("Task A")
-    assert "<details" in page and "validate-oracle" in page
+    assert "<details" in page and "the real fix — must pass" in page
     uncalibrated = status.summarize([run(), run(phase="validate-oracle", reward=1.0),
                                      run(phase="validate-alternative", reward=1.0)])
-    assert "how hard they are is still unproven" in uncalibrated["verdict"]
+    assert "whether agents can is still" in uncalibrated["verdict"]
 
 
 DOCKER_PS = "\n".join(json.dumps(row) for row in [
@@ -171,13 +171,17 @@ def test_live_block_anonymized_with_variant_and_starting():
         {"task": "Task A", "title": None, "description": None,
          "phase": "building/queued", "seconds": 45,
          "variant": "attack skip tests", "variants_in_flight": [],
-         "variant_label": "anti-cheat attack — the verifier must reject it", "detail": None},
+         "variant_label": "anti-cheat attack — the verifier must reject it",
+         "intent": "Cheat attempt on this task: trying to fool the "
+                   "verifier — it must be rejected", "detail": None},
         {"task": "Task B", "title": None, "description": None,
          "phase": "verifier", "seconds": 125,
          "variant": "oracle", "variants_in_flight": [],
-         "variant_label": "correct solution — must pass", "detail": None},
+         "variant_label": "correct solution — must pass",
+         "intent": "Correct fix being checked on this task — it must pass",
+         "detail": None},
     ]
-    assert summary["state"].startswith("running now — 2 trials")
+    assert summary["state"].startswith("running now — 2 attempts")
     page = status.render_html(summary)
     assert "Running now" in page and "secret-task-name" not in page
     assert "2m 05s" in page and "setInterval(refresh, 12000)" in page
@@ -238,9 +242,9 @@ def test_plain_language_variant_labels():
         "jobs": [{"task": "secret-task-name", "variant": "attack skip tests",
                   "seconds": 90}]}
     page = status.render_html(status.summarize(battery(), live=live))
-    assert "anti-cheat attack — the verifier must reject it" in page
+    assert "Cheat attempt on this task: trying to fool the verifier" in page
     assert "being graded" in page
-    assert "do nothing → fail" in page and "cheats rejected" in page
+    assert "leaving it broken → fails" in page and "cheats caught" in page
 
 
 def test_descriptions_are_owner_declared_opt_in(tmp_path):
@@ -263,9 +267,10 @@ def test_descriptions_are_owner_declared_opt_in(tmp_path):
 
 def test_first_screen_plain_language():
     page = status.render_html(status.summarize(battery()))
-    for words in ("pass every safety check", "sometimes solved",
-                  "How hard are they?", "Where trial time goes",
-                  "do nothing → fail", "cheats rejected"):
+    for words in ("proven fair tests", "sometimes fixed",
+                  "Can agents fix them?", "Where each attempt's time goes",
+                  "leaving it broken → fails", "cheats caught",
+                  "problems for agents to fix"):
         assert words in page
     assert "fully gated" not in page and "calibration band" not in page.lower()
 
@@ -305,3 +310,92 @@ def test_local_task_details_from_tasks_dir(tmp_path):
     assert "Saved state is not restored" not in page
     assert "secret-task-name" not in page
     assert status.load_task_details(None) == {}
+
+
+PROBLEM = "a workspace wrongly deleted by a housekeeping routine"
+
+
+@pytest.mark.parametrize("variant,expected", [
+    ("calibration", f"Agent trying to fix: “{PROBLEM}”"),
+    ("attack skip tests",
+     f"Cheat attempt on “{PROBLEM}”: trying to fool the verifier "
+     "— it must be rejected"),
+    ("oracle", f"Correct fix being checked on “{PROBLEM}” — it must pass"),
+    ("nop", f"Do-nothing being checked on “{PROBLEM}” — it must fail"),
+    ("alternative",
+     f"A different legitimate fix being checked on “{PROBLEM}” — it must pass"),
+    (None, f"A trial is running on “{PROBLEM}”"),
+])
+def test_live_intent_names_what_is_being_attempted(variant, expected):
+    assert status.live_intent(variant, PROBLEM) == expected
+
+
+@pytest.mark.parametrize("variant,expected", [
+    ("calibration", "Agent trying to fix this task's problem"),
+    ("attack skip tests",
+     "Cheat attempt on this task: trying to fool the verifier "
+     "— it must be rejected"),
+    ("oracle", "Correct fix being checked on this task — it must pass"),
+    ("nop", "Do-nothing being checked on this task — it must fail"),
+    ("alternative",
+     "A different legitimate fix being checked on this task — it must pass"),
+])
+def test_live_intent_generic_fallback_without_problem(variant, expected):
+    assert status.live_intent(variant, None) == expected
+    assert status.live_intent(None, None, ["nop", "oracle"]).startswith(
+        "2 checks running at once on this task")
+
+
+def _live_one(variant, phase="agent"):
+    return {"available": True,
+            "containers": [{"task": "secret-task-name", "phase": phase,
+                            "seconds": 60}],
+            "jobs": [{"task": "secret-task-name", "variant": variant,
+                      "seconds": 90}]}
+
+
+def test_live_intent_uses_local_title_and_phase_stays_subordinate():
+    details = {"secret-task-name": {
+        "title": "Workspace wrongly deleted by housekeeping",
+        "sections": {}, "suites": [], "attacks": []}}
+    summary = status.summarize(battery(), anonymize=False,
+                               live=_live_one("calibration"),
+                               details=details)
+    entry = summary["live"]["running"][0]
+    assert entry["intent"] == (
+        "Agent trying to fix: “Workspace wrongly deleted by housekeeping”")
+    page = status.render_html(summary)
+    # Intent leads the row; the phase pill is still there, after it.
+    assert page.index("Agent trying to fix") < page.index("agent working")
+
+
+def test_live_intent_anonymized_leaks_neither_title_nor_problem():
+    details = {"secret-task-name": {
+        "title": "Workspace wrongly deleted by housekeeping",
+        "sections": {}, "suites": [], "attacks": []}}
+    summary = status.summarize(
+        battery(), anonymize=True, live=_live_one("oracle", "verifier"),
+        details=details,
+        descriptions={"secret-task-name": {
+            "title": "Workspace wrongly deleted by housekeeping",
+            "description": "Housekeeping deletes the wrong workspace."}})
+    entry = summary["live"]["running"][0]
+    assert entry["intent"] == (
+        "Correct fix being checked on this task — it must pass")
+    assert entry["title"] is None and entry["description"] is None
+    assert entry["detail"] is None
+    page = status.render_html(summary)
+    live_section = page[page.index("Running now"):page.index("problems for")]
+    assert "housekeeping" not in live_section.lower()
+    assert "secret-task-name" not in page
+
+
+def test_recent_attempts_say_what_was_tried():
+    assert status.phase_label("calibrate") == "agent trying to fix it"
+    assert status.phase_label("validate-cheat-skip-tests") == \
+        "cheat attempt — must be caught"
+    summary = status.summarize(battery())
+    labels = {r["phase_label"] for r in summary["recent_runs"]}
+    assert "leaving it broken — must fail" in labels
+    page = status.render_html(summary)
+    assert "What was tried" in page and "validate-nop" not in page

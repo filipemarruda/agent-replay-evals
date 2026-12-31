@@ -164,7 +164,43 @@ def probe_live(known_tasks=()) -> dict:
     return live
 
 
-def _live_summary(live: dict | None, labels: dict, anonymize: bool) -> dict:
+VARIANT_LABELS = {
+    "nop": "do-nothing baseline — must fail",
+    "oracle": "correct solution — must pass",
+    "alternative": "another valid solution — must pass",
+    "calibration": "calibration attempt by an agent",
+}
+
+
+def variant_label(variant: str | None) -> str:
+    """Plain language for an internal variant name; attack specifics
+    stay as the small technical detail next to it."""
+    if not variant:
+        return ""
+    if variant.startswith("attack "):
+        return "anti-cheat attack — the verifier must reject it"
+    return VARIANT_LABELS.get(variant, variant)
+
+
+def _described(descriptions: dict | None, task: str) -> dict:
+    """Owner-declared title/description for a task, or empty.
+
+    Descriptions are never derived from private instructions: the
+    default panel shows none. An owner may pass --descriptions with
+    a local JSON file (task -> "one-liner" or {"title", "description"})
+    declaring what is safe to show; that file lives outside the repo.
+    """
+    entry = (descriptions or {}).get(task)
+    if isinstance(entry, str):
+        return {"title": None, "description": entry}
+    if isinstance(entry, dict):
+        return {"title": entry.get("title"),
+                "description": entry.get("description")}
+    return {"title": None, "description": None}
+
+
+def _live_summary(live: dict | None, labels: dict, anonymize: bool,
+                  descriptions: dict | None = None) -> dict:
     """Anonymized live block for the page/JSON, same labels as the cards."""
     if not live or not live.get("available"):
         return {"available": False, "running": []}
@@ -188,6 +224,7 @@ def _live_summary(live: dict | None, labels: dict, anonymize: bool) -> dict:
         in_flight = variants.get(container["task"], [])
         running.append({
             "task": label(container["task"]),
+            **_described(descriptions, container["task"]),
             "phase": container["phase"],
             "seconds": container.get("seconds"),
             # One job for the task names the variant; several jobs mean
@@ -200,10 +237,16 @@ def _live_summary(live: dict | None, labels: dict, anonymize: bool) -> dict:
     # from the ones already running, so it is not invented as starting.
     for job in live.get("jobs", []):
         if not containers_per_task.get(job["task"]):
-            running.append({"task": label(job["task"]), "phase": "building/queued",
+            running.append({"task": label(job["task"]),
+                            **_described(descriptions, job["task"]),
+                            "phase": "building/queued",
                             "seconds": job.get("seconds"),
                             "variant": job["variant"],
                             "variants_in_flight": []})
+    for entry in running:
+        entry["variant_label"] = variant_label(entry["variant"]) or (
+            "anti-cheat attacks — the verifier must reject them"
+            if entry["variants_in_flight"] else "")
     running.sort(key=lambda entry: (entry["task"], entry["phase"]))
     return {"available": True, "running": running}
 
@@ -269,12 +312,14 @@ def _task(name: str, runs: list[Run]) -> dict:
 
 
 def summarize(runs: list[Run], anonymize: bool = True,
-              live: dict | None = None) -> dict:
+              live: dict | None = None,
+              descriptions: dict | None = None) -> dict:
     """Aggregates only; anonymized labels unless names are asked for."""
     by_task: dict[str, list[Run]] = {}
     for run in runs:
         by_task.setdefault(run.task, []).append(run)
-    tasks = [_task(_label(i) if anonymize else name, by_task[name])
+    tasks = [{**_task(_label(i) if anonymize else name, by_task[name]),
+              **_described(descriptions, name)}
              for i, name in enumerate(sorted(by_task))]
     starts = [t for r in runs if (t := evidence._instant(r.started_at))]
     ends = [t for r in runs if (t := evidence._instant(r.finished_at))]
@@ -286,7 +331,7 @@ def summarize(runs: list[Run], anonymize: bool = True,
     last = max(ends) if ends else None
     age_minutes = ((datetime.now(UTC) - last).total_seconds() / 60
                    if last else None)
-    live_block = _live_summary(live, labels, anonymize)
+    live_block = _live_summary(live, labels, anonymize, descriptions)
     if live_block["running"]:
         count = len(live_block["running"])
         state = f"running now — {count} trial{'s' if count != 1 else ''} executing"
@@ -387,6 +432,10 @@ def _cost_note(cost: dict) -> str:
             "Historical total, not the current round.")
 
 
+PHASE_LABELS = {"verifier": "being graded", "agent": "agent working",
+                "building/queued": "building / queued"}
+
+
 def _live_rows(live: dict) -> str:
     if not live.get("available"):
         return ('<p class="muted">live view unavailable here — no Docker '
@@ -395,14 +444,17 @@ def _live_rows(live: dict) -> str:
         return '<p class="muted">nothing running right now</p>'
     rows = []
     for entry in live["running"]:
-        variant = entry["variant"] or (
-            " · ".join(entry["variants_in_flight"]) + " in flight"
-            if entry["variants_in_flight"] else "")
+        technical = entry["variant"] or " · ".join(entry["variants_in_flight"])
+        title = entry.get("title") or entry["task"]
+        description = entry.get("description") or ""
         rows.append(
-            f'<div class="live-row"><i class="pulse"></i>'
-            f'<b>{html.escape(entry["task"])}</b>'
-            f'<span class="pill">{html.escape(entry["phase"])}</span>'
-            f'<span class="muted">{html.escape(variant)}</span>'
+            f'<div class="live-row"><i class="pulse"></i><div>'
+            f'<b>{html.escape(title)}</b>'
+            f'{" <span class=muted>(" + html.escape(entry["task"]) + ")</span>" if entry.get("title") else ""}'
+            f'{"<div class=muted>" + html.escape(description) + "</div>" if description else ""}'
+            f'<div>{html.escape(entry.get("variant_label") or "")}'
+            f'{" <span class=muted>(" + html.escape(technical) + ")</span>" if technical else ""}</div></div>'
+            f'<span class="pill">{html.escape(PHASE_LABELS.get(entry["phase"], entry["phase"]))}</span>'
             f'<span class="live-age">{_elapsed(entry["seconds"])}</span></div>')
     return "".join(rows)
 
@@ -428,14 +480,15 @@ def render_html(summary: dict) -> str:
         median = task["median_trial_seconds"]
         cards.append(f"""
 <article class="card">
-  <header><h3>{html.escape(task['task'])}</h3>
+  <header><h3>{html.escape(task.get('title') or task['task'])}</h3>
     <span class="pill band-{task['band'].replace(' ', '-')}">{html.escape(task['band'])}</span></header>
+  {f'<p class="muted" style="margin:.35rem 0 0">{html.escape(task["description"])}</p>' if task.get('description') else ''}
   <div class="progress" title="validation progress"><i style="width:{progress}%"></i></div>
   <div class="gates">
-    <div><small>nop = 0</small>{_mark(task['gates']['nop'])}</div>
-    <div><small>oracle = 1</small>{_mark(task['gates']['oracle'])}</div>
-    <div><small>alternative = 1</small>{_mark(task['gates']['alternative'])}</div>
-    <div><small>attacks blocked</small><span class="gate {'ok' if task['attacks_tried'] and task['attacks_blocked'] == task['attacks_tried'] else 'pending'}">{task['attacks_blocked']}/{task['attacks_tried']}</span></div>
+    <div><small>do nothing → fail</small>{_mark(task['gates']['nop'])}</div>
+    <div><small>correct fix → pass</small>{_mark(task['gates']['oracle'])}</div>
+    <div><small>other valid fix → pass</small>{_mark(task['gates']['alternative'])}</div>
+    <div><small>cheats rejected</small><span class="gate {'ok' if task['attacks_tried'] and task['attacks_blocked'] == task['attacks_tried'] else 'pending'}">{task['attacks_blocked']}/{task['attacks_tried']}</span></div>
   </div>
   {calibration}
   <footer><span>{task['runs']} runs</span>
@@ -584,14 +637,16 @@ function card(t) {{
   const progress = Math.round(100 * (done +
     (t.attacks_blocked === t.attacks_tried && t.attacks_tried > 0)) / 4);
   const median = t.median_trial_seconds;
-  return '<article class="card"><header><h3>' + esc(t.task) +
+  return '<article class="card"><header><h3>' + esc(t.title || t.task) +
     '</h3><span class="pill band-' + t.band.replace(/ /g, "-") + '">' + esc(t.band) +
     '</span></header><div class="progress" title="validation progress"><i style="width:' +
-    progress + '%"></i></div><div class="gates">' +
-    "<div><small>nop = 0</small>" + mark(t.gates.nop) + "</div>" +
-    "<div><small>oracle = 1</small>" + mark(t.gates.oracle) + "</div>" +
-    "<div><small>alternative = 1</small>" + mark(t.gates.alternative) + "</div>" +
-    '<div><small>attacks blocked</small><span class="gate ' +
+    progress + '%"></i></div>' +
+    (t.description ? '<p class="muted" style="margin:.35rem 0 0">' + esc(t.description) + "</p>" : "") +
+    '<div class="gates">' +
+    "<div><small>do nothing → fail</small>" + mark(t.gates.nop) + "</div>" +
+    "<div><small>correct fix → pass</small>" + mark(t.gates.oracle) + "</div>" +
+    "<div><small>other valid fix → pass</small>" + mark(t.gates.alternative) + "</div>" +
+    '<div><small>cheats rejected</small><span class="gate ' +
     (t.attacks_tried && t.attacks_blocked === t.attacks_tried ? "ok" : "pending") +
     '">' + t.attacks_blocked + "/" + t.attacks_tried + "</span></div></div>" + cal +
     "<footer><span>" + t.runs + " runs</span><span>" +
@@ -676,8 +731,19 @@ def private_bind(host: str) -> bool:
                     and address in ipaddress.ip_network("100.64.0.0/10")))
 
 
+def load_descriptions(path: Path | None) -> dict:
+    if path is None:
+        return {}
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def make_server(host: str, port: int, evidence_dir: Path,
-                anonymize: bool = True, live: bool = True) -> ThreadingHTTPServer:
+                anonymize: bool = True, live: bool = True,
+                descriptions: Path | None = None) -> ThreadingHTTPServer:
     if not private_bind(host):
         raise ValueError(
             f"refusing to bind {host!r}: the status panel has no auth of its "
@@ -691,7 +757,8 @@ def make_server(host: str, port: int, evidence_dir: Path,
                 return
             runs = evidence.load_all(evidence_dir)
             summary = summarize(runs, anonymize,
-                                probe_live({r.task for r in runs}) if live else None)
+                                probe_live({r.task for r in runs}) if live else None,
+                                load_descriptions(descriptions))
             if self.path == "/status.json":
                 body = (json.dumps(summary, indent=2) + "\n").encode()
                 kind = "application/json"
@@ -728,6 +795,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--named", action="store_true",
                         help="show task names (local use only; default anonymizes)")
+    parser.add_argument("--descriptions", type=Path,
+                        help="local JSON file of owner-declared safe task "
+                             "titles/descriptions (never derived from "
+                             "private instructions; keep outside the repo)")
     parser.add_argument("--no-live", action="store_true",
                         help="skip the live 'running now' probe (Docker/systemctl)")
     args = parser.parse_args(argv)
@@ -735,7 +806,8 @@ def main(argv: list[str] | None = None) -> None:
         runs = evidence.load_all(args.evidence)
         page = render_html(summarize(
             runs, anonymize=not args.named,
-            live=None if args.no_live else probe_live({r.task for r in runs})))
+            live=None if args.no_live else probe_live({r.task for r in runs}),
+            descriptions=load_descriptions(args.descriptions)))
         if args.html:
             args.html.write_text(page)
             print(f"wrote {args.html}")
@@ -744,7 +816,8 @@ def main(argv: list[str] | None = None) -> None:
         return
     try:
         server = make_server(args.host, args.port, args.evidence,
-                             anonymize=not args.named, live=not args.no_live)
+                             anonymize=not args.named, live=not args.no_live,
+                             descriptions=args.descriptions)
     except ValueError as error:
         parser.exit(2, f"orl status: {error}\n")
     print(f"status panel on http://{args.host}:{args.port}/ "

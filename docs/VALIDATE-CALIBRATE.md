@@ -687,7 +687,13 @@ seconds from `/status.json`, in place, with an "updated Xs ago"
 indicator. Cost is labeled as what it is: a historical total across
 all recorded evidence, split into prepaid charged vs nominal
 subscription-paid, with the last 24h shown separately — not the
-current round's spend. It serves **aggregates only** — never an instruction,
+current round's spend. Variants are labeled in plain language
+(correct solution, do-nothing baseline, anti-cheat attack the
+verifier must reject). Task titles/descriptions are **never derived
+from private instructions**: by default there are none, and
+`--descriptions FILE` opts into a local JSON file (task -> one-liner
+or `{"title", "description"}`) where the owner declares generic,
+safe wording — keep that file outside the public repo. It serves **aggregates only** — never an instruction,
 solution, verifier, trajectory or trial file — and task names are
 anonymized (`Task A`, `Task B`, …) unless `--named` is given
 explicitly for local use.

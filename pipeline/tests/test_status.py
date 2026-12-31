@@ -168,10 +168,14 @@ def test_live_block_anonymized_with_variant_and_starting():
                       "seconds": 45}]}
     summary = status.summarize(battery(), live=live)
     assert summary["live"]["running"] == [
-        {"task": "Task A", "phase": "building/queued", "seconds": 45,
-         "variant": "attack skip tests", "variants_in_flight": []},
-        {"task": "Task B", "phase": "verifier", "seconds": 125,
-         "variant": "oracle", "variants_in_flight": []},
+        {"task": "Task A", "title": None, "description": None,
+         "phase": "building/queued", "seconds": 45,
+         "variant": "attack skip tests", "variants_in_flight": [],
+         "variant_label": "anti-cheat attack — the verifier must reject it"},
+        {"task": "Task B", "title": None, "description": None,
+         "phase": "verifier", "seconds": 125,
+         "variant": "oracle", "variants_in_flight": [],
+         "variant_label": "correct solution — must pass"},
     ]
     assert summary["state"].startswith("running now — 2 trials")
     page = status.render_html(summary)
@@ -223,3 +227,35 @@ def test_cost_labeling_splits_prepaid_nominal_and_period():
     assert "nominal (subscription-paid)" in page
     assert "Historical total, not the current round" in page
     assert "recorded cost · all evidence" in page
+
+
+def test_plain_language_variant_labels():
+    assert status.variant_label("oracle") == "correct solution — must pass"
+    assert status.variant_label("nop").startswith("do-nothing baseline")
+    assert "verifier must reject" in status.variant_label("attack skip tests")
+    live = {"available": True, "containers": [
+        {"task": "secret-task-name", "phase": "verifier", "seconds": 60}],
+        "jobs": [{"task": "secret-task-name", "variant": "attack skip tests",
+                  "seconds": 90}]}
+    page = status.render_html(status.summarize(battery(), live=live))
+    assert "anti-cheat attack — the verifier must reject it" in page
+    assert "being graded" in page
+    assert "do nothing → fail" in page and "cheats rejected" in page
+
+
+def test_descriptions_are_owner_declared_opt_in(tmp_path):
+    summary = status.summarize(battery())
+    assert all(t["description"] is None for t in summary["tasks"])
+    described = status.summarize(battery(), descriptions={
+        "secret-task-name": {"title": "Restoring saved state",
+                             "description": "State comes back after an interruption."},
+        "other-task": "A plain one-liner."})
+    by_label = {t["task"]: t for t in described["tasks"]}
+    assert by_label["Task B"]["title"] == "Restoring saved state"
+    assert by_label["Task A"]["description"] == "A plain one-liner."
+    page = status.render_html(described)
+    assert "Restoring saved state" in page and "secret-task-name" not in page
+    path = tmp_path / "descriptions.json"
+    path.write_text('{"secret-task-name": "Safe words."}')
+    assert status.load_descriptions(path) == {"secret-task-name": "Safe words."}
+    assert status.load_descriptions(tmp_path / "missing.json") == {}

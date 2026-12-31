@@ -9,11 +9,11 @@ marked **not measured** rather than estimated silently.
 
 As everywhere in this repository, this is aggregate-only: no task
 names, instructions, solutions, verifiers, or per-task results. The
-second batch's calibration is still pending
+second batch calibrated on 2026-12-31
 ([#31](https://github.com/filipemarruda/agent-replay-evals/issues/31));
-its already-published machine times are included, and its calibration
-row is left explicitly open to be filled in from the aggregate results
-when they exist. Nothing here guesses those numbers.
+its measured calibration cost and wall time are included below, from
+aggregate evidence. Nothing here guesses numbers that were not
+measured.
 
 ## The short version
 
@@ -21,10 +21,10 @@ when they exist. Nothing here guesses those numbers.
 |---|---:|---:|---|
 | Mining + scaffolding (machine) | seconds | seconds to ~6 min | measured, see below |
 | Environment setup + gates (machine) | ~1 min typical; minutes on JVM/cold caches | ~20 min of suite runs (batch 2) | measured |
-| Cold image build + cache warmup (setup, prewarm) | ~5.5 min cold; seconds when cached | ~33 min build/warmup cold (derived: 6 × 5.5), off the attempts' clock | measured per task (batch-2 validation); batch figure derived |
+| Cold image build + cache warmup (setup, prewarm) | ~5.5 min cold; seconds when cached | batch 2 measured: 213 s wall (310 s build/warmup, 10 built + 2 cached), off the attempts' clock | measured (batch-2 calibration prewarm) |
 | Human authoring + calibration, end to end | order of 1 hour (batch 1) | order of 6 hours (derived: 6 × ~1 h) | reported for batch 1 |
-| Calibration attempts | 6 scored (2 agents × 3) | 36 scored (18 prepaid-quota + 18 subscription) | by design |
-| Calibration dollars | **not measured** in public sources | **not measured**; prepaid side guarded at US$5 cumulative | see guard section |
+| Calibration attempts | 6 scored planned (2 agents × 3); 4 scored with adaptive stopping at the 2+2 guard point | 36 scored planned; batch 2 measured 24 scored + 12 skipped (all 6 tasks stopped early) | by design; batch 2 measured |
+| Calibration dollars | prepaid mean US$0.101/scored attempt (batch 2) | batch 2 prepaid US$1.21 for the round (US$1.28 with pilot); cumulative recorded prepaid incl. batch 1 US$2.23 under the US$5 guard; subscription nominal US$10.89 scored (flat subscription pays) | measured 2026-12-31, see below |
 
 The machinery is cheap. The budget is human judgment — candidate
 triage, the symptom-only instruction, the second correct solution,
@@ -132,10 +132,12 @@ published stage times above:
 For a full batch, batch 2 is the measured reference: about
 **20 minutes of suite runs across all gates for 6 tasks**
 ([results](RESULTS.md)) — derived, ~3.3 min of gate time per task,
-on a large TypeScript repository with 117 expected hidden tests
-across the batch. The full container validation battery (do-nothing/oracle, alternative,
-lint, generic and task-specific attacks, in Docker) is **not measured**
-yet; it is part of what is pending for batch 2. Its run count is
+on a large TypeScript repository. The full container validation
+battery (do-nothing/oracle, alternative, lint, generic and
+task-specific attacks, in Docker) then ran for batch 2 and gated 6/6
+tasks with 48/48 generic attacks rejected ([results](RESULTS.md));
+its total wall time across the interrupted, optimized, and resumed
+legs is **not measured** as one figure. Its run count is
 arithmetic, though: `2 × repeat + 1 + attacks` container runs per task.
 Since [#75](https://github.com/filipemarruda/agent-replay-evals/issues/75)
 the default `repeat` is 1 (was 3), saving 4 runs per task per battery,
@@ -143,7 +145,9 @@ checks already proven for the same task digest are not re-run at all,
 images are reused across variants (Harbor content-addressed tags), and
 runner workers are capped at container CPUs so parallel checks stop
 oversubscribing the bench. The battery prints runs/hour so the wall-time
-effect is measured on the next real run, not estimated here.
+effect was measured on the resumed batch-2 battery: median trial
+7.28 → 5.32 min and median verifier phase 5.05 → 3.94 min at parallel
+3 with capped workers, warm throughput about 30 runs/hour.
 Since [#78](https://github.com/filipemarruda/agent-replay-evals/issues/78)
 the verifier image also bakes a warmed, read-only transform cache
 (suites run once at image build; see
@@ -152,9 +156,9 @@ the verifier phase measured ≈ 5 min of a ≈ 7.4 min trial with only
 ≈ 1.5 min of reported test time, so the expected saving is up to
 ≈ 3.5 min per trial — 30–45% of a validation trial, ≈ 2.1 h on a
 sequential 36-attempt calibration round — at the cost of one suite run
-per verifier-image build. That figure is a projection from the measured
-phase split, not yet a bench measurement; it is confirmed or corrected
-when batch 2 validation resumes.
+per verifier-image build. The resumed batch-2 battery measured the
+combined effect with the orchestration changes above (verifier median
+5.05 → 3.94 min); the cache's isolated share was not separated.
 Since [#82](https://github.com/filipemarruda/agent-replay-evals/issues/82)
 the ≈ 90 s agent→verifier gap inside that trial (agent finished to
 first test process, ≈ 54 min over a sequential 36-attempt round) is
@@ -162,7 +166,9 @@ recorded segment by segment in evidence — Harbor's per-phase
 `TimingInfo` plus the verifier's own markers — so the next bench
 round reports a median breakdown (`collect_and_stop` /
 `verifier_env_start` / `grade_setup`) instead of one aggregate. The
-breakdown has **not** been measured on the bench yet; from the pinned
+segment breakdown is recorded in evidence; in the batch-2 calibration
+round the median agent→verifier gap was 0.99 min across 25 started
+attempts. From the pinned
 Harbor 0.32.0 source, most of the gap is its sequential
 collect → stop → create-verifier-environment path, which exposes no
 pre-start hook to the CLI this pipeline invokes, so no saving is
@@ -201,15 +207,19 @@ What is actually on record:
   runs ~20 min) sum to ~29.5 min. Derived average: ~8.3 min of wall
   time per task. This is **not** comparable to batch 1's hour: batch
   2's alternative solution is weaker (restructured oracle behaviour,
-  not from-scratch), it has no behavioural probes yet, and container
-  validation and calibration have not run. It prices a faster,
-  shallower pass, and the remaining steps will add time that is
-  currently **not measured**.
+  not from-scratch) and it has no behavioural probes yet. Container
+  validation and calibration have since run (below), and the
+  Same-Wall Check quarantined 3 of the 6 tasks — the shallower pass
+  bought exactly the validation hole the missing from-scratch
+  alternative would have caught. Human time for validation
+  supervision, calibration supervision, and the Same-Wall reading was
+  not separately recorded, so it is **not measured**.
 
 Budgeting guidance, stated plainly: plan on the batch-1 order of
 magnitude (~1 h/task end to end) for a fully authored, probed,
 calibrated task, and treat anything faster as buying less validation
-until the batch-2 remainder is measured.
+until a batch with from-scratch alternatives and probes records its
+human time separately.
 
 ## Calibration: attempts, dollars, and the US$5 guard
 
@@ -257,13 +267,16 @@ reports exactly that: 36 fixed attempts, 24 adaptive, reasons
 estimate counted only the too-easy stops — 5 tasks × 2 attempts =
 **10 attempts saved ≈ 2.5 h at ~15 min/attempt, ≈1.7 h at the
 optimized ~10 min/attempt** — and the in-band task decided at the
-floor saves 2 more (≈2–3 h total at those rates). Those
-minutes-per-attempt figures are the issue's planning estimates, not
-measurements published here; observed calibration wall time per
-attempt remains **not measured** (below). Prepaid dollars saved are
-likewise unmeasured and expected to be minor against the US$5 guard,
-which adaptive stopping does not change; the saving is bench wall
-time.
+floor saves 2 more (≈2–3 h total at those rates). Batch 2 then ran
+adaptive for real: all 6 tasks stopped at the guard point, 24 scored
+attempts and 12 skipped, plus 1 infrastructure retry. At the round's
+measured mean scored attempt time (about 17.7 min pooled), the 12
+skipped attempts are roughly 3.5 hours of bench time not spent —
+derived arithmetic, since skipped attempts' durations are by
+definition unmeasured. Prepaid dollars saved are likewise derived
+(6 skipped prepaid attempts at the measured mean would be about
+US$0.61) and minor against the US$5 guard, which adaptive stopping
+does not change; the saving is bench wall time.
 
 What the saving costs is comparability, and it is not optional to
 disclose: pass@1 from a stopped round is truncated and biased
@@ -276,20 +289,30 @@ must disclose the early-stopped tasks and attempts actually scored
 ([`LEADERBOARD.md`](LEADERBOARD.md)). A round whose purpose is
 comparing pass@1 should pay the full 36.
 
-### Dollars: not measured, and what the guard does
+### Dollars: batch 2 measured, and what the guard does
 
-No published report records the observed dollar cost per attempt or
-per batch, for either agent. That number is **not measured** in
-public sources, and this report does not invent it. What exists is
-the spend guard, whose semantics are in the code
+Batch 2's calibration (2026-12-31, aggregate evidence) is the first
+measured dollar record. Prepaid-quota side: **US$1.212340116 for 12
+scored attempts, mean US$0.101028343 per scored attempt**; the
+one-attempt-per-agent pilot before the round cost US$0.068938968
+prepaid, for US$1.281279084 pilot-plus-round. Cumulative recorded
+prepaid spend in evidence after the round, including batch 1, was
+**US$2.226755544** — under the US$5 guard, which never bound. The
+subscription side reported a nominal US$10.8901655 for its 12 scored
+attempts (US$11.3228228 including one dropped infrastructure attempt,
+US$11.7819514 including the pilot); that is nominal only, because a
+flat subscription pays and the scarce resource is quota/time, whose
+consumption per attempt remains **not measured**.
+
+The spend guard's semantics are in the code
 (`pipeline/orl/calibrate.py`, `LIMIT_USD = 5.0`) and summarized in
 [results](RESULTS.md):
 
 - The guard covers **only the prepaid-quota agent**. The subscription
   agent reports a cost too, but a subscription pays for it, so it is
   not charged against the guard — its marginal dollar cost is the
-  flat subscription, and its real cost is quota/time, also **not
-  measured** here.
+  flat subscription, and its real cost is quota/time, **not
+  measured** here beyond the nominal figure above.
 - The guard is **cumulative over all recorded evidence**, not per
   task or per batch: before starting each prepaid run, if recorded
   spend plus the largest previous charged run would cross US$5, it
@@ -306,8 +329,12 @@ the spend guard, whose semantics are in the code
   processes could both pass the check before either run is recorded
   and overshoot by more than one run.
 
-What US$5 covers depends entirely on the per-run charge, which is
-the unmeasured quantity. Labelled illustrative arithmetic — if every
+What US$5 covers depends entirely on the per-run charge. Batch 2
+measured that charge at a mean of about US$0.10 per scored prepaid
+attempt (individual attempts ranged roughly US$0.05–0.18), so the
+guard is roughly fifty prepaid attempts of headroom at that rate —
+but harder tasks charged more, and the mean is an early-stopped,
+task-reweighted figure. Labelled illustrative arithmetic — if every
 prepaid run charged a uniform `c`, the guard lets a run start only
 while `spent + c ≤ US$5`, so at most `5 / c` prepaid runs start:
 
@@ -329,26 +356,43 @@ largest-previous-run term can also stop a batch whose average is
 below US$0.28 if one early run was expensive. Per task, the prepaid
 side is 3 runs, i.e. `3c` dollars under the uniform-charge
 assumption.
-Which row of that table reality sits in is exactly what batch 2's
-calibration will measure; until then, treat US$5 as "a guardrail
-that stops a runaway round", not as a priced batch.
+Reality sat in the first row of that table for batch 2. Treat US$5
+as "a guardrail that stops a runaway round" that also happens to
+price several batches at the measured rate — re-measure when the
+model or task difficulty changes.
 
-### Calibration wall time: not measured; timeout ceiling
+### Calibration wall time: batch 2 measured; timeout ceiling
 
-Observed calibration wall time per attempt is likewise **not
-measured** in public sources. Attempts run sequentially, so batch
-wall time is the sum of attempt times. The only hard numbers are the
+Batch 2 measured it (2026-12-31, sequential attempts, prewarm paid as
+setup): round span about **7 h 41 min** from first scored attempt
+start to last finish, for 24 scored attempts plus 1 infrastructure
+retry. Mean scored attempt wall time was **981.2 s (16.4 min)** for
+the subscription pair and **1147.7 s (19.1 min)** for the prepaid pair
+(medians 792.2 s and 965.7 s); pooled mean about 17.7 min, median
+about 14.6 min. Median agent execution was 10.09 min, median
+agent→verifier gap 0.99 min, and median verifier phase 2.56 min
+across the 25 started attempts. These are early-stopped figures:
+every task stopped at 2+2, so the means reweight tasks and do not
+price a full 36-attempt round directly — derived, a full round at
+the pooled mean would be roughly 10.6 hours. The pilot before the
+round took about 21 min for its two attempts. Prewarm was 213 s wall
+(310 s build/warmup; 10 images built, 2 cached).
+
+Attempts run sequentially, so batch wall time is the sum of attempt
+times. The hard ceiling numbers are the
 scaffolded timeouts (`pipeline/orl/scaffold.py`): 1,800 s (30 min)
 for the agent and 1,500 s (25 min) for the verifier per attempt,
 plus environment builds (1,800 s build timeout). Derived ceiling,
 if every attempt timed out on both agent and verifier: 55 min per
 attempt, 5.5 hours per task (6 attempts), 33 hours per batch of six
 (36 attempts), excluding builds and infrastructure retries. That is
-a worst-case bound for scheduling, not an expectation — real
-attempts that solve or fail normally end far sooner, by an amount
-nobody has published yet. Cold builds sit outside that clock when
-the round starts with `--prewarm`: ≈5.5 min per task of setup
-(≈33 min for six, derived), reported separately, so attempt timings
+a worst-case bound for scheduling, not an expectation — batch 2's
+real attempts averaged about 17.7 min, far under the ceiling, with
+two agent timeouts at the 30 min cap. Cold builds sit outside that
+clock when
+the round starts with `--prewarm`: batch 2 measured 213 s wall for
+six tasks with two images already cached, reported separately, so
+attempt timings
 carry no cold-build time. Without prewarm the same builds land
 inside the first attempt of each task instead — same machine time,
 worse measurement.
@@ -364,8 +408,8 @@ worse measurement.
 | Image build + warmup (prewarm) | ~5.5 min cold; ~0 (cached no-op) for an unchanged digest | Linear in distinct environment/tests folders; paid as setup before the round, parallelizable (`--parallel`, default 2) |
 | Gates | ~3.3 min/task derived from batch 2 (20 min / 6); seconds on small repos | Linear in tasks and in hidden-suite size; JVM/cold builds dominate where they apply |
 | Human authoring | The dominant term: batch-1 order ~1 h/task end to end including calibration | Linear, and not compressible by the pipeline; weaker alternatives/probes buy speed at validation depth (batch 2) |
-| Calibration attempts | 6 scored attempts (3 prepaid + 3 subscription), plus retries and hardening passes (~1.7× observed in batch 1) | Linear in tasks × agents × attempts |
-| Calibration dollars | `3c` prepaid per task, `c` unmeasured; guard is cumulative, so later batches share the same US$5 pool | Raising the limit or measuring `c` is a prerequisite for pricing scale |
+| Calibration attempts | 6 scored attempts planned (3 prepaid + 3 subscription); 4 scored per task when adaptive stopping fires at 2+2 (batch 2: all 6 tasks), plus retries and hardening passes (~1.7× observed in batch 1) | Linear in tasks × agents × attempts |
+| Calibration dollars | `3c` prepaid per task planned (`2c` when adaptive stopping fires), `c` measured at mean ≈US$0.101/scored attempt in batch 2; guard is cumulative, so later batches share the same US$5 pool | At the measured rate the guard prices several batches; re-measure `c` when model or difficulty changes |
 
 In one line: the pipeline's marginal machine cost per task is
 minutes at most and usually seconds; the marginal human and quota
@@ -378,15 +422,13 @@ tasks doubles authoring too.
 
 Explicitly open, so nobody budgets on a guess:
 
-- Observed dollars per calibration attempt and per batch, both
-  agents (batch 2 calibration, [#31](https://github.com/filipemarruda/agent-replay-evals/issues/31),
-  will produce the first publishable aggregate; this report's
-  calibration row gets filled in then).
-- Observed calibration wall time per attempt.
-- Container validation battery wall time (batch 2, pending).
-  Per-task cold image build is ≈5.5 min (batch-2 validation, via
-  #83); the prewarm wall time at `--parallel 2`, the cached no-op
-  time, and the per-task disk footprint are not measured yet.
+- Container validation battery wall time as one figure (batch 2 ran
+  in interrupted, optimized, and resumed legs; per-leg throughput is
+  reported above, the total is not a single measurement). The cached
+  prewarm no-op time and the per-task disk footprint are not measured
+  yet.
+- Human supervision time for container validation, calibration, and
+  the Same-Wall Check, split from authoring.
 - Authoring-only human time, split from calibration supervision and
   triage.
 - Subscription-agent quota consumption per attempt (its dollar cost
@@ -396,8 +438,10 @@ Explicitly open, so nobody budgets on a guess:
 
 ## Sources
 
-- [`RESULTS.md`](RESULTS.md) — batch 1 aggregate findings; batch 2
-  funnel, machine times, wall time, guard summary.
+- [`RESULTS.md`](RESULTS.md) — batch 1 and batch 2 aggregate
+  findings, funnel, calibration and Same-Wall outcomes.
+- [`LEADERBOARD.md`](LEADERBOARD.md) — batch 2 per-pair aggregates
+  (pass counts, mean cost and wall time per scored attempt).
 - [`VALIDATION-SECOND-REPO.md`](VALIDATION-SECOND-REPO.md) — HTTPX
   stage timings; batch 1's ~1 h/task end to end.
 - [`VALIDATION-MATRIX.md`](VALIDATION-MATRIX.md) — zustand/gin/gson

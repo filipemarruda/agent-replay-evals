@@ -705,7 +705,8 @@ symptom/expected sections, what the verifier checks (suite files and
 test names), how each attack tries to cheat, and where the task came
 from, on expand. The original commit is visible on the card face as
 one discreet line — "mined from <short hash> · <date> · PR #N",
-linked when the recorded repo is a web URL, commit title on hover —
+linked when the recorded repo host has a known commit route
+(GitHub/GitLab/Bitbucket), commit title on hover —
 and the expanded detail spells it out: "Mined from a real fix:
 <commit title> (<short hash>, <date>) · PR #N — the agent starts
 from the commit before it". The first screen is deliberately calm:

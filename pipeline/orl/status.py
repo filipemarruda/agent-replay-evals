@@ -777,9 +777,9 @@ h1 span{{color:var(--faint);font-weight:500}}
 .panel,.card{{background:var(--card);border:1px solid var(--line);
 border-radius:16px;box-shadow:0 1px 2px rgb(16 24 40/.04)}}
 .verdict{{padding:1.5rem 1.6rem;margin-bottom:1rem}}
-.verdict p{{margin:0;font-size:1.22rem;line-height:1.45;letter-spacing:-.01em;
+.verdict>p#verdict{{margin:0;font-size:1.22rem;line-height:1.45;letter-spacing:-.01em;
 text-wrap:balance;max-width:58ch}}
-.cost{{color:var(--muted);font-size:.85rem;margin-top:.9rem!important}}
+.verdict>p.cost{{color:var(--muted);font-size:.85rem;margin:.9rem 0 0}}
 .stats{{display:flex;flex-wrap:wrap;gap:.5rem 2.25rem;margin:1.25rem 0 0;
 padding-top:1.1rem;border-top:1px solid var(--line)}}
 .stat b{{display:block;font-size:1.3rem;letter-spacing:-.02em;

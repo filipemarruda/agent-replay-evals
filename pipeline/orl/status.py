@@ -402,10 +402,17 @@ def summarize(runs: list[Run], anonymize: bool = True,
     by_task: dict[str, list[Run]] = {}
     for run in runs:
         by_task.setdefault(run.task, []).append(run)
-    tasks = [{**_task(_label(i) if anonymize else name, by_task[name]),
-              **_described(descriptions, name),
-              "detail": None if anonymize else (details or {}).get(name)}
-             for i, name in enumerate(sorted(by_task))]
+    tasks = []
+    for i, name in enumerate(sorted(by_task)):
+        detail = None if anonymize else (details or {}).get(name)
+        described = _described(descriptions, name)
+        if not described.get("title") and detail and detail.get("title"):
+            # The card face names the problem in human words; the
+            # slug stays the technical identifier underneath.
+            described["title"] = detail["title"]
+        tasks.append({**_task(_label(i) if anonymize else name,
+                               by_task[name]),
+                      **described, "detail": detail})
     starts = [t for r in runs if (t := evidence._instant(r.started_at))]
     ends = [t for r in runs if (t := evidence._instant(r.finished_at))]
     span_hours = ((max(ends) - min(starts)).total_seconds() / 3600

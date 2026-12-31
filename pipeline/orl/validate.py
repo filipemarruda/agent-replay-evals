@@ -244,9 +244,13 @@ def _coupling_check(task: Path) -> Check:
     """
     report = coupling.check(task)
     if not report.checked:
+        # Not a pass: a gate that did not run must not report success.
+        # Scaffolded tasks always carry the golden patch the oracle
+        # applies; without it there is nothing to check against.
         print(f"{task.name}: no solution/golden.patch, so the coupling gate "
-              f"did not run; hidden tests were not checked for golden-only "
+              f"cannot run; hidden tests were not checked for golden-only "
               f"symbols", flush=True)
+        return Check("coupling", 0.0, [1.0], False)
     for finding in report.findings:
         print(f"coupling: {finding}", flush=True)
     for symbol, reason in report.allowed:
@@ -265,6 +269,10 @@ def _run_battery(task: Path, only: list[str] | None = None, *, repeat: int | Non
                  parallel: int | None = None, force: bool = False) -> list[Check]:
     repeat = _setting(repeat, "ORL_VALIDATE_REPEAT", REPEAT)
     parallel = _setting(parallel, "ORL_VALIDATE_PARALLEL", PARALLEL)
+    if only == ["coupling"]:
+        # The local gate alone, usable on a task still being authored
+        # (no alternative/attacks yet, which plan() would refuse).
+        return [_coupling_check(task)]
     steps = plan(task, repeat)
     if only:
         unknown = [name for name in only
@@ -336,7 +344,8 @@ def main(argv: list[str] | None = None) -> None:
     except ValueError as error:
         sys.exit(str(error))
     elapsed = time.monotonic() - started
-    ran = sum(len(c.rewards) for c in checks if not c.cached and c.name != "lint")
+    ran = sum(len(c.rewards) for c in checks
+              if not c.cached and c.name not in ("lint", "coupling"))
     cached = sum(1 for c in checks if c.cached and c.name != "lint")
     for c in checks:
         print(f"{'ok  ' if c.ok else 'FAIL'} {c.name:28} expected {c.expected:g}, got {c.rewards}"

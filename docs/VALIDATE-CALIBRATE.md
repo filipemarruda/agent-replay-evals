@@ -79,8 +79,8 @@ printed, and stale entries fail the gate. Honest limits: the check
 is lexical, not a type checker. Re-exports, renamed imports, dynamic
 access, string-built names, and behaviour-only coupling (exact error
 text, ordering, internal state shape) are invisible to it, and a
-task with no `solution/golden.patch` is reported as not checked
-rather than silently passed. The human Same-Wall Check
+task with no `solution/golden.patch` fails the gate rather than
+silently passing unchecked. The human Same-Wall Check
 ([`METHODOLOGY.md`](METHODOLOGY.md)) remains the backstop.
 
 One clean run of each deterministic gate is the default proof.

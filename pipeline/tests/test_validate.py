@@ -262,3 +262,24 @@ def test_a_coupled_task_fails_before_any_bench_contact(lab):
     # and naming only the gate runs just it.
     assert [c.name for c in validate.run(lab.task, ["oracle"])] == ["coupling"]
     assert [c.name for c in validate.run(lab.task, ["coupling"])] == ["coupling"]
+    assert lab.starts == [] and lab.pushes == []
+
+
+def test_a_cached_battery_still_runs_the_coupling_gate(lab):
+    # Editing the golden patch does not change the task digest, so a
+    # fully proven battery must still re-run the local gate: coupling
+    # introduced after the proofs were recorded quarantines the task
+    # without bench contact.
+    suite = lab.task / "tests/suites/src/a.test.ts"
+    suite.parent.mkdir(parents=True)
+    suite.write_text("import { goldenOnlyHelper } from './a';\n")
+    verdict(lab)
+    (lab.task / "solution/golden.patch").write_text(
+        "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n"
+        "@@ -1,1 +1,4 @@\n export function works() { return 1; }\n"
+        "+export function goldenOnlyHelper() { return 2; }\n")
+    lab.starts.clear()
+    lab.pushes.clear()
+    checks = validate.run(lab.task)
+    assert [(c.name, c.ok) for c in checks] == [("coupling", False)]
+    assert lab.starts == [] and lab.pushes == []

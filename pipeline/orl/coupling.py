@@ -29,7 +29,9 @@ Honest limits: this is a lexical check over definition-shaped lines,
 not a type checker or a whole-parent-tree index. It cannot see
 coupling through re-exports or renamed imports, dynamic access
 (``obj["newHelper"]``), names built from strings, or behaviour-only
-coupling (exact error text, ordering, internal state shape) — and a
+coupling (exact error text, ordering, internal state shape), a name
+mentioned in the instruction only to forbid it (any mention reads as
+declared), or a reference hiding in a trailing comment — and a
 name the parent provides in a file the golden patch never touches
 needs the allowlist, because the parent tree is not in the task
 folder. The human Same-Wall Check remains the backstop for all of
@@ -48,52 +50,65 @@ _NAME = r"[A-Za-z_$][A-Za-z0-9_$]*"
 # the tests could be coupled to. Exported bindings count at any
 # indent a formatter might produce inside a namespace/module block.
 _DEFINITIONS = [
-    # JS/TS/Java-ish declarations.
-    re.compile(rf"^(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?"
+    # JS/TS declarations; exported ones count at any indent a
+    # namespace/module block might produce, unexported at top level.
+    re.compile(rf"^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?"
                rf"(?:async\s+)?function\*?\s+({_NAME})"),
-    re.compile(rf"^(?:export\s+)?(?:declare\s+)?(?:abstract\s+)?"
+    re.compile(rf"^\s*(?:export\s+)?(?:declare\s+)?(?:abstract\s+)?"
                rf"(?:class|interface|enum|namespace|record|trait|struct)\s+({_NAME})"),
-    re.compile(rf"^(?:export\s+)?(?:declare\s+)?type\s+({_NAME})\s*[=<]"),
-    re.compile(rf"^export\s+(?:declare\s+)?(?:const|let|var)\s+({_NAME})\s*[:=]"),
+    # Java/C# type declarations carry access modifiers.
+    re.compile(rf"^\s*(?:(?:public|private|protected|internal|sealed|abstract|"
+               rf"final|static)\s+)+(?:class|interface|enum|record|struct)\s+({_NAME})"),
+    re.compile(rf"^\s*(?:export\s+)?(?:declare\s+)?type\s+({_NAME})\s*[=<]"),
+    re.compile(rf"^\s*export\s+(?:declare\s+)?(?:const|let|var)\s+({_NAME})\s*[:=]"),
     re.compile(rf"^(?:const|let|var)\s+({_NAME})\s*[:=]"),
     # A method definition: indented name, argument list, body brace on
     # the same line. A call ends in `);`, so it does not match.
     re.compile(rf"^\s+(?:(?:public|private|protected|static|async|override|"
                rf"readonly|abstract|final|get|set)\s+)*({_NAME})\s*"
                rf"\([^)]*\)\s*(?::\s*[^{{;]+)?\{{"),
-    # A Java/C#-shaped method: modifiers, a return type, then the name.
+    # A declaration-only member (TS interface / abstract class): a
+    # return-type annotation and a semicolon instead of a body. A
+    # plain call has no `: Type;` tail, so it does not match.
     re.compile(rf"^\s+(?:(?:public|private|protected|static|async|override|"
-               rf"readonly|abstract|final|virtual|sealed|internal)\s+)+"
-               rf"[\w<>\[\],.?]+\s+({_NAME})\s*\([^)]*\)\s*(?:throws\s+[\w, ]+)?\{{"),
-    # Python.
-    re.compile(rf"^(?:async\s+)?def\s+({_NAME})"),
-    re.compile(rf"^class\s+({_NAME})"),
+               rf"readonly|abstract|get|set)\s+)*({_NAME})\s*"
+               rf"\([^)]*\)\s*:\s*[^{{;]+;"),
+    # A Java/C#-shaped method: optional modifiers, a return type
+    # (primitive, void, or capitalised/generic), then the name. The
+    # return type is what separates a package-private method from a
+    # call; `return foo() {` and friends are not valid declarations.
+    re.compile(rf"^\s+(?:(?:public|private|protected|static|async|override|"
+               rf"readonly|abstract|final|virtual|sealed|internal|synchronized)\s+)*"
+               rf"(?:void|boolean|byte|short|int|long|float|double|char|"
+               rf"[A-Z][\w]*(?:<[^>]*>)?(?:\[\])?)\s+({_NAME})\s*"
+               rf"\([^)]*\)\s*(?:throws\s+[\w, ]+)?(?:\{{|;)"),
+    # Python, top level and methods alike: an indented `def` is a
+    # method a hidden test can call on an instance.
+    re.compile(rf"^\s*(?:async\s+)?def\s+({_NAME})"),
+    re.compile(rf"^\s*class\s+({_NAME})"),
     re.compile(rf"^({_NAME})\s*(?::[^=]+)?=(?!=)"),
     # Go.
     re.compile(rf"^func\s+(?:\([^)]*\)\s+)?({_NAME})"),
     re.compile(rf"^type\s+({_NAME})\s"),
     re.compile(rf"^(?:var|const)\s+({_NAME})\s"),
-    # Rust.
-    re.compile(rf"^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+({_NAME})"),
-    re.compile(rf"^(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|type|const|static)\s+({_NAME})"),
+    # Rust, top level and impl-block methods alike.
+    re.compile(rf"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+({_NAME})"),
+    re.compile(rf"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|type|const|static)\s+({_NAME})"),
 ]
-# Words the method pattern would otherwise read as definitions.
+# Words the method patterns would otherwise read as definitions.
 _NOT_METHODS = frozenset({
     "if", "for", "while", "switch", "catch", "return", "else", "do",
     "constructor",  # every class has one; tests cannot couple to it
 })
-# Names too common to indict: a golden patch defining one of these and
-# a test using the word is coincidence, not coupling. Kept short on
-# purpose — a long list is a silent bypass.
-_COMMON = frozenset({
-    "name", "value", "result", "data", "error", "options", "config",
-    "state", "index", "count", "length", "type", "id", "key", "item",
-    "items", "list", "text", "message", "status", "code", "path",
-    "file", "test", "run", "main", "init", "setup", "close", "open",
-    "read", "write", "get", "set", "add", "remove", "update", "check",
-    "handle", "process", "create", "delete", "load", "save", "start",
-    "stop", "reset", "clear", "build", "parse", "format", "render",
-})
+# Names a parent-side import provides to the agent, in the shapes the
+# scaffolded stacks use. Only used for the parent side of the patch:
+# a name the parent already imports exists in the parent tree.
+_IMPORTS = [
+    re.compile(rf"^\s*import\s+{{([^}}]+)}}"),
+    re.compile(rf"^\s*import\s+({_NAME})\s*(?:,|from)"),
+    re.compile(rf"^\s*from\s+[\w.]+\s+import\s+\(?([^)]+)\)?"),
+    re.compile(rf"^\s*(?:const|let|var)\s+{{([^}}]+)}}\s*=\s*require\("),
+]
 
 
 @dataclass(frozen=True)
@@ -128,14 +143,24 @@ def _defined(line: str) -> set[str]:
     for pattern in _DEFINITIONS:
         if match := pattern.match(line):
             name = match[1]
-            if name not in _NOT_METHODS and name not in _COMMON \
-                    and len(name) > 2:
+            if name not in _NOT_METHODS:
                 names.add(name)
     return names
 
 
+def _imported(line: str) -> set[str]:
+    names = set()
+    for pattern in _IMPORTS:
+        if match := pattern.match(line):
+            for part in match[1].split(","):
+                name = part.strip().split(" as ")[-1].strip()
+                if re.fullmatch(_NAME, name):
+                    names.add(name)
+    return names
+
+
 def _patch_sides(patch: str) -> dict[str, tuple[set[str], set[str]]]:
-    """Per file: (names the added lines define, words the parent side shows).
+    """Per file: (names the added lines define, names the parent side provides).
 
     The parent side is the hunks' context and removed lines — the only
     parent text inside the task folder. A name appearing there already
@@ -155,21 +180,30 @@ def _patch_sides(patch: str) -> dict[str, tuple[set[str], set[str]]]:
         elif line.startswith("+"):
             current[0].update(_defined(line[1:]))
         elif line.startswith(("-", " ")):
-            current[1].update(re.findall(_NAME, line[1:]))
+            # Only what the parent side defines or imports counts as
+            # provided: a mention in a comment, string, or call the
+            # parent already made does not prove the name exists for
+            # the agent (it may be defined by the golden patch in a
+            # file the hunks do not show). Such a name is allowlisted
+            # with its reason instead.
+            current[1].update(_defined(line[1:]))
+            current[1].update(_imported(line[1:]))
     return files
+
+
+# The verifier's own files are not hidden tests; everything else
+# under tests/ is scanned, including helpers a probe imports (the
+# verifier runs probes with tests/ on PYTHONPATH, so a helper there
+# is part of what grades the agent).
+_NOT_TESTS = frozenset({"grade.py", "test.sh", "expected.json", "Dockerfile"})
 
 
 def _hidden_tests(task: Path) -> list[Path]:
     tests = task / "tests"
-    files = [p for p in sorted((tests / "suites").rglob("*")) if p.is_file()]
-    try:
-        expected = json.loads((tests / "expected.json").read_text())
-    except (OSError, ValueError):
-        expected = {}
-    for script in expected.get("probes", []) + expected.get("structure", []):
-        if isinstance(script, str) and (tests / script).is_file():
-            files.append(tests / script)
-    return files
+    if not tests.is_dir():
+        return []
+    return [p for p in sorted(tests.rglob("*"))
+            if p.is_file() and not p.is_symlink() and p.name not in _NOT_TESTS]
 
 
 def _allowlist(task: Path) -> dict[str, str]:
@@ -187,15 +221,39 @@ def _allowlist(task: Path) -> dict[str, str]:
     return data
 
 
+_APPLIES_GOLDEN = re.compile(
+    r"(?:git\s+apply|patch\b|cp\b|install\b|cat\b)[^\n]*golden\.patch")
+
+
 def _alternative_applies_golden(task: Path, golden: bytes) -> bool:
     alternative = task / "alternative"
     if not alternative.is_dir():
         return False
-    for path in sorted(p for p in alternative.rglob("*") if p.is_file()):
+    for path in sorted(p for p in alternative.rglob("*")
+                       if p.is_file() and not p.is_symlink()):
         data = path.read_bytes()
-        if data == golden or b"golden.patch" in data:
+        if data == golden:
             return True
+        if path.suffix == ".sh":
+            # A mention is not an application: only a command-shaped
+            # line (comments stripped) counts.
+            lines = [line for line in data.decode(errors="replace").splitlines()
+                     if not line.lstrip().startswith("#")]
+            if _APPLIES_GOLDEN.search("\n".join(lines)):
+                return True
     return False
+
+
+def _without_comments(text: str) -> str:
+    """Block comments and whole-line comments removed.
+
+    A comment mentioning a golden-only name is not a reference the
+    agent must satisfy. Trailing comments and comment markers inside
+    strings are beyond a lexical check; both are documented limits.
+    """
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return "\n".join(line for line in text.splitlines()
+                     if not line.lstrip().startswith(("//", "#", "*")))
 
 
 def check(task: Path) -> Report:
@@ -219,11 +277,14 @@ def check(task: Path) -> Report:
     report = Report(alternative_applies_golden=_alternative_applies_golden(task, golden))
     used_allowlist = set()
     for test_file in _hidden_tests(task):
-        text = test_file.read_text(errors="replace")
+        text = _without_comments(test_file.read_text(errors="replace"))
+        # Only a top-level definition in the test file itself exempts
+        # a reference: a same-named helper inside one scope says
+        # nothing about a reference in another.
         local = set()
         for line in text.splitlines():
-            local.update(_defined(line))
-            local.update(_defined(line.lstrip()))
+            if line and not line[0].isspace():
+                local.update(_defined(line))
         for name in sorted(set(re.findall(_NAME, text)) & set(introduced)):
             if name in declared or name in local:
                 continue

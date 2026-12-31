@@ -240,10 +240,15 @@ out-of-band hard, a human runs the **Same-Wall Check** over its
 scored attempts (at least the 2 per agent the floor guarantees):
 
 1. **Gates still green on this digest.** Re-confirm the validation
-   battery for the exact task digest that was calibrated. Any gate
-   now failing means the task or verifier changed or is flaky:
-   label **broken — quarantined**, fix, and recalibrate under the
-   new digest. It is not counted as hard.
+   battery for the exact task digest that was calibrated. The digest
+   covers the instruction, `task.toml`, `environment/`, and `tests/`
+   — including the verifier copy synced into `tests/` — so syncing a
+   changed verifier into the task changes the digest and resets the
+   counts, while an unsynced pipeline change does not alter the task
+   that was measured. Any gate now failing means the task or
+   verifier changed or is flaky: label **broken — quarantined**,
+   fix, and recalibrate under the new digest. It is not counted as
+   hard.
 2. **Instruction traceability.** Every requirement the hidden tests
    check must be traceable to something the instruction actually
    states. A requirement that exists only in the tests makes the
@@ -252,24 +257,33 @@ scored attempts (at least the 2 per agent the floor guarantees):
    old attempts as evidence of difficulty.
 3. **Failure-mode reading — same wall or diverse near-misses?** Read
    every failing attempt's transcript and verifier output. Evidence
-   for genuinely hard: attempts engage the discriminating case,
+   for genuinely hard: attempts engage the discriminating case and
    show partial progress (some discriminating tests pass, or a
-   plausible solution fails exactly the hard case), and fail in
-   different ways. Evidence for misleading/broken: both agents hit
-   the *same wall* — the same unstated requirement, the same
-   environment/tooling error, the same early exit with zero partial
-   progress — or every failure is the same agent fault (e.g. both
-   agents timing out), which points at task size or environment,
-   not discriminating difficulty.
+   plausible solution fails exactly the hard case). Failing in
+   different ways strengthens that reading, but both agents hitting
+   the *same wall* is a trigger to investigate, not a verdict: if
+   the wall is an explicitly stated hard requirement, with green
+   gates and a traceable instruction, identical failures are what a
+   genuinely hard task looks like. A same wall only indicts the
+   task when it is a concrete defect — the same unstated
+   requirement, the same environment/tooling error, the same early
+   exit with zero partial progress — or when every failure is the
+   same agent fault (e.g. both agents timing out), which points at
+   task size or environment, not discriminating difficulty.
 4. **Verdict.** Only if the gates are green, the instruction is
-   traceable, and the failures read as diverse engagement with the
-   hard case is the task labelled **out-of-band hard for this pair**.
-   A same-wall finding labels it misleading/broken as above. If the
-   evidence is insufficient or mixed, the verdict is **unresolved**:
-   either spend the remaining attempts (full 6) and re-check, or
-   quarantine the task and report it as excluded from the band
-   denominator with the reason — never silently count it as hard,
-   and never silently drop it.
+   traceable, and the failures read as engagement with the hard
+   case (diverse or same-wall, per above) is the task labelled
+   **out-of-band hard for this pair**. Misleading/broken requires a
+   concrete defect found in steps 1–3, never a shared failure mode
+   alone. If no defect is found but the evidence is insufficient or
+   mixed, the verdict is **unresolved**: either spend the remaining
+   attempts (full 6) and re-check, or quarantine the task. A
+   quarantined task is disclosed with its reason and an aggregate
+   excluded-task count, and it stays in the batch denominator as
+   not-in-band — quarantine can never help a batch reach its
+   in-band bar, and the task is never silently counted as hard or
+   silently dropped. The same denominator rule applies to
+   leaderboard reporting ([`LEADERBOARD.md`](LEADERBOARD.md)).
 
 The check is a human judgement over evidence, not a count and not
 automated by the stopping mechanism: a guard stop records

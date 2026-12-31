@@ -210,13 +210,15 @@ def _build(image: Image, stamp: str) -> Result:
     job = f"prewarm-{image.kind}-{image.digest[:12]}-{stamp}"
     started = time.monotonic()
     bench.start(job, command(image), {})
-    try:
-        code = bench.wait(job)
-        with tempfile.TemporaryDirectory() as temp:
-            bench.fetch(job, Path(temp))
-            log = Path(temp, "output.log").read_text(errors="replace")
-    finally:
-        bench.discard(job)
+    code = bench.wait(job)
+    with tempfile.TemporaryDirectory() as temp:
+        # Discard only once the log is collected: if the connection
+        # drops during fetch, the job folder on the bench holds the
+        # only complete build log, and deleting it would force a
+        # rebuild just to see why the first one failed.
+        bench.fetch(job, Path(temp))
+        log = Path(temp, "output.log").read_text(errors="replace")
+    bench.discard(job)
     seconds = time.monotonic() - started
     marker = next((line.split()[1] for line in log.splitlines()
                    if line.startswith("orl-prewarm ") and line.endswith(image.tag)), None)

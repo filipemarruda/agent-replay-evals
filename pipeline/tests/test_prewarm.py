@@ -6,6 +6,8 @@ no bench, no quota.
 """
 
 import json
+import os
+import subprocess
 import threading
 import time
 
@@ -299,3 +301,62 @@ def test_duplicate_task_names_from_different_roots_are_refused(tmp_path):
     two = make_task(tmp_path / "elsewhere", "same", environment="FROM other\n")
     with pytest.raises(prewarm.PrewarmError, match="duplicate task name"):
         prewarm.plan([one, two])
+
+
+def run_script(tmp_path, *, inspect_code, build_code=0):
+    """Executes the generated bench script with fake docker/timeout on PATH."""
+    task = make_task(tmp_path)
+    image = prewarm.plan([task])[0]
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    calls = tmp_path / "calls.log"
+    (bindir / "docker").write_text(
+        "#!/bin/sh\n"
+        f'echo "docker $@" >> {calls}\n'
+        f'case "$1 $2" in "image inspect") exit {inspect_code};; esac\n'
+        f"exit {build_code}\n")
+    (bindir / "timeout").write_text(
+        "#!/bin/sh\n"
+        f'echo "timeout $@" >> {calls}\n'
+        'limit=$1; shift; exec "$@"\n')
+    for fake in ("docker", "timeout"):
+        (bindir / fake).chmod(0o755)
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
+    done = subprocess.run(prewarm.command(image), capture_output=True, text=True, env=env)
+    return image, done, calls.read_text() if calls.exists() else ""
+
+
+def test_the_script_reports_cached_without_building(tmp_path):
+    image, done, calls = run_script(tmp_path, inspect_code=0)
+    assert done.returncode == 0
+    assert done.stdout.strip() == f"orl-prewarm cached {image.tag}"
+    assert "docker build" not in calls and "timeout" not in calls
+
+
+def test_the_script_builds_a_missing_image_under_the_timeout(tmp_path):
+    image, done, calls = run_script(tmp_path, inspect_code=1)
+    assert done.returncode == 0
+    assert done.stdout.strip() == f"orl-prewarm built {image.tag}"
+    assert f"timeout {image.timeout} docker build --tag {image.tag} " \
+           f"--file {image.context}/Dockerfile {image.context}" in calls
+
+
+def test_the_script_fails_loudly_when_the_build_fails(tmp_path):
+    _image, done, _calls = run_script(tmp_path, inspect_code=1, build_code=3)
+    assert done.returncode == 3
+    assert "orl-prewarm built" not in done.stdout
+
+
+def test_a_failed_fetch_keeps_the_job_and_its_build_log(monkeypatch, tmp_path):
+    task = make_task(tmp_path)
+    fake = FakeBench(monkeypatch, tmp_path)
+    discarded = []
+    monkeypatch.setattr(bench, "discard", discarded.append)
+
+    def fetch(job, dest):
+        raise bench.BenchError("connection lost")
+
+    monkeypatch.setattr(bench, "fetch", fetch)
+    with pytest.raises(bench.BenchError, match="connection lost"):
+        prewarm.warm([task], parallel=1)
+    assert discarded == [] and fake.jobs  # still on the bench to inspect

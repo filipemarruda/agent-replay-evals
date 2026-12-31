@@ -150,7 +150,7 @@ class CalibrationStop:
     reason: str
     classification: str
     split: bool
-    per_agent: dict[str, dict[str, int]]  # agent -> {"passed": n, "scored": n}
+    per_agent: dict[str, dict[str, int]]  # pair key -> {"passed": n, "scored": n}
     scored_attempts: int
     planned_attempts: int
     skipped_attempts: int
@@ -247,17 +247,35 @@ def save(run: Run, output: Path, root: Path = EVIDENCE) -> Path:
     stamp = re.sub(r"[-:]", "", run.started_at[:19]) + "Z"
     folder = root / run.task / run.phase / f"{stamp}-{run.attempt}"
     if folder.exists():
-        # Two agents' same-numbered attempts can start within the same
+        # Two pairs' same-numbered attempts can start within the same
         # second (interleaved adaptive rounds make this likelier): the
-        # second agent's run gets an agent-suffixed folder instead of
-        # colliding. The same agent again is a duplicate and still
-        # refused below, never replaced.
+        # second pair's run gets a pair-suffixed folder instead of
+        # colliding. The suffix carries the model when the harness is
+        # the same (two pairs run Pi). The same pair again is a
+        # duplicate and still refused below, never replaced.
         try:
-            other = json.loads((folder / "run.json").read_text()).get("agent")
+            recorded = json.loads((folder / "run.json").read_text())
+            other = (recorded.get("agent"), recorded.get("model"))
         except (OSError, ValueError):
             other = None
-        if other is not None and other != run.agent:
-            folder = root / run.task / run.phase / f"{stamp}-{run.attempt}-{run.agent}"
+        if other is not None and other != (run.agent, run.model):
+            suffix = f"{run.agent}-{(run.model or '').split('/')[-1]}"
+            folder = root / run.task / run.phase / f"{stamp}-{run.attempt}-{suffix}"
+            counter = 2
+            while folder.exists():
+                # A third pair in the same second: keep going until an
+                # unused folder, unless it is this pair again (a
+                # duplicate, refused by mkdir below).
+                try:
+                    recorded = json.loads((folder / "run.json").read_text())
+                    other = (recorded.get("agent"), recorded.get("model"))
+                except (OSError, ValueError):
+                    other = None
+                if other == (run.agent, run.model):
+                    break
+                folder = root / run.task / run.phase / \
+                    f"{stamp}-{run.attempt}-{suffix}-{counter}"
+                counter += 1
     folder.mkdir(parents=True)
     shutil.copytree(output, folder / "output")
     (folder / "run.json").write_text(json.dumps(asdict(run), indent=2) + "\n")

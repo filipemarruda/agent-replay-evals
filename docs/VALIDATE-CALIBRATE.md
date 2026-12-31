@@ -1,4 +1,4 @@
-# Validate and calibrate: bench, vault, and the fixed agent pair
+# Validate and calibrate: bench, vault, and the fixed agent pairs
 
 Mining and scaffolding ([`QUICKSTART.md`](QUICKSTART.md) §1–§3) run
 locally with no Docker and no credentials. The two steps after that —
@@ -366,14 +366,14 @@ Real help output (verified against the code):
 
 ```
 usage: python -m orl.calibrate [-h] [--attempts ATTEMPTS]
-                               [--phase {pilot,calibrate}]
-                               [--agent {claude-code,pi}] [--prewarm]
+                               [--phase {pilot,calibrate}] [--agent PAIR]
+                               [--prewarm]
                                [--prewarm-parallel PREWARM_PARALLEL]
                                [--adaptive | --no-adaptive]
                                tasks [tasks ...]
 ```
 
-For each task, for each agent, it runs `--attempts` scored attempts
+For each task, for each pair, it runs `--attempts` scored attempts
 (default 3), **one at a time** on an idle bench: before starting an
 attempt it refuses if any Docker container is already running on the
 bench, and the attempt holds an exclusive lock
@@ -410,7 +410,8 @@ The lock serializes measured attempts, not whole invocations.
 `evidence/<task>/<phase>/<timestamp>-<attempt>/` (`run.json` plus trial
 output; `--phase` is `calibrate` by default, `pilot` for throwaway
 rounds). Starting the same command again counts the non-infra attempts
-already recorded for that task, phase, agent, and *task digest* — a
+already recorded for that task, phase, pair (harness + model), and
+*task digest* — a
 fingerprint of `instruction.md`, `task.toml`, `environment/`, and
 `tests/` — and only runs what is missing. Editing the instruction,
 environment, or tests changes the digest and starts the count over
@@ -420,16 +421,20 @@ previous round was cut off after starting a job on the bench, the next
 run adopts that job's result instead of starting a duplicate.
 
 **Calibration guards.** What counts as in the discriminating band,
-too easy, or an out-of-band-hard candidate — pooled across both agents
-with per-agent counts always reported, a floor of 2 scored attempts
-per agent (4 pooled) before any classification, thresholds at the 2+2
-prefix, the early-stopping risk table, and the Same-Wall Check that
-separates genuinely hard from misleading/broken — is defined in
+too easy, or an out-of-band-hard candidate — pooled across the pairs
+measured with per-pair counts always reported, a floor of 2 scored
+attempts per pair before any classification, thresholds at the floor
+prefix (2+2 with two pairs, 2+2+2 with three), the early-stopping
+risk tables, and the Same-Wall Check that separates genuinely hard
+from misleading/broken — is defined in
 [`METHODOLOGY.md`](METHODOLOGY.md#calibration-guards). Those
-definitions assume the 2 agents × 3 attempts shape above, and
+definitions assume the 2-or-3 pairs × 3 attempts shape above, and
 `--adaptive` below is the mechanism that consumes them; without it,
-calibration runs the fixed `--attempts` for every task/agent pair,
-agent-at-a-time, exactly as before.
+calibration runs the fixed `--attempts` for every task/pair,
+pair-at-a-time, exactly as before. Note the pooled band is not the
+same measurement across pair counts: more pairs make a mixed prefix
+easier to observe, so band counts from a three-pair round are not
+directly comparable to a two-pair round's (methodology §5).
 
 ### Adaptive stopping (`--adaptive`, opt-in)
 
@@ -439,7 +444,7 @@ uv run --directory pipeline orl calibrate <task> [<task> ...] --adaptive
 ```
 
 Use it when the round's question is the band — which tasks discriminate
-for this pair — and bench wall time is the budget. Do not use it when
+for these pairs — and bench wall time is the budget. Do not use it when
 the round's purpose is comparing pass@1 between pairs: early stopping
 truncates pass@1 and biases it (too-easy tasks freeze at 100%, hard
 tasks at 0%), resolved counts can only be undercounted, and even mean
@@ -451,28 +456,33 @@ misclassification risk table, is in
 
 How it runs, per task:
 
-- Agents are interleaved A, B, A, B (only in this mode) so both reach
+- Pairs are interleaved round-robin (only in this mode) so all reach
   the floor together. The guard is evaluated after each scored
   attempt; infra attempts never count and keep their retry/stop rules,
-  and the US$5 prepaid guard is unchanged.
-- No stop before 2 scored attempts per agent (4 pooled), however mixed
-  the prefix already looks. The single stop point is that 2+2 prefix:
-  mixed pass/fail stops as `decided-in-band` (with a `split` label
-  when one agent is 2/2 and the other 0/2 — a split task is in band),
-  4/4 stops as `too-easy-threshold` (too easy for this pair), and 0/4
-  stops as `hard-candidate-threshold` — an out-of-band-hard
-  *candidate*, provisional until a human runs the Same-Wall Check.
-- Evidence already past 2+2 on resume (a 3+1 or 3+2 prefix, say) has
-  passed the stop point: the task runs to the full 6, with no stop at
-  5, and records `full-attempts`. Evidence at exactly 2+2 stops
-  without spending a fifth attempt.
-- The guards apply only to exactly 2 agents × `--attempts 3` in the
-  `calibrate` phase. A single-agent subset, another `--attempts`, or
-  `--phase pilot` runs fixed attempts agent-at-a-time and prints that
-  adaptive stopping is off for that shape.
+  and the US$5 prepaid guard is unchanged in shape (one pool across
+  every prepaid pair, below).
+- No stop before 2 scored attempts per pair, however mixed the
+  prefix already looks. The single stop point is that floor prefix
+  (2+2, or 2+2+2 with three pairs): mixed pass/fail stops as
+  `decided-in-band` (with a `split` label when a pair is 2/2 and
+  another is 0/2 — a split task is in band), all-pass stops as
+  `too-easy-threshold`, and all-fail stops as
+  `hard-candidate-threshold` — an out-of-band-hard *candidate*,
+  provisional until a human runs the Same-Wall Check.
+- Evidence already past the floor on resume (a 3+1, 3+2, or 3+2+2
+  prefix, say) has passed the stop point: the task runs to the full
+  attempts, with no later stop, and records `full-attempts`.
+  Evidence at exactly the floor stops without spending another
+  attempt.
+- The guards apply only to 2 or 3 pairs × `--attempts 3` in the
+  `calibrate` phase. A single-pair subset, another `--attempts`, or
+  `--phase pilot` runs fixed attempts pair-at-a-time and prints that
+  adaptive stopping is off for that shape. A stop recorded for one
+  set of pairs never stops a round measuring a different set.
 - Each stop is recorded in the evidence as
   `evidence/<task>/calibrate/adaptive-stop-<digest>.json`: reason,
-  classification, split flag, per-agent passed/scored counts, and
+  classification, split flag, per-pair passed/scored counts (keyed
+  by pair key, e.g. `pi+claude-sonnet-5-6`), and
   scored/planned/skipped attempts. For a hard candidate, the human
   Same-Wall verdict is recorded in that record's `same_wall_verdict`
   field (`out-of-band-hard`, `misleading-quarantined`,
@@ -482,7 +492,7 @@ How it runs, per task:
   restarts cleanly. To spend a stopped task's remaining attempts
   deliberately — for example when a Same-Wall Check comes back
   unresolved — run the same command without `--adaptive`; it fills
-  the task to the full 6 (the stop record stays as history, and
+  the task to the full attempts (the stop record stays as history, and
   reports stop marking the task early-stopped once it is full).
 - Reports mark early-stopped tasks with the reason and skipped count,
   and leaderboard rows disclose them in the schema
@@ -490,8 +500,9 @@ How it runs, per task:
   the planned 3, with pass@1 marked truncated and the band a lower
   bound. A stopped task's unspent attempts are never hidden.
 
-A fresh adaptive round stops every task at 4 of its 6 attempts, saving
-2 per task. On the batch-1 shape (5 of 6 tasks solved on every
+A fresh adaptive round stops every task at the floor — 4 of 6
+attempts with two pairs, 6 of 9 with three — saving one attempt per
+pair per task. On the batch-1 shape (5 of 6 tasks solved on every
 attempt, 1 in band) the simulation in the test suite
 (`orl.calibrate.simulate_adaptive` over synthetic scored sequences)
 reports 24 adaptive attempts against 36 fixed: the five too-easy stops
@@ -500,25 +511,56 @@ save the 10 attempts the original estimate counted (≈2.5 h at
 in-band task decided at the floor saves 2 more. See
 [`COSTS.md`](COSTS.md) for how that saving is and is not comparable.
 
-## The fixed agent pair (today's honest limit)
+## The fixed agent pairs (today's honest limit)
 
 Calibration does not take "bring your own agent" configuration. The
-pair is pinned in `pipeline/orl/calibrate.py`:
+pairs are pinned in `pipeline/orl/calibrate.py` as an L-shaped design
+(#110): Pi + DeepSeek vs Pi + Sonnet isolates the model inside one
+harness, Claude Code + Sonnet vs Pi + Sonnet isolates the harness on
+one model.
 
-| Agent | Pinned version | Model | Paid by | Credential |
-|---|---|---|---|---|
-| `claude-code` | 2.1.358 | `anthropic/claude-sonnet-5-6` | a Claude subscription (OAuth token) | vault entry `AGENT_REPLAY_EVALS_CLAUDE_TOKEN` |
-| `pi` | 1.12.0 | `radius/deepseek-v4.1-flash` | prepaid API quota (Radius) | vault entry `AGENT_REPLAY_EVALS_RADIUS_KEY` |
+| Pair key | Harness (pinned) | Model | Route | Paid by | Credential |
+|---|---|---|---|---|---|
+| `claude-code+claude-sonnet-5-6` | `claude-code` 2.1.358 | `anthropic/claude-sonnet-5-6` | Anthropic, `api.anthropic.com` | a Claude subscription (OAuth token); reported cost is nominal | vault entry `AGENT_REPLAY_EVALS_CLAUDE_TOKEN` |
+| `pi+deepseek-v4.1-flash` | `pi` 1.12.0 | `radius/deepseek-v4.1-flash` | Radius gateway, `radius.pi.dev` | prepaid API quota (Radius) | vault entry `AGENT_REPLAY_EVALS_RADIUS_KEY` |
+| `pi+claude-sonnet-5-6` | `pi` 1.12.0 | `anthropic/claude-sonnet-5-6` | Pi's `anthropic` provider, `api.anthropic.com` | prepaid API billing (Anthropic), guarded like Radius | vault entry `AGENT_REPLAY_EVALS_ANTHROPIC_KEY` (an Anthropic API key) |
 
-`--agent claude-code` / `--agent pi` (repeatable) selects a subset of
-the pair; it does not add agents. What is compared is the whole bundle
-— agent + model + pinned version — not a model in isolation. Changing
-the agent, model, or version today means editing the `AGENTS` list in
+Reasoning effort is pinned to `medium` for every pair, passed
+explicitly (`reasoning_effort=medium`). That is each harness's
+documented default for these models — Pi's default thinking level,
+and Claude Code's default effort for Sonnet 5.6 — so pinning it
+declares the bundle without changing it. The level name is
+calibrated per harness/model; equal labels are a declaration, not
+proof of equal reasoning tokens, and the harness contrast includes
+whatever each harness does with the label.
+
+Why Pi + Sonnet goes direct to the Anthropic API and not through
+Radius: Pi's shipped catalog pins `claude-sonnet-5-6` on its
+`anthropic` provider, so the model id, route, and host can be
+declared exactly. The Radius catalog is dynamic — fetched from the
+gateway and overlaid per account after authentication — so whether
+it offers Sonnet, under what id, and at what price cannot be pinned
+or declared from public evidence; a round that needs that route
+must first record what the account's catalog actually contains.
+The direct route's cost is a new credential: an Anthropic API key
+in the vault (below). Neither the Claude subscription token nor the
+Radius key substitutes for it, and the spend guard treats the pair
+as prepaid because Anthropic API billing charges per token — its
+recorded `anthropic/` cost is real money, unlike the subscription
+pair's nominal figure.
+
+`--agent <pair-key>` (repeatable) selects a subset of the pairs; it
+does not add pairs. A bare harness name works only when it names one
+pair (`--agent claude-code`); `--agent pi` is refused as ambiguous
+now that two pairs run Pi. What is compared is the whole bundle —
+harness + model + pinned versions + route + effort — not a model in
+isolation. Changing a pair today means editing the `AGENTS` list in
 `calibrate.py` in your own fork (each entry also names the provider
-host the agent container may reach and which vault entry feeds which
-environment variable). Generalizing this into configuration is a
-separate decision, not yet taken; until then, treat the pair above as
-the supported setup and a fork as the escape hatch.
+host the agent container may reach, its billing, and which vault
+entry feeds which environment variable). Generalizing this into
+configuration is a separate decision, not yet taken; until then,
+treat the pairs above as the supported setup and a fork as the
+escape hatch.
 
 ## Bench requirements
 
@@ -652,8 +694,9 @@ def put(name, value):
         raise RuntimeError(f"vault read-back mismatch for {name}")
 ```
 
-The two entries the fixed pair expects (names overridable with
-`ORL_CLAUDE_VAULT_NAME` / `ORL_RADIUS_VAULT_NAME`):
+The three entries the fixed pairs expect (names overridable with
+`ORL_CLAUDE_VAULT_NAME` / `ORL_RADIUS_VAULT_NAME` /
+`ORL_ANTHROPIC_VAULT_NAME`):
 
 - `AGENT_REPLAY_EVALS_CLAUDE_TOKEN` — a Claude Code OAuth token from
   `claude setup-token` (subscription side). Store it with:
@@ -681,6 +724,14 @@ The two entries the fixed pair expects (names overridable with
 
   (Adjust the path if `ORL_VAULT` points elsewhere, and the entry name
   if you overrode it.)
+- `AGENT_REPLAY_EVALS_ANTHROPIC_KEY` — an Anthropic API key for the
+  Pi + Sonnet pair (prepaid side). Same `put` pattern as the Radius
+  key. This is the one credential the third pair adds: without it,
+  that pair's attempts stop with `AGENT_REPLAY_EVALS_ANTHROPIC_KEY is
+  not in the vault` before any spend, and a pilot of the pair cannot
+  start. An API key with a workspace spend limit set on the
+  Anthropic side is a sensible second guard behind the pipeline's
+  own US$5 threshold.
 
 **How secrets travel.** Calibration reads the value from the vault on
 your machine and passes it to the bench over the SSH session's stdin —
@@ -805,7 +856,8 @@ for planning a first round:
   battery starts warm. Reruns are far faster either way. A validation
   that seems hung is usually a cold build, not a deadlock — the
   scaffolded build timeout is 1,800 s.
-- **Calibration** is 6 scored attempts per task (2 agents × 3), plus
+- **Calibration** is 9 scored attempts per task (3 pairs × 3; 6 with
+  a two-pair subset), plus
   infra retries, run sequentially. Observed wall time per attempt is
   **not measured** in public sources. The hard ceiling from the
   scaffolded timeouts is 30 min for the agent plus 25 min for the
@@ -816,15 +868,20 @@ for planning a first round:
   (≈33 min of build/warmup for six cold tasks, less wall time at
   `--prewarm-parallel 2` if the bench is not saturated); without it
   they land inside the first attempt of each task.
-- **Dollars per attempt are not measured** in the published reports,
-  for either agent, and this page does not guess them. What exists is
-  the spend guard on the prepaid (Radius) side: before starting each
-  prepaid run, if recorded spend in the evidence **plus the largest
-  previous charged run** would cross **US$5**, calibration stops
-  instead of starting. Read that precisely: US$5 is a *stopping
-  threshold*, not a cap — a run already started can take the total
-  past it; it is cumulative over all recorded evidence, not per task
-  or per batch; it assumes one calibrator process at a time; and the
+- **Dollars per attempt** are measured for the Radius pair in
+  [`COSTS.md`](COSTS.md); the Pi + Sonnet pair's per-attempt cost is
+  **not measured** until its pilot runs, and this page does not
+  guess it. What exists is the spend guard over every prepaid pair
+  from one pool: before starting a prepaid run (Radius or Anthropic
+  API), if recorded prepaid spend in the evidence **plus the
+  largest previous prepaid charge** (either pair's — the next
+  attempt's charge is unknown, so the bound is conservative) would
+  cross **US$5**, calibration stops instead of starting. Read that
+  precisely: US$5 is a *stopping threshold*, not a cap — a run
+  already started can take the total past it; it is cumulative over
+  all recorded evidence, not per task or per batch; it assumes one
+  calibrator process at a time; a prepaid run with no recorded cost
+  stops the round rather than being treated as free; and the
   subscription (Claude Code) side is not charged against it at all —
   its cost is subscription quota and time. The limit is
   `LIMIT_USD` in `calibrate.py` if your budget differs.

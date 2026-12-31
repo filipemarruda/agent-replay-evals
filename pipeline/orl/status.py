@@ -34,7 +34,8 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from orl import evidence
+from orl import calibrate, evidence
+from orl.calibrate import is_prepaid
 from orl.evidence import Run
 
 GATES = ("nop", "oracle", "alternative")
@@ -361,7 +362,9 @@ def _task(name: str, runs: list[Run]) -> dict:
     for run in runs:
         if run.phase != "calibrate" or run.failure:
             continue
-        entry = calibration.setdefault(run.agent, {"passed": 0, "scored": 0})
+        pair = next((a.key for a in calibrate.AGENTS if a.matches(run)),
+                    run.agent if not run.model else f"{run.agent}+{run.model}")
+        entry = calibration.setdefault(pair, {"passed": 0, "scored": 0})
         entry["scored"] += 1
         entry["passed"] += run.reward == 1.0
     scored = sum(e["scored"] for e in calibration.values())
@@ -460,17 +463,19 @@ def summarize(runs: list[Run], anonymize: bool = True,
                    "a signal, not a ranking.")
     # Cost labeling: the total is historical, across all recorded
     # evidence — not the current round. Split it the way the spend
-    # guard does (calibrate.py): radius/ models are prepaid and
-    # charged per run; anything else reports a nominal cost paid by
-    # subscription. "Recent" is the last 24h of evidence.
+    # guard does (calibrate.is_prepaid): a prepaid pair's cost is
+    # charged per run — Radius, and Pi on the Anthropic API, whose
+    # anthropic/ model string alone would read as subscription;
+    # anything else reports a nominal cost paid by subscription.
+    # "Recent" is the last 24h of evidence.
     costed = [r for r in runs if r.cost_usd]
     day_ago = datetime.now(UTC).timestamp() - 24 * 3600
     cost = {
         "total_usd": round(sum(r.cost_usd or 0.0 for r in costed), 4),
         "prepaid_usd": round(sum(r.cost_usd or 0.0 for r in costed
-                                 if (r.model or "").startswith("radius/")), 4),
+                                 if is_prepaid(r)), 4),
         "nominal_usd": round(sum(r.cost_usd or 0.0 for r in costed
-                                 if not (r.model or "").startswith("radius/")), 4),
+                                 if not is_prepaid(r)), 4),
         "since": min((r.started_at[:10] for r in costed), default=None),
         "last_24h_usd": round(sum(
             r.cost_usd or 0.0 for r in costed

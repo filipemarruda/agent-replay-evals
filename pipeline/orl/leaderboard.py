@@ -135,7 +135,7 @@ def _validate(row: object, index: int) -> dict:
         raise Invalid(f"{where}: discriminating_tasks ({band}) exceeds tasks ({tasks})")
     # Early stopping is the calibration guards' disclosure
     # (docs/METHODOLOGY.md section 5): a task stops at 2 scored attempts
-    # per agent instead of the planned 3, skipping exactly one attempt
+    # per pair instead of the planned 3, skipping exactly one attempt
     # for this pair. The row must state the attempts actually scored;
     # truncated pass@1 is never dressed as a full round's.
     stopped = clean["early_stopped_tasks"]
@@ -144,7 +144,7 @@ def _validate(row: object, index: int) -> dict:
     if stopped:
         if attempts != 3:
             raise Invalid(f"{where}: early_stopped_tasks needs attempts_per_task 3 "
-                          f"(the guards' 2+2 shape), not {attempts}")
+                          f"(the guards' floor shape), not {attempts}")
         if scored is None:
             raise Invalid(f"{where}: an early-stopped row must publish "
                           "scored_attempts (attempts actually scored)")
@@ -299,7 +299,7 @@ def render(rows: list[dict]) -> str:
         lines.append(f"| {' | '.join(cells)} |")
     if any(row.get("early_stopped_tasks") for row in rows):
         lines.append("")
-        lines.append("Early-stopped round(s) above: tasks stopped at the 2+2 guard "
+        lines.append("Early-stopped round(s) above: tasks stopped at the floor guard "
                      "point (docs/METHODOLOGY.md section 5), so pass@1 is truncated "
                      "and biased and is not comparable to a full round's; the "
                      "discriminating-band and resolved counts are conservative "

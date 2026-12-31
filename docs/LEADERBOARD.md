@@ -23,7 +23,7 @@ typed by hand:
 | Batch 2 (Orca case study) | Claude Code + anthropic/claude-sonnet-5-6 | 6 | 3 planned, early-stopped on 6/6 tasks (12 scored, 6 skipped for this pair) | 4/12 (33.3%) (early-stopped, truncated) | 2/6 (33.3%) (lower bound) | 1/6 (16.7%) (lower bound) | flat subscription (not per attempt) | 16.4 min | 2026-12-31 | 0.1.0 (534bc44) |
 | Batch 2 (Orca case study) | Pi + radius/deepseek-v4.1-flash | 6 | 3 planned, early-stopped on 6/6 tasks (12 scored, 6 skipped for this pair) | 2/12 (16.7%) (early-stopped, truncated) | 1/6 (16.7%) (lower bound) | 1/6 (16.7%) (lower bound) | US$0.101 | 19.1 min | 2026-12-31 | 0.1.0 (534bc44) |
 
-Early-stopped round(s) above: tasks stopped at the 2+2 guard point (docs/METHODOLOGY.md section 5), so pass@1 is truncated and biased and is not comparable to a full round's; the discriminating-band and resolved counts are conservative lower bounds; mean cost and wall time per scored attempt reweight tasks and are not directly comparable either.
+Early-stopped round(s) above: tasks stopped at the floor guard point (docs/METHODOLOGY.md section 5), so pass@1 is truncated and biased and is not comparable to a full round's; the discriminating-band and resolved counts are conservative lower bounds; mean cost and wall time per scored attempt reweight tasks and are not directly comparable either.
 
 Batch 2 disclosure that travels with its rows: the Same-Wall Check
 quarantined **3 of the 6 tasks** as misleading (see
@@ -171,7 +171,7 @@ counted, never removed to improve the rate.
 
 A round run with adaptive stopping
 ([`VALIDATE-CALIBRATE.md`](VALIDATE-CALIBRATE.md)) declares how many
-of the batch's tasks stopped at the 2+2 guard point:
+of the batch's tasks stopped at the floor guard point:
 `"early_stopped_tasks": 5`, on every row of the batch (a stop is
 pooled per task, so it is a batch property; one row disclosing it
 while another hides it is rejected). Each stopped task skipped
@@ -193,7 +193,7 @@ Rendered, the disclosure travels with the numbers it qualifies
 |---|---|---|---|---|---|---|---|---|---|---|
 | Batch 2 (example) | agent-a + model-x | 6 | 3 planned, early-stopped on 5/6 tasks (13 scored, 5 skipped for this pair) | 11/13 (84.6%) (early-stopped, truncated) | 5/6 (83.3%) (lower bound) | 4/6 (66.7%) (lower bound) | not measured | not measured | not published | not published |
 
-Early-stopped round(s) above: tasks stopped at the 2+2 guard point (docs/METHODOLOGY.md section 5), so pass@1 is truncated and biased and is not comparable to a full round's; the discriminating-band and resolved counts are conservative lower bounds; mean cost and wall time per scored attempt reweight tasks and are not directly comparable either.
+Early-stopped round(s) above: tasks stopped at the floor guard point (docs/METHODOLOGY.md section 5), so pass@1 is truncated and biased and is not comparable to a full round's; the discriminating-band and resolved counts are conservative lower bounds; mean cost and wall time per scored attempt reweight tasks and are not directly comparable either.
 
 Read such a row as triage, not ranking: the band count is a
 conservative lower bound (stopping can hide an in-band task, never

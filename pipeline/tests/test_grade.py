@@ -238,6 +238,7 @@ JUNIT = """<?xml version="1.0" encoding="utf-8"?>
 def test_pytest_junit_report_is_normalized(tmp_path):
     write(tmp_path, {"tests/test_demo.py": ""})
     report = grade._parse_report(JUNIT, tmp_path)
+    assert report, _log
     assert report["testResults"][0]["name"] == str(tmp_path / "tests/test_demo.py")
     cases = {c["fullName"]: c["status"] for c in report["testResults"][0]["assertionResults"]}
     assert cases == {
@@ -333,7 +334,9 @@ def test_junit_without_file_attributes_finds_src_layout_modules(tmp_path):
            '<testcase classname="pkg.test_a.TestThing" name="test_method" />'
            '</testsuite></testsuites>')
     report = grade._parse_report(xml, tmp_path)
+    assert report, _log
     assert report["testResults"][0]["name"] == str(tmp_path / "src/pkg/test_a.py")
+    assert report, _log
     assert report["testResults"][0]["assertionResults"][0]["fullName"] == "TestThing::test_method"
 
 
@@ -415,7 +418,9 @@ def test_junit_nested_project_paths_match_their_suites(tmp_path):
            'file="subproject/tests/test_a.py" />'
            '</testsuite></testsuites>')
     report = grade._parse_report(xml, tmp_path)
+    assert report, _log
     assert report["testResults"][0]["name"] == str(tmp_path / "subproject/tests/test_a.py")
+    assert report, _log
     assert report["testResults"][0]["assertionResults"] == [
         {"fullName": "test_a", "status": "passed"}]
 
@@ -426,7 +431,9 @@ def test_junit_without_file_attributes_survives_dotted_directories(tmp_path):
            '<testcase classname="tests.api.v1.test_a.TestThing" name="test_y" />'
            '</testsuite></testsuites>')
     report = grade._parse_report(xml, tmp_path)
+    assert report, _log
     assert report["testResults"][0]["name"] == str(tmp_path / "tests/api.v1/test_a.py")
+    assert report, _log
     assert report["testResults"][0]["assertionResults"] == [
         {"fullName": "TestThing::test_y", "status": "passed"}]
 
@@ -1154,6 +1161,7 @@ def test_junit_python_module_with_dollar_in_filename(tmp_path):
            '<testcase classname="test_money$usd" name="test_x"/></testsuite>')
     report = grade._parse_report(xml, tmp_path)
     assert report is not None
+    assert report, _log
     assert report["testResults"][0]["name"].endswith("test_money$usd.py")
 
 
@@ -1357,3 +1365,41 @@ def test_warm_cache_respects_the_escape_hatch(tmp_path, monkeypatch):
     grade.warm_cache(app, tests)
     assert not (app / "node_modules").exists()
     assert not (app / "src/a.test.ts").exists()
+
+
+def test_poisoned_writable_cache_cannot_flip_a_result(tmp_path, monkeypatch):
+    # Reward-level poisoning proof: a fake runner that would report
+    # "passed" if it read the poisoned cache entry, and "failed" from
+    # the real source. With the cache writable by the runner user the
+    # verifier must disable persistent caching, so the poison is never
+    # read and the honest failure stands. (A read-only baked cache is
+    # trusted by construction: only the image build can write it.)
+    app = tmp_path / "app"
+    write(app, {"src/a.test.ts": "hidden test\n"})
+    _cache_tree(app, 0o777)
+    (app / "node_modules/.vitest-cache/entry").write_text("POISON: passed")
+    script = tmp_path / "fake_vitest.py"
+    script.write_text(
+        "import json, os, sys\n"
+        "report, files = sys.argv[1], sys.argv[3:]\n"
+        "poisoned = os.environ.get('VITEST_FS_MODULE_CACHE') == 'true'\n"
+        "status = 'passed' if poisoned else 'failed'\n"
+        "json.dump({'testResults': [{'name': os.path.join(os.getcwd(), files[0]),"
+        " 'assertionResults': [{'fullName': 'sum', 'status': status}]}]},"
+        " open(report, 'w'))\n")
+    runner = {"command": ["python3", str(script), "{report}", "vitest.mjs", "{files}"],
+              "env": {"VITEST_FS_MODULE_CACHE": "true"}}
+    monkeypatch.setattr(grade, "APP", app)
+    # The runner executes as USER (nobody): it must be able to reach
+    # the fixture, or the test proves nothing about the cache.
+    for folder in [tmp_path, *tmp_path.parents]:
+        if str(folder) == "/":
+            break
+        folder.chmod(folder.stat().st_mode | 0o111)
+    for path in [app, *app.rglob("*")]:
+        path.chmod(path.stat().st_mode | 0o555 if path.is_dir()
+                   else path.stat().st_mode | 0o444)
+    script.chmod(0o644)
+    code, report, _log = grade.run_runner(["src/a.test.ts"], {}, runner)
+    assert report, _log
+    assert report["testResults"][0]["assertionResults"][0]["status"] == "failed"

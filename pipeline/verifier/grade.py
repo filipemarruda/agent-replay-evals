@@ -1631,7 +1631,7 @@ def _writable_by_user(path: Path) -> bool:
     return bool(info.st_mode & 0o002)
 
 
-def _cache_env(runner: dict | None, app: Path = APP) -> dict[str, str]:
+def _cache_env(runner: dict | None, app: Path | None = None) -> dict[str, str]:
     """Env that lets the runner read the baked transform cache, or that
     disables persistent caching when reading it would be unsafe.
 
@@ -1640,11 +1640,14 @@ def _cache_env(runner: dict | None, app: Path = APP) -> dict[str, str]:
     entries a later phase executes, so the persistent cache is switched
     off for this run instead. ORL_NO_TRANSFORM_CACHE=1 (runner env in
     expected.json, or the verifier's own environment) is the escape
-    hatch. A task's explicit VITEST_FS_MODULE_CACHE / NODE_COMPILE_CACHE
-    in its runner env still wins, layered over this in run_runner.
+    hatch, and it wins over a runner env that asks for the cache: this
+    is layered after the runner env in run_runner. A task's explicit
+    VITEST_FS_MODULE_CACHE=false is likewise honored when the cache is
+    safe; only the safety refusal overrides the task's own setting.
     """
     if not _is_vitest(runner):
         return {}
+    app = APP if app is None else app
     runner_env = (runner or {}).get("env", {})
     if (runner_env.get("ORL_NO_TRANSFORM_CACHE") == "1"
             or os.environ.get("ORL_NO_TRANSFORM_CACHE") == "1"):
@@ -1657,8 +1660,10 @@ def _cache_env(runner: dict | None, app: Path = APP) -> dict[str, str]:
     if any(_writable_by_user(path) for root in present
            for path in [root, *root.rglob("*")]):
         return {"VITEST_FS_MODULE_CACHE": "false"}
-    env = {"VITEST_FS_MODULE_CACHE": "true"}
-    if (app / COMPILE_CACHE).is_dir():
+    env = {}
+    if "VITEST_FS_MODULE_CACHE" not in runner_env:
+        env["VITEST_FS_MODULE_CACHE"] = "true"
+    if (app / COMPILE_CACHE).is_dir() and "NODE_COMPILE_CACHE" not in runner_env:
         env["NODE_COMPILE_CACHE"] = str(app / COMPILE_CACHE)
     return env
 
@@ -1712,31 +1717,41 @@ def warm_cache(app: Path = APP, tests: Path = TESTS) -> None:
             or os.environ.get("ORL_NO_TRANSFORM_CACHE") == "1"):
         print("transform cache warmup skipped: ORL_NO_TRANSFORM_CACHE=1")
         return
-    for name in CACHE_DIRS:
-        folder = app / name
-        folder.mkdir(parents=True, exist_ok=True)
-        # Writable while warming (the runner runs as USER); locked
-        # read-only below, before the image layer is committed.
-        folder.chmod(0o777)
-        for parent in folder.parents:
-            if parent == app:
-                break
-            parent.chmod(0o755)
     installed = []
     try:
+        for name in CACHE_DIRS:
+            folder = app / name
+            folder.mkdir(parents=True, exist_ok=True)
+            # Writable while warming (the runner runs as USER); locked
+            # read-only below, before the image layer is committed.
+            # Parents keep their modes (a writable .cache scratch dir
+            # stays writable); they only gain traverse permission.
+            folder.chmod(0o777)
+            for parent in folder.parents:
+                if parent == app:
+                    break
+                parent.chmod(parent.stat().st_mode | 0o111)
         for name, path in _files(tests, "suites").items():
             target = app / Path(name).relative_to("suites")
             _install(path, target, app)
             installed.append(target)
         env = {"VITEST_FS_MODULE_CACHE": "true",
                "NODE_COMPILE_CACHE": str(app / COMPILE_CACHE)}
-        run_runner([s["file"] for s in expected["suites"]], env, runner)
+        code, _report, log = run_runner(
+            [s["file"] for s in expected["suites"]], env, runner)
+        if code == 124:
+            print(f"transform cache warmup timed out; cache may be partial\n{log[-2000:]}")
     except Exception as error:  # noqa: BLE001 - warming must not fail the build
         print(f"transform cache warmup skipped: {error}")
     finally:
         for target in installed:
             target.unlink(missing_ok=True)
-        _lock_cache(app)
+        try:
+            _lock_cache(app)
+        except OSError as error:
+            # A cache that could not be locked is refused at grade time
+            # by _cache_env; it must not fail the image build either.
+            print(f"transform cache could not be locked: {error}")
     warmed = [name for name in CACHE_DIRS
               if (app / name).is_dir() and any((app / name).rglob("*"))]
     print(f"transform cache warmed: {', '.join(warmed) or 'nothing cached'}")
@@ -1766,8 +1781,8 @@ def run_runner(files: list[str], env: dict[str, str],
     command = _limit_workers(command, workers)
     try:
         code, stdout, stderr = _as_user(
-            command, APP, _worker_env(workers) | _cache_env(runner)
-            | runner.get("env", {}) | env)
+            command, APP, _worker_env(workers) | runner.get("env", {})
+            | _cache_env(runner) | env)
     except (OSError, IndexError, ValueError) as error:
         # The runner could not even start (missing binary, empty command):
         # a clean "did not run", not a crashed grade.

@@ -122,3 +122,104 @@ def test_verdict_first_details_on_demand():
     uncalibrated = status.summarize([run(), run(phase="validate-oracle", reward=1.0),
                                      run(phase="validate-alternative", reward=1.0)])
     assert "difficulty is unproven" in uncalibrated["verdict"]
+
+
+DOCKER_PS = "\n".join(json.dumps(row) for row in [
+    {"Names": "secret-task-name__vsnh4n4__verifier__trial-main-1",
+     "CreatedAt": "2026-12-30 10:00:00 +0000 UTC", "Status": "Up 2 minutes"},
+    {"Names": "secret-task-name__vsnh4n4__verifier__trial-harbor-docker-egress-control-sidecar-1",
+     "CreatedAt": "2026-12-30 10:00:00 +0000 UTC", "Status": "Up 2 minutes (healthy)"},
+    {"Names": "other-task__pn2sdgj__environment__trial-main-1",
+     "CreatedAt": "2026-12-30 10:01:30 +0000 UTC", "Status": "Up 30 seconds"},
+    {"Names": "postgres", "CreatedAt": "2026-12-30 09:00:00 +0000 UTC",
+     "Status": "Up 1 hour"},
+    {"Names": "broken-line"},
+]) + "\nnot json\n"
+
+
+def test_parse_docker_ps_trials_only():
+    from datetime import UTC, datetime
+    found = status.parse_docker_ps(
+        DOCKER_PS, now=datetime(2026, 12, 30, 10, 2, tzinfo=UTC))
+    assert found == [
+        {"task": "secret-task-name", "phase": "verifier", "seconds": 120},
+        {"task": "other-task", "phase": "agent", "seconds": 30},
+    ]
+
+
+def test_parse_job_units_variants_and_strangers():
+    units = (
+        "secret-task-name-oracle-20261230100000000000.service loaded active running x\n"
+        "other-task-cheat-skip-tests-20261230100100000000.service loaded active running x\n"
+        "stranger-task-nop-20261230100000000000.service loaded active running x\n"
+        "orl-status.service loaded active running x\n")
+    jobs = status.parse_job_units(units, {"secret-task-name", "other-task"})
+    assert [(j["task"], j["variant"]) for j in jobs] == [
+        ("secret-task-name", "oracle"), ("other-task", "attack skip tests")]
+
+
+def test_live_block_anonymized_with_variant_and_starting():
+    live = {"available": True,
+            "containers": [{"task": "secret-task-name", "phase": "verifier",
+                            "seconds": 125}],
+            "jobs": [{"task": "secret-task-name", "variant": "oracle",
+                      "seconds": 300},
+                     {"task": "other-task", "variant": "attack skip tests",
+                      "seconds": 45}]}
+    summary = status.summarize(battery(), live=live)
+    assert summary["live"]["running"] == [
+        {"task": "Task A", "phase": "starting", "seconds": 45,
+         "variant": "attack skip tests", "variants_in_flight": []},
+        {"task": "Task B", "phase": "verifier", "seconds": 125,
+         "variant": "oracle", "variants_in_flight": []},
+    ]
+    assert summary["state"].startswith("running now — 2 trials")
+    page = status.render_html(summary)
+    assert "Running now" in page and "secret-task-name" not in page
+    assert "2m 05s" in page and "setInterval(refresh, 12000)" in page
+    assert "updated" in page and 'http-equiv="refresh"' not in page
+
+
+def test_live_ambiguous_variants_said_honestly():
+    live = {"available": True,
+            "containers": [{"task": "secret-task-name", "phase": "verifier",
+                            "seconds": 60}],
+            "jobs": [{"task": "secret-task-name", "variant": "nop", "seconds": 90},
+                     {"task": "secret-task-name", "variant": "oracle",
+                      "seconds": 90}]}
+    running = status.summarize(battery(), live=live)["live"]["running"]
+    assert running[0]["variant"] is None
+    assert running[0]["variants_in_flight"] == ["nop", "oracle"]
+
+
+def test_live_unavailable_and_empty_degrade_gracefully(monkeypatch):
+    summary = status.summarize(battery())
+    assert summary["live"] == {"available": False, "running": []}
+    assert "live view unavailable" in status.render_html(summary)
+    idle = status.summarize(battery(), live={"available": True,
+                                             "containers": [], "jobs": []})
+    assert "nothing running right now" in status.render_html(idle)
+    monkeypatch.setattr(status.shutil, "which", lambda _: None)
+    status._LIVE_CACHE.update(at=0.0, value=None)
+    assert status.probe_live() == {"available": False, "containers": [],
+                                   "jobs": []}
+    status._LIVE_CACHE.update(at=0.0, value=None)
+
+
+def test_cost_labeling_splits_prepaid_nominal_and_period():
+    import dataclasses
+    runs = [dataclasses.replace(run(phase="calibrate", agent="pi", cost=0.91, started="2026-12-29T10:00:00+00:00"),
+                                model="radius/deepseek-v4.1-flash"),
+            dataclasses.replace(run(phase="calibrate", cost=8.14, started="2026-12-29T11:00:00+00:00"),
+                                model="anthropic/claude-sonnet-5-6"),
+            run(phase="validate-nop")]  # validation records no cost
+    summary = status.summarize(runs)
+    assert summary["cost"] == {"total_usd": 9.05, "prepaid_usd": 0.91,
+                               "nominal_usd": 8.14, "since": "2026-12-29",
+                               "last_24h_usd": 0.0}
+    page = status.render_html(summary)
+    assert "recorded across all evidence since 2026-12-29" in page
+    assert "US$ 0.91 prepaid charged" in page
+    assert "nominal (subscription-paid)" in page
+    assert "Historical total, not the current round" in page
+    assert "recorded cost · all evidence" in page

@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import statistics
+import tempfile
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -124,6 +125,39 @@ def gap_medians(runs: list["Run"]) -> dict[str, float]:
     return {segment: statistics.median(values) for segment, values in seen.items()}
 
 
+@dataclass(frozen=True)
+class CalibrationStop:
+    """Why an adaptive calibration round stopped spending attempts on a task.
+
+    One record per task digest and agent pair, written next to the runs
+    it summarises (``evidence/<task>/<phase>/adaptive-stop-<digest>-<pair>.json``)
+    so a resumed round does not re-run a stopped task and reports can
+    disclose the attempts actually scored and skipped. ``reason`` is one
+    of ``decided-in-band``, ``too-easy-threshold``,
+    ``hard-candidate-threshold`` or ``full-attempts``
+    (docs/METHODOLOGY.md, "Calibration guards"). A changed task digest
+    or a different agent pair is a different record: counts restart
+    cleanly, and one pair's stop never stands in for another's.
+    ``same_wall_verdict`` is the human Same-Wall Check outcome for a
+    hard candidate, recorded in the record once the check concludes
+    (``out-of-band-hard``, ``misleading-quarantined``,
+    ``broken-quarantined`` or ``unresolved``); None while pending.
+    """
+
+    task: str
+    phase: str
+    task_digest: str
+    reason: str
+    classification: str
+    split: bool
+    per_agent: dict[str, dict[str, int]]  # agent -> {"passed": n, "scored": n}
+    scored_attempts: int
+    planned_attempts: int
+    skipped_attempts: int
+    recorded_at: str
+    same_wall_verdict: str | None = None
+
+
 def task_digest(task_dir: Path) -> str:
     """Fingerprint of what the agent receives and what grades it.
 
@@ -212,6 +246,18 @@ def save(run: Run, output: Path, root: Path = EVIDENCE) -> Path:
         raise SecretFound(f"not saved, these files look like they hold a secret: {leaks}")
     stamp = re.sub(r"[-:]", "", run.started_at[:19]) + "Z"
     folder = root / run.task / run.phase / f"{stamp}-{run.attempt}"
+    if folder.exists():
+        # Two agents' same-numbered attempts can start within the same
+        # second (interleaved adaptive rounds make this likelier): the
+        # second agent's run gets an agent-suffixed folder instead of
+        # colliding. The same agent again is a duplicate and still
+        # refused below, never replaced.
+        try:
+            other = json.loads((folder / "run.json").read_text()).get("agent")
+        except (OSError, ValueError):
+            other = None
+        if other is not None and other != run.agent:
+            folder = root / run.task / run.phase / f"{stamp}-{run.attempt}-{run.agent}"
     folder.mkdir(parents=True)
     shutil.copytree(output, folder / "output")
     (folder / "run.json").write_text(json.dumps(asdict(run), indent=2) + "\n")
@@ -220,3 +266,70 @@ def save(run: Run, output: Path, root: Path = EVIDENCE) -> Path:
 
 def load_all(root: Path = EVIDENCE) -> list[Run]:
     return [Run(**json.loads(p.read_text())) for p in sorted(root.glob("*/*/*/run.json"))]
+
+
+STOP_REASONS = frozenset({"decided-in-band", "too-easy-threshold",
+                          "hard-candidate-threshold", "full-attempts"})
+STOP_CLASSIFICATIONS = frozenset({"in-band", "too-easy-for-this-pair",
+                                  "out-of-band-hard-candidate",
+                                  "too-easy-for-this-pair-full",
+                                  "out-of-band-hard-candidate-full"})
+SAME_WALL_VERDICTS = frozenset({"out-of-band-hard", "misleading-quarantined",
+                                "broken-quarantined", "unresolved"})
+
+
+def _pair_tag(per_agent: dict) -> str:
+    """Short tag naming the agent pair a stop record belongs to."""
+    return hashlib.sha256(",".join(sorted(per_agent)).encode()).hexdigest()[:12]
+
+
+def save_stop(stop: CalibrationStop, root: Path = EVIDENCE) -> CalibrationStop:
+    """Record a calibration stop; the first record for a digest+pair stands.
+
+    A classification already decided is never rewritten by a later round,
+    so an existing record for the same task/phase/digest is returned
+    unchanged instead of replaced. The write is atomic (link a complete
+    temp file into place), so a round cut mid-write cannot leave a
+    half-written record that breaks the next resume.
+    """
+    folder = root / stop.task / stop.phase
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"adaptive-stop-{stop.task_digest}-{_pair_tag(stop.per_agent)}.json"
+    if path.exists():
+        return _load_stop(path)
+    data = (json.dumps(asdict(stop), indent=2) + "\n").encode()
+    if SECRET.search(data):
+        raise SecretFound(f"not saved, the stop record looks like it holds a secret: {path}")
+    handle, temp = tempfile.mkstemp(dir=folder, prefix=".adaptive-stop-", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "wb") as file:
+            file.write(data)
+        try:
+            os.link(temp, path)
+        except FileExistsError:  # another round recorded it first; theirs stands
+            return _load_stop(path)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+    return stop
+
+
+def _load_stop(path: Path) -> CalibrationStop:
+    stop = CalibrationStop(**json.loads(path.read_text()))
+    # The path is part of the record: a file copied under another task,
+    # phase or digest must not silently stop that task instead.
+    if (stop.task, stop.phase) != (path.parent.parent.name, path.parent.name) \
+            or path.name != f"adaptive-stop-{stop.task_digest}-{_pair_tag(stop.per_agent)}.json":
+        raise ValueError(f"{path}: stop record does not match its path "
+                         f"({stop.task}/{stop.phase}/{stop.task_digest})")
+    # The reason/classification/verdict are interpolated into generated
+    # reports: only the documented labels may travel that path.
+    if stop.reason not in STOP_REASONS or stop.classification not in STOP_CLASSIFICATIONS \
+            or stop.same_wall_verdict not in SAME_WALL_VERDICTS | {None}:
+        raise ValueError(f"{path}: undocumented stop label "
+                         f"({stop.reason!r}, {stop.classification!r}, "
+                         f"{stop.same_wall_verdict!r})")
+    return stop
+
+
+def load_stops(root: Path = EVIDENCE) -> list[CalibrationStop]:
+    return [_load_stop(p) for p in sorted(root.glob("*/*/adaptive-stop-*.json"))]

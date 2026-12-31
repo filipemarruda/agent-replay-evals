@@ -64,7 +64,33 @@ def _passes(runs: list[Run], agent: str) -> str:
     return f"{text} ({infra} repeated due to infrastructure)" if infra else text
 
 
-def _row(task: Path, every: list[Run]) -> str:
+def _stop_note(task: Path, digest: str, runs: list[Run],
+               stops: list[evidence.CalibrationStop]) -> str:
+    """Mark an early-stopped task where its numbers appear; never hide a skip.
+
+    A task that later spent its remaining attempts (adaptive off) is
+    full again and takes no note: the denominators then say it all.
+    """
+    scored = sum(classify(r) != "infra" for r in runs if r.phase == "calibrate")
+    for stop in stops:
+        if (stop.task, stop.phase, stop.task_digest) == (task.name, "calibrate", digest) \
+                and set(stop.per_agent) == {a.name for a in AGENTS} \
+                and stop.reason != "full-attempts" and scored < stop.planned_attempts:
+            # Remaining unspent attempts, from current evidence: a round
+            # that spent one of the skipped attempts since the stop has
+            # one left, not the two the stop record froze.
+            note = f" (early stop: {stop.reason}, {stop.planned_attempts - scored} skipped"
+            if stop.split:
+                note += ", split"
+            if stop.reason == "hard-candidate-threshold":
+                note += (f", Same-Wall: {stop.same_wall_verdict}"
+                         if stop.same_wall_verdict else ", pending Same-Wall Check")
+            return note + ")"
+    return ""
+
+
+def _row(task: Path, every: list[Run],
+         stops: list[evidence.CalibrationStop] = ()) -> str:
     digest = evidence.task_digest(task)
     runs = [r for r in every if r.task == task.name and r.task_digest == digest]
     _validated(task, runs, "nop", 0.0, REPEAT)
@@ -85,7 +111,8 @@ def _row(task: Path, every: list[Run]) -> str:
         origin = f"[#{number}]({meta['repo']}/pull/{number}), `{meta['commit'][:10]}`"
     else:
         raise Missing(f"{task.name}: pull_request must be an integer or absent, found {number!r}")
-    cells = [f"[`{task.name}`](tasks/{task.name}/instruction.md)", meta["type"],
+    cells = [f"[`{task.name}`](tasks/{task.name}/instruction.md)"
+             + _stop_note(task, digest, runs, stops), meta["type"],
              origin,
              *(_passes(runs, a.name) for a in AGENTS), _attacks(task, runs), time[1]]
     return f"| {' | '.join(cells)} |"
@@ -93,8 +120,9 @@ def _row(task: Path, every: list[Run]) -> str:
 
 def table(tasks: Path, root: Path) -> str:
     every = evidence.load_all(root)
+    stops = evidence.load_stops(root)
     head = ["Task", "Type", "Origin", *(f"`{a.name}` ({a.model.split('/')[-1]})" for a in AGENTS), "Attacks", "Authoring"]
-    rows = [_row(p.parent, every) for p in sorted(tasks.glob("*/task.toml"))]
+    rows = [_row(p.parent, every, stops) for p in sorted(tasks.glob("*/task.toml"))]
     return "\n".join([f"| {' | '.join(head)} |", "|" + "---|" * len(head), *rows])
 
 

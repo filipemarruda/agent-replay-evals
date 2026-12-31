@@ -13,7 +13,7 @@ COMMANDS = {
     "scaffold": "Scaffold a task from a commit: orl scaffold <commit> --name <task> --sources <glob> --repo <clone>",
     "validate": "Run the validation battery on a task: orl validate <task> [checks...] [--repeat N] [--parallel N] [--force]",
     "prewarm": "Build/warm task images before a round: orl prewarm <task>... [--parallel N]",
-    "calibrate": "Calibrate a task against agents: orl calibrate <task>... [--attempts N] [--prewarm]",
+    "calibrate": "Calibrate a task against agents: orl calibrate <task>... [--attempts N] [--prewarm] [--adaptive]",
     "report": "Regenerate or check the results table: orl report --write | --check",
     "leaderboard": "Render the aggregate leaderboard table: orl leaderboard <aggregate.json>",
     "reproduce": "Reproduce a published validation report: orl reproduce [--workdir DIR]",

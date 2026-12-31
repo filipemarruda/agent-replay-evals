@@ -348,6 +348,8 @@ def test_leaderboard_full_round_renders_as_before():
      "passed_attempts": None},                                   # actual attempts hidden
     {"early_stopped_tasks": 5, "scored_attempts": 18},           # skips not in the count
     {"early_stopped_tasks": 0, "scored_attempts": 13},           # partial dressed as full
+    {"early_stopped_tasks": 6, "scored_attempts": 12,
+     "passed_attempts": 12, "resolved_tasks": 4},                # 4 resolved hold at most 8 passes
 ])
 def test_leaderboard_rejects_inconsistent_early_stopping(overrides):
     with pytest.raises(leaderboard.Invalid):
@@ -385,7 +387,10 @@ def test_report_marks_an_early_stopped_task(monkeypatch, tmp_path):
     row = place.table().splitlines()[-1]
     assert "(early stop: decided-in-band, 2 skipped, split)" in row
     assert "| 2/2 | 0/2 |" in row
-    # Spending the remaining attempts makes it full again: no note.
+    # Spending one skipped attempt since the stop: one remains, and the
+    # note counts from current evidence, not the frozen stop record.
     place.add("calibrate", 1.0, agent="claude-code", model="anthropic/m")
+    assert "(early stop: decided-in-band, 1 skipped, split)" in place.table()
+    # Spending the last one makes it full again: no note.
     place.add("calibrate", 0.0, agent="pi")
     assert "early stop" not in place.table()

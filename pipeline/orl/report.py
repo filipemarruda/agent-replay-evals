@@ -75,7 +75,10 @@ def _stop_note(task: Path, digest: str, runs: list[Run],
     for stop in stops:
         if (stop.task, stop.phase, stop.task_digest) == (task.name, "calibrate", digest) \
                 and stop.reason != "full-attempts" and scored < stop.planned_attempts:
-            note = f" (early stop: {stop.reason}, {stop.skipped_attempts} skipped"
+            # Remaining unspent attempts, from current evidence: a round
+            # that spent one of the skipped attempts since the stop has
+            # one left, not the two the stop record froze.
+            note = f" (early stop: {stop.reason}, {stop.planned_attempts - scored} skipped"
             if stop.split:
                 note += ", split"
             if stop.reason == "hard-candidate-threshold":

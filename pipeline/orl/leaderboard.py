@@ -153,6 +153,16 @@ def _validate(row: object, index: int) -> dict:
                           f"tasks x attempts_per_task - early_stopped_tasks "
                           f"({tasks * attempts - stopped}); each stopped task "
                           "skips exactly one attempt for this pair")
+        if passed is not None and resolved is not None:
+            # A stopped task holds at most 2 passes for this pair, a full
+            # task 3: resolved tasks cannot supply more passes than that,
+            # however the stopped tasks are distributed among them.
+            full_resolved = min(resolved, tasks - stopped)
+            most_passes = 3 * full_resolved + 2 * (resolved - full_resolved)
+            if passed > most_passes:
+                raise Invalid(f"{where}: passed_attempts ({passed}) cannot fit in "
+                              f"{resolved} resolved tasks with {stopped} "
+                              f"early-stopped (at most {most_passes} passes)")
     elif stopped == 0 and scored is not None and scored != tasks * attempts:
         raise Invalid(f"{where}: early_stopped_tasks is 0 but scored_attempts "
                       f"({scored}) is not the full {tasks * attempts}; publish "

@@ -26,8 +26,11 @@ burning the evaluation is what the batch taught us about the method.
 
 ### Most tasks were too easy
 
-The calibration target was a discriminating band: neither 0% nor 100% pass
-rate, so a task can actually separate a good agent setup from a very good
+The calibration target was a discriminating band: neither 0% nor 100%
+pooled pass rate across both agent setups (per-agent counts reported
+alongside; the full definition, thresholds, and early-stopping risk
+are the [calibration guards](METHODOLOGY.md#calibration-guards)), so
+a task can actually separate a good agent setup from a very good
 one. **Only 1 of the 6 tasks landed in that band.** The other five were
 solved consistently by the frontier agent setups tested.
 
@@ -102,7 +105,10 @@ The follow-up to the first batch's lesson — difficulty from commit
 selection — is built. This is a progress report, not a calibration
 result: no agent has been measured on the second batch yet, so the
 success criterion (materially more than 1 of 6 tasks in the
-neither-0%-nor-100% band) is still unmeasured. Aggregate numbers only,
+neither-0%-nor-100% pooled band, as defined by the
+[calibration guards](METHODOLOGY.md#calibration-guards) — including
+that an early-stopped round can only undercount the band, never
+inflate it) is still unmeasured. Aggregate numbers only,
 as before; the tasks stay private.
 
 ### Selection funnel

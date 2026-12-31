@@ -21,6 +21,7 @@ when they exist. Nothing here guesses those numbers.
 |---|---:|---:|---|
 | Mining + scaffolding (machine) | seconds | seconds to ~6 min | measured, see below |
 | Environment setup + gates (machine) | ~1 min typical; minutes on JVM/cold caches | ~20 min of suite runs (batch 2) | measured |
+| Cold image build + cache warmup (setup, prewarm) | ~5.5 min cold; seconds when cached | ~33 min build/warmup cold (derived: 6 × 5.5), off the attempts' clock | measured per task (batch-2 validation); batch figure derived |
 | Human authoring + calibration, end to end | order of 1 hour (batch 1) | order of 6 hours (derived: 6 × ~1 h) | reported for batch 1 |
 | Calibration attempts | 6 scored (2 agents × 3) | 36 scored (18 prepaid-quota + 18 subscription) | by design |
 | Calibration dollars | **not measured** in public sources | **not measured**; prepaid side guarded at US$5 cumulative | see guard section |
@@ -66,8 +67,39 @@ from. The batch-2 funnel is the expensive version — a wider window
 Setup is paid once per environment/stack and then amortized across
 gates and tasks that reuse it (batch 2: about 3.5 minutes to install
 dependencies once for the whole batch, per [results](RESULTS.md) —
-derived, that is ~0.6 min per task). Per-task container image builds
-on the Docker bench are **not measured** in any published report.
+derived, that is ~0.6 min per task).
+
+### Image builds and prewarm: ~5.5 min cold per task, paid as setup
+
+Per-task container image builds on the Docker bench — environment
+image plus verifier image, the latter including the transform-cache
+warmup baked in since [#78](https://github.com/filipemarruda/agent-replay-evals/issues/78) —
+measure **≈5.5 min per task cold** (batch-2 validation, recorded in
+[#83](https://github.com/filipemarruda/agent-replay-evals/issues/83);
+not yet in a published aggregate report). Derived for a batch of six
+cold tasks: **≈33 min of build/warmup**. Since #83 that cost is paid
+up front by `orl prewarm` / `orl calibrate --prewarm` and reported as
+setup, separately from attempt time (see
+[VALIDATE-CALIBRATE.md](VALIDATE-CALIBRATE.md)): at the default
+`--parallel 2` the wall time is ideally about half the 33 min if the
+bench is not saturated — that halving is derived arithmetic, not a
+measurement, and parallel builds are not capped by the tasks'
+container limits, so a saturated bench gives some of it back. An
+unchanged task digest is a cached no-op check (seconds, expected;
+not separately measured), and a changed `environment/`/`tests/`
+rebuilds and rewarms only that image. A failed build stops the round
+before any attempt or quota, so prewarm is also the pre-flight.
+
+Disk is the other side of keeping a round warm: two prewarm tags per
+task plus Harbor's tags over the same layers (tags are cheap; layers
+are the footprint), the two images sharing base and install layers,
+the verifier adding its `tests/` copy and baked cache. No per-task
+GB figure is measured; leave tens of GB free, watch
+`docker system df`, and prune between batches — old `orl-prewarm/*`
+tags, then `docker image prune` — never mid-round, which would
+re-cold the next attempt. `docker image prune -a` starts the bench
+fully clean at the price of full cold builds and base pulls next
+round.
 
 ### Gates: seconds, except cold compiled stacks
 
@@ -275,7 +307,12 @@ attempt, 5.5 hours per task (6 attempts), 33 hours per batch of six
 (36 attempts), excluding builds and infrastructure retries. That is
 a worst-case bound for scheduling, not an expectation — real
 attempts that solve or fail normally end far sooner, by an amount
-nobody has published yet.
+nobody has published yet. Cold builds sit outside that clock when
+the round starts with `--prewarm`: ≈5.5 min per task of setup
+(≈33 min for six, derived), reported separately, so attempt timings
+carry no cold-build time. Without prewarm the same builds land
+inside the first attempt of each task instead — same machine time,
+worse measurement.
 
 ## How it scales: marginal cost of one more task
 
@@ -285,6 +322,7 @@ nobody has published yet.
 | Candidate triage | Human minutes, unmeasured separately | The pool is finite: 384 → 74 → 6 in batch 2; a bigger batch needs a wider window or a looser filter, which costs triage quality or time |
 | Scaffold | ~0.2–0.4 s machine | Measured across stacks |
 | Environment setup | ~0 once the stack's install is warm; cold install 7–48 s by stack | Amortized; batch 2 paid ~3.5 min once for six tasks |
+| Image build + warmup (prewarm) | ~5.5 min cold; ~0 (cached no-op) for an unchanged digest | Linear in distinct environment/tests folders; paid as setup before the round, parallelizable (`--parallel`, default 2) |
 | Gates | ~3.3 min/task derived from batch 2 (20 min / 6); seconds on small repos | Linear in tasks and in hidden-suite size; JVM/cold builds dominate where they apply |
 | Human authoring | The dominant term: batch-1 order ~1 h/task end to end including calibration | Linear, and not compressible by the pipeline; weaker alternatives/probes buy speed at validation depth (batch 2) |
 | Calibration attempts | 6 scored attempts (3 prepaid + 3 subscription), plus retries and hardening passes (~1.7× observed in batch 1) | Linear in tasks × agents × attempts |
@@ -306,8 +344,10 @@ Explicitly open, so nobody budgets on a guess:
   will produce the first publishable aggregate; this report's
   calibration row gets filled in then).
 - Observed calibration wall time per attempt.
-- Container validation battery wall time (batch 2, pending) and
-  per-task image build time on the bench.
+- Container validation battery wall time (batch 2, pending).
+  Per-task cold image build is ≈5.5 min (batch-2 validation, via
+  #83); the prewarm wall time at `--parallel 2`, the cached no-op
+  time, and the per-task disk footprint are not measured yet.
 - Authoring-only human time, split from calibration supervision and
   triage.
 - Subscription-agent quota consumption per attempt (its dollar cost

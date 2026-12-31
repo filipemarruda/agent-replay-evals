@@ -1,0 +1,207 @@
+# Calibration parallelism: evaluation and decision
+
+Calibration runs one attempt at a time on an idle bench today. This page
+records the evaluation of parallelizing it (issue #84) and the decision
+that came out of it:
+
+> **Decision: do not implement calibration parallelism yet.** The only
+> overlap that is safe on paper — one attempt's agent phase beside
+> another attempt's verifier phase — cannot be scheduled with the
+> current Harbor job model, and the overlap that can be scheduled
+> (whole trials side by side) puts two verifier phases, or an agent
+> phase and a verifier phase, in uncontrolled contention on a bench
+> that cannot honestly hold two attempts plus its neighbours. The
+> sequential default stays. Parallelism becomes implementable after
+> the pilot measurement described at the end, on the reference bench,
+> shows bounded distortion — not before.
+
+Nothing here is a new measurement. The numbers are the ones already
+published for validation throughput and the reference bench shape;
+where a number would have to come from a pilot that has not run, this
+page says so instead of estimating it into existence.
+
+## The five questions
+
+### 1. What can overlap?
+
+An attempt is one Harbor job with two phases inside it: the agent
+works in its container (mostly waiting on a remote model, with bursts
+of local tool execution), then the verifier grades the submission in a
+separate no-network container (CPU-heavy local test execution). The
+pipeline starts the job and collects it; it has no hook between the
+phases.
+
+That shapes every candidate overlap:
+
+- **Agent phase of one attempt × verifier phase of another** is the
+  natural overlap — remote waiting beside local CPU work. It is also
+  the one the current job model cannot schedule: phases are internal
+  to a Harbor trial, so from outside you can only start whole trials
+  and let their phases land where they land. Two trials started
+  together drift; sooner or later both are in verifier phase, or an
+  agent's local tool burst lands inside the other attempt's verifier
+  run. The safe overlap exists only as an average, never as a
+  guarantee.
+- **Verifier × verifier** is what validation already does, measured:
+  sequential ≈ 8 runs/hour, `--parallel 2` ≈ 12/hour, `--parallel 3`
+  with runner workers capped at container CPUs ≈ 27/hour at load
+  ≈ 42, and uncapped workers at load ≈ 109 buying contention, not
+  throughput. Validation can afford this because a gate is pass/fail
+  against a known answer and its wall time is not a reported
+  measurement of an agent. Calibration's verifier time *is* reported
+  per attempt, and a timing-sensitive test has already flaked once
+  under contention during validation — in calibration, that flake
+  moves a task across the band edge and is indistinguishable from an
+  agent failure.
+- **Agent × agent** (different agents, same or different tasks) looks
+  cheap because both mostly wait on remote models. But "mostly" is
+  doing the work: each agent container also runs local tools, builds,
+  and test suites of its own choosing, uncapped. Two agents' local
+  bursts colliding distort both attempts' wall times, and neither
+  attempt's record would show why.
+- **Same agent, different tasks** has the same problem plus a
+  reporting one: per-agent aggregates would mix contended and
+  uncontended attempts.
+
+### 2. What must stay exclusive?
+
+Anything whose timing is reported per attempt must not be distorted by
+a neighbour, or the distortion must be measured and bounded. Per
+attempt, calibration reports wall time and cost:
+
+- **Cost** (prepaid agent) is billed by the provider per run and is
+  unaffected by local contention. Parallelism does not contaminate
+  it — except through the stopping guard, below.
+- **Wall time** is entirely local and entirely contaminable. Agent
+  phase time, verifier phase time, and their sum are only comparable
+  to sequential rounds if nothing else was competing for the bench.
+- **Reward** is contaminable at the margin: a verifier under CPU
+  contention runs timing-sensitive tests slower, and an agent under
+  contention burns its timeout budget on local work. Both failure
+  modes look like agent behaviour in the evidence.
+
+So the exclusive set is: the verifier phase of any scored attempt,
+and the local-execution parts of its agent phase — which, without a
+phase hook, means the whole trial.
+
+### 3. Resource budget
+
+Reference bench: 12 vCPU, 12 GB RAM, possibly with neighbours whose
+load is not ours to spend. Attempt containers are 4 CPU / 5 GB.
+
+| Concurrency | CPU claim | RAM claim | Headroom |
+| --- | ---: | ---: | --- |
+| 1 (today) | 4 / 12 | 5 / 12 GB | 8 vCPU, 7 GB for host, Docker, neighbours |
+| 2 | 8 / 12 | 10 / 12 GB | 4 vCPU, 2 GB — host and Docker alone can eat this |
+| 3 | 12 / 12 | 15 / 12 GB | RAM overcommitted before neighbours |
+
+Two concurrent attempts fit on paper and leave almost nothing: the
+runner-worker cap that made validation parallelism work (workers =
+container CPUs) means two verifier phases legitimately want 8 cores,
+and the remaining 4 cover the host, Docker, the second agent's local
+bursts, and any neighbour. Validation's `--parallel 3` ≈ 27 runs/hour
+was measured on gates whose containers are the same shape — it worked
+because validation tolerates the load-42 regime; calibration timing
+does not. Three concurrent attempts claim more RAM than the bench
+has and are out regardless.
+
+Honest concurrency on this bench, for scored attempts, is therefore
+**1**, with 2 as the candidate a pilot would have to vindicate.
+
+### 4. When parallelism invalidates comparison
+
+If a parallel mode is ever offered, its numbers split into two
+classes, and reports must not mix them:
+
+- **Comparable to sequential rounds:** band classification (with the
+  flake caveat above), pass/fail counts, and provider-billed cost per
+  attempt.
+- **Not comparable:** per-attempt and mean wall time, agent-phase and
+  verifier-phase durations, and any leaderboard column derived from
+  them. A parallel round's timing column must be marked as such or
+  left unmeasured, the same way early-stopped rounds mark truncated
+  pass@1 (see the calibration guards in
+  [`METHODOLOGY.md`](METHODOLOGY.md)).
+
+Evidence from a parallel round would have to record the concurrency
+and what else was running, so a later reader can tell contended
+attempts from clean ones. Without that record, parallel evidence
+silently poisons sequential comparisons.
+
+### 5. Guard, lock, and resume semantics under concurrency
+
+Today's code assumes one attempt at a time in four places; each would
+need a stated behaviour before concurrency is safe:
+
+- **Exclusive bench lock.** Attempts hold the bench alone
+  (`measure` mode) and calibration refuses to start if any container
+  is running. A parallel mode replaces "idle bench" with "bench
+  running only this round's attempts" — a weaker claim that must
+  still exclude validation jobs and neighbours' containers it cannot
+  see.
+- **US$5 prepaid stopping guard.** The guard is a stopping threshold,
+  not a cap: before each prepaid attempt it checks
+  `spent + max(recorded costs) > limit` and refuses to start. With
+  two prepaid attempts in flight, both pass the check against the
+  same recorded spend, so the overshoot bound grows by one whole
+  attempt's cost beyond today's: worst case recorded spend after the
+  round is `limit + max(cost)` today, `limit + 2 × max(cost)` at
+  concurrency 2 (in general `limit + concurrency × max(cost)`).
+  Fixing this means reserving an estimated cost per in-flight prepaid
+  attempt against the guard — doable, but it is new guard semantics,
+  not a flag flip.
+- **Infra retry counting.** More than 2 infra failures for one
+  task/agent pair stops the round. Under contention, infra failures
+  (environment start timeouts, verifier flakes) become more likely
+  and correlated; counting them per pair as today could stop a round
+  for what is really a scheduling problem, or retry into the same
+  contention.
+- **Resume and digest counting.** Attempts are counted from saved
+  evidence for the task digest; a cut round adopts jobs left on the
+  bench. Concurrent attempts multiply the adoption cases (two jobs
+  left, one collected), and two writers appending evidence need the
+  counting to stay exact — the local round lock already serializes
+  invocations, but in-round concurrency would need its own care.
+
+None of these is insoluble. All of them are semantics that must be
+designed and tested, which is only worth doing once the pilot shows
+the prize is real.
+
+## What the prize would be, honestly
+
+A 36-attempt round at the optimized sequential pace is an estimated
+5.5–6 hours. Perfect 2-way overlap would halve that; validation's
+measured `--parallel 2` gain was ≈ 8 → 12 runs/hour (1.5×, not 2×),
+and that was verifier-only work with no agent phase and no timing
+comparability to protect. A realistic parallel calibration gain is
+therefore somewhere under 1.5×, bought with non-comparable timings, a
+weaker guard bound, and flake risk at the band edge. Adaptive
+stopping and pre-warming attack the same wall time without touching
+measurement validity, which is why they go first.
+
+## The pilot that would change this decision
+
+Before any parallel mode is offered for scored rounds, measure
+distortion on the reference bench with throwaway (`--phase pilot`)
+attempts, which spend no scored evidence:
+
+1. Pick one task and one agent; run several pilot attempts
+   sequentially on an idle bench. Record agent-phase duration,
+   verifier-phase duration, reward, and bench load.
+2. Run the same pilot attempts at concurrency 2 (whole trials side
+   by side, runner workers capped at container CPUs), same records,
+   plus what the neighbouring trial was doing.
+3. Compare distributions, not single runs: median and spread of
+   phase durations, any reward flips, any infra failures that
+   sequential runs did not produce.
+4. Pre-register the acceptance bar before running — for example:
+   median verifier-phase distortion under 5%, no reward flips, no
+   new infra failures — and publish the result either way.
+
+If the pilot clears its bar, implement the smallest safe step:
+opt-in concurrency capped at 2, default sequential, guard reserving
+in-flight prepaid cost, evidence recording concurrency, reports
+marking parallel timings non-comparable. If it does not clear the
+bar, this page is the record of why calibration stays sequential, and
+the question reopens only when the bench shape or Harbor's phase
+hooks change.

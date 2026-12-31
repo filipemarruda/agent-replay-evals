@@ -197,6 +197,19 @@ cheats, authoring notes, or the recorded difficulty does not. If a
 previous round was cut off after starting a job on the bench, the next
 run adopts that job's result instead of starting a duplicate.
 
+**Calibration guards (definitions only, not yet mechanism).** What
+counts as in the discriminating band, too easy, or an
+out-of-band-hard candidate — pooled across both agents with
+per-agent counts always reported, a floor of 2 scored attempts per
+agent (4 pooled) before any classification, thresholds at the 2+2
+prefix, the early-stopping risk table, and the Same-Wall Check that
+separates genuinely hard from misleading/broken — is defined in
+[`METHODOLOGY.md`](METHODOLOGY.md#calibration-guards). Those
+definitions assume the 2 agents × 3 attempts shape above. The code
+described on this page does not stop early: it runs the fixed
+`--attempts` for every task/agent pair, agent-at-a-time, until an
+adaptive mechanism is built to consume the definitions.
+
 ## The fixed agent pair (today's honest limit)
 
 Calibration does not take "bring your own agent" configuration. The

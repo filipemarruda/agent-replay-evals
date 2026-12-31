@@ -1374,6 +1374,11 @@ def test_poisoned_writable_cache_cannot_flip_a_result(tmp_path, monkeypatch):
     # verifier must disable persistent caching, so the poison is never
     # read and the honest failure stands. (A read-only baked cache is
     # trusted by construction: only the image build can write it.)
+    if os.geteuid() != 0:
+        # run_runner drops to USER and chowns its scratch dir; only
+        # root can. The env-level refusal is covered unconditionally
+        # by test_writable_cache_is_never_read.
+        pytest.skip("needs root to run the runner as USER")
     app = tmp_path / "app"
     write(app, {"src/a.test.ts": "hidden test\n"})
     _cache_tree(app, 0o777)

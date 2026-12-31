@@ -126,11 +126,12 @@ def test_gap_breakdown_of_old_evidence_is_empty():
 
 
 def test_gap_medians_over_runs():
-    runs = [a_run(timing=TIMING),
-            a_run(timing={**TIMING, "first_runner_started_at": "2026-12-28T10:02:47Z"}),
+    runs = [a_run(timing=TIMING),  # gap 77
+            a_run(timing={**TIMING, "first_runner_started_at": "2026-12-28T10:02:47Z"}),  # 137
+            a_run(timing={**TIMING, "first_runner_started_at": "2026-12-28T10:17:10Z"}),  # 1000
             a_run()]  # pre-#82 run: contributes nothing
     medians = evidence.gap_medians(runs)
-    assert medians["agent_to_first_runner"] == (77 + 137) / 2
+    assert medians["agent_to_first_runner"] == 137  # median, not the mean
     assert medians["collect_and_stop"] == 30
 
 

@@ -82,12 +82,14 @@ def _timing(folder: Path, trial: dict) -> dict[str, str] | None:
         marks = json.loads((folder / "verifier/timing.json").read_text())
     except (OSError, ValueError):
         marks = {}
-    if isinstance(marks, dict):
-        floor = _instant(timing.get("verifier_started_at")) or _instant(trial.get("started_at"))
+    if isinstance(marks, dict) and "verifier_started_at" in timing:
+        # Without Harbor's verifier boundary there is nothing to check
+        # a marker against, so none is believed.
+        floor = _instant(timing["verifier_started_at"])
         ceiling = _instant(trial.get("finished_at"))
         for name in _GRADE_MARKS:
             at = _instant(marks.get(name))
-            if at is not None and (floor is None or at >= floor) \
+            if at is not None and floor is not None and at >= floor \
                     and (ceiling is None or at <= ceiling):
                 timing[name] = marks[name]
     return timing or None

@@ -130,7 +130,10 @@ derives the segments, and `evidence.gap_medians(runs)` their medians:
 | `agent_to_first_runner` | agent finished → first runner process | The gap itself; the three segments above sum to it |
 
 The sum matters: work merely moved earlier still lands inside these
-boundaries, so no segment can quietly exclude it. What the pinned
+boundaries, so no segment can quietly exclude it. Harbor records no
+finer boundary inside `verifier_env_start` — image resolve, container
+create/start, and submission copy-in are one segment until upstream
+exposes them separately, which is part of the upstream ask below. What the pinned
 Harbor (0.32.0) does inside `verifier_env_start`, from its source:
 the single-step trial runs agent, artifact collection, and agent
 environment stop strictly before `_run_verifier`, which creates the

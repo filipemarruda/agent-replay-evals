@@ -161,3 +161,15 @@ def test_broken_timing_file_is_ignored(tmp_path):
     [run] = read(tmp_path)
     assert run.timing["verifier_started_at"] == "2026-12-28T10:01:00Z"
     assert "grade_started_at" not in run.timing
+
+
+def test_grade_markers_without_a_verifier_phase_are_not_believed(tmp_path):
+    # No Harbor verifier boundary to check against: a planted
+    # timing.json inside the trial window still proves nothing.
+    write_trial(tmp_path, "t1", finished_at="2026-12-28T10:06:00Z",
+                agent_execution=PHASES["agent_execution"])
+    (tmp_path / "t1/verifier").mkdir()
+    (tmp_path / "t1/verifier/timing.json").write_text(json.dumps(MARKS))
+    [run] = read(tmp_path)
+    assert "grade_started_at" not in run.timing
+    assert run.timing["agent_execution_finished_at"] == "2026-12-28T10:00:30Z"

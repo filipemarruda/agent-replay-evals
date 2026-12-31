@@ -43,6 +43,7 @@ TIMEOUT = 600
 # outside grade() — the build-time cache warmup marks nothing.
 _TIMING: dict[str, str] = {}
 _TIMING_OUT: Path | None = None
+_TIMING_WARNED = False
 
 
 def _mark(name: str, at: datetime | None = None) -> None:
@@ -52,13 +53,21 @@ def _mark(name: str, at: datetime | None = None) -> None:
     _TIMING[name] = (at or datetime.now(timezone.utc)).isoformat().replace("+00:00", "Z")
     try:
         # Never write through a link: the agent container shares this
-        # folder's mount and could plant one before it is stopped.
+        # folder's mount and could plant one (or a directory wearing
+        # the name) before it is stopped.
         target = _TIMING_OUT / "timing.json"
         if target.is_symlink():
             target.unlink()
+        elif target.is_dir():
+            shutil.rmtree(target)
         target.write_text(json.dumps(_TIMING, indent=2) + "\n")
-    except OSError:
-        pass
+    except OSError as error:
+        # Best-effort, but not silent: a missing boundary is exactly
+        # what #82 exists to notice.
+        global _TIMING_WARNED
+        if not _TIMING_WARNED:
+            _TIMING_WARNED = True
+            print(f"timing markers not recorded: {error}", file=sys.stderr)
 
 # Never taken from the agent, even inside `sources`. `*` also matches `/`.
 # Test files, test-runner configuration (Vitest/Vite/Jest/Babel/pytest and
@@ -106,8 +115,7 @@ _NOT_SOURCES = ["*.test.*", "*.test-*", "*.spec.*", "*_test.go", "*_test.rs", "*
                 # Cargo's conventional integration tests, any name.
                 "*/tests/*.rs",
                 "*/__pycache__/*", "*.pyc", "*/.git", "*/.git/*",
-                "*/expected.json", "*/grade.json", "*/reward.txt", "*/reward.json",
-                "*/timing.json"]
+                "*/expected.json", "*/grade.json", "*/reward.txt", "*/reward.json"]
 NOT_SOURCES = _NOT_SOURCES + [p[2:] for p in _NOT_SOURCES if p.startswith("*/")]
 # Added code that reaches for the tests, the reward, or the probe channel.
 # A heuristic, not a proof: string building evades any text search, which is
@@ -539,8 +547,13 @@ def _as_user(argv: list[str], cwd: Path,
     base = {"PATH": os.environ["PATH"], "HOME": "/tmp", "CI": "1", "NO_COLOR": "1"}
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         # Argv list, no shell; the script is author-trusted from /tests.
+        # The first runner process is where the agent→verifier gap
+        # ends (#82); probes spawn later runners and do not move it.
+        # Captured before the spawn, recorded only if it succeeds.
+        spawning = datetime.now(timezone.utc)
         child = subprocess.Popen(argv, cwd=cwd, env=base | (env or {}), stdin=subprocess.DEVNULL, stdout=out,
                                  stderr=err, user=USER, group=USER, extra_groups=[], start_new_session=True)
+        _mark("first_runner_started_at", spawning)
         try:
             code = child.wait(TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -1814,9 +1827,6 @@ def run_runner(files: list[str], env: dict[str, str],
         _prepare_gradle(APP, runner.get("env", {}))
     workers = _worker_limit(runner.get("env", {}), env)
     command = _limit_workers(command, workers)
-    # The first runner process is where the agent→verifier gap ends
-    # (#82); probes spawn later runners and do not move it.
-    _mark("first_runner_started_at")
     try:
         code, stdout, stderr = _as_user(
             command, APP, _worker_env(workers) | runner.get("env", {})
@@ -2004,8 +2014,13 @@ def main(sent: Path = SENT, app: Path = APP, tests: Path = TESTS, out: Path = OU
         (out / "reward.txt").unlink()  # never write the reward through a link
     (out / "reward.txt").write_text("0\n")
     # Same for the timing markers: whatever the agent left in the
-    # shared verifier folder is not a measurement (#82).
-    (out / "timing.json").unlink(missing_ok=True)
+    # shared verifier folder is not a measurement (#82), including a
+    # directory wearing the name.
+    planted = out / "timing.json"
+    if planted.is_dir() and not planted.is_symlink():
+        shutil.rmtree(planted, ignore_errors=True)
+    else:
+        planted.unlink(missing_ok=True)
     # The runner executes agent code as USER; the hidden tests and the
     # expected results must not be readable by it. The scaffold image also
     # chmods /tests, but the verifier does not rely on the image alone:

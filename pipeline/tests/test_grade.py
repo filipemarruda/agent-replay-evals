@@ -1411,3 +1411,90 @@ def test_poisoned_writable_cache_cannot_flip_a_result(tmp_path, monkeypatch):
     code, report, _log = grade.run_runner(["src/a.test.ts"], {}, runner)
     assert report, _log
     assert report["testResults"][0]["assertionResults"][0]["status"] == "failed"
+
+
+def test_grade_marks_phase_timing(bed, monkeypatch):
+    # #82: markers land in timing.json (preserved with the trial) and
+    # in grade.json, in order, timestamps only.
+    from datetime import datetime, timezone
+    started = datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(grade, "_GRADE_STARTED_AT", started)
+    assert bed.run() == []
+    timing = json.loads((bed.out / "timing.json").read_text())
+    assert json.loads((bed.out / "grade.json").read_text())["timing"] == timing
+    assert list(timing) == ["grade_started_at", "submission_taken_at",
+                            "suites_ready_at", "grade_finished_at"]
+    assert timing["grade_started_at"] == "2026-12-28T10:00:00Z"
+    assert list(timing.values()) == sorted(timing.values())
+    assert timing["grade_finished_at"] > timing["grade_started_at"]
+
+
+def test_first_runner_mark_is_the_first_spawn(bed, monkeypatch):
+    # The mark is taken at the actual spawn in _as_user (not when the
+    # runner is merely prepared), recorded only if the spawn succeeds,
+    # and later probe runners do not move it.
+    bed.run()
+    spawns = []
+
+    class Child:
+        def wait(self, timeout=None):
+            return 0
+
+    def popen(argv, **kwargs):
+        spawns.append(argv)
+        if len(spawns) == 1:
+            raise OSError("no such binary")
+        return Child()
+
+    monkeypatch.setattr(grade.subprocess, "Popen", popen)
+    monkeypatch.setattr(grade, "_kill_leftovers", lambda: None)
+    with pytest.raises(OSError):
+        grade._as_user(["missing"], bed.app)
+    assert "first_runner_started_at" not in json.loads((bed.out / "timing.json").read_text())
+    grade._as_user(["runner"], bed.app)
+    first = json.loads((bed.out / "timing.json").read_text())["first_runner_started_at"]
+    grade._as_user(["runner"], bed.app)
+    assert json.loads((bed.out / "timing.json").read_text())["first_runner_started_at"] == first
+
+
+def test_planted_timing_is_replaced_not_believed(bed):
+    # The agent shares the verifier folder's mount: a planted
+    # timing.json (or a symlink/directory wearing its name) is not a
+    # measurement and must not abort the grade.
+    (bed.out / "timing.json").write_text('{"grade_started_at": "2020-01-01T00:00:00Z"}')
+    assert bed.run() == []
+    timing = json.loads((bed.out / "timing.json").read_text())
+    assert timing["grade_started_at"] > "2020-01-01"
+    (bed.out / "timing.json").unlink()
+    (bed.out / "timing.json").symlink_to(bed.app / TARGET)
+    bed.run()
+    assert not (bed.out / "timing.json").is_symlink()
+    assert "export const revert" in (bed.app / TARGET).read_text()
+    (bed.out / "timing.json").unlink()
+    (bed.out / "timing.json").mkdir()
+    (bed.out / "timing.json/planted").write_text("x")
+    assert bed.run() == []
+    assert json.loads((bed.out / "timing.json").read_text())["grade_started_at"] > "2020-01-01"
+    # main() clears a planted file before grading even starts.
+    (bed.out / "timing.json").write_text('{"grade_started_at": "2020-01-01T00:00:00Z"}')
+    shutil.rmtree(bed.sent)
+    with pytest.raises(grade.NoSubmission):
+        grade.main(bed.sent, bed.app, bed.tests, bed.out)
+    assert json.loads((bed.out / "timing.json").read_text())["grade_started_at"] > "2020-01-01"
+
+
+def test_probe_only_grade_records_first_runner(bed):
+    # Probes run in a fresh process importing grade from /tests; the
+    # timing folder rides the environment so their first spawn is
+    # recorded and the parent's later markers do not erase it.
+    from pathlib import Path
+    expected = {**EXPECTED, "suites": []}
+    write(bed.tests, {"expected.json": json.dumps(expected),
+                      "grade.py": Path(grade.__file__).read_text(),
+                      "probes/revert.py": "import grade\ngrade._mark('first_runner_started_at')\n"})
+    assert bed.run() == []
+    timing = json.loads((bed.out / "timing.json").read_text())
+    assert "first_runner_started_at" in timing
+    assert timing["grade_started_at"] <= timing["first_runner_started_at"] \
+        <= timing["grade_finished_at"]
+    assert json.loads((bed.out / "grade.json").read_text())["timing"] == timing

@@ -93,3 +93,83 @@ def test_an_agent_cut_by_an_outage_of_the_model_is_not_graded(tmp_path, retries,
     (tmp_path / "t1/agent/pi.txt").write_text("\n".join(lines))
     [run] = read(tmp_path)
     assert (run.failure, run.cost_usd) == (failure, 0.02)
+
+
+PHASES = {
+    "environment_setup": {"started_at": "2026-12-28T10:00:00Z", "finished_at": "2026-12-28T10:00:20Z"},
+    "agent_setup": {"started_at": "2026-12-28T10:00:20Z", "finished_at": "2026-12-28T10:00:25Z"},
+    "agent_execution": {"started_at": "2026-12-28T10:00:25Z", "finished_at": "2026-12-28T10:00:30Z"},
+    "verifier": {"started_at": "2026-12-28T10:01:00Z", "finished_at": "2026-12-28T10:06:00Z"},
+}
+MARKS = {
+    "grade_started_at": "2026-12-28T10:01:40Z",
+    "submission_taken_at": "2026-12-28T10:01:45Z",
+    "suites_ready_at": "2026-12-28T10:01:46Z",
+    "first_runner_started_at": "2026-12-28T10:01:47Z",
+    "grade_finished_at": "2026-12-28T10:05:59Z",
+}
+
+
+def test_phase_timing_is_kept(tmp_path):
+    # Harbor 0.32.0 result.json TimingInfo per phase, plus grade.py's
+    # markers from verifier/timing.json (#82).
+    write_trial(tmp_path, "t1", finished_at="2026-12-28T10:06:00Z", **PHASES)
+    (tmp_path / "t1/verifier").mkdir()
+    (tmp_path / "t1/verifier/timing.json").write_text(json.dumps(MARKS))
+    [run] = read(tmp_path)
+    assert run.timing["agent_execution_finished_at"] == "2026-12-28T10:00:30Z"
+    assert run.timing["verifier_started_at"] == "2026-12-28T10:01:00Z"
+    assert run.timing["first_runner_started_at"] == "2026-12-28T10:01:47Z"
+
+
+def test_no_phase_timing_stays_missing(tmp_path):
+    write_trial(tmp_path, "t1")  # pre-#82 result.json: no TimingInfo
+    assert read(tmp_path)[0].timing is None
+
+
+def test_partial_phase_timing_keeps_what_exists(tmp_path):
+    write_trial(tmp_path, "t1", agent_execution=PHASES["agent_execution"],
+                verifier={"started_at": "2026-12-28T10:01:00Z", "finished_at": None})
+    [run] = read(tmp_path)
+    assert run.timing == {
+        "agent_execution_started_at": "2026-12-28T10:00:25Z",
+        "agent_execution_finished_at": "2026-12-28T10:00:30Z",
+        "verifier_started_at": "2026-12-28T10:01:00Z",
+    }
+
+
+def test_planted_grade_markers_are_not_believed(tmp_path):
+    # The verifier folder is mounted into the agent container; markers
+    # from before the verifier phase (or after the trial) are planted,
+    # not measured, and unknown keys never enter evidence.
+    write_trial(tmp_path, "t1", finished_at="2026-12-28T10:06:00Z", **PHASES)
+    (tmp_path / "t1/verifier").mkdir()
+    planted = {**MARKS, "grade_started_at": "2026-12-28T10:00:31Z",
+               "grade_finished_at": "2026-12-28T11:00:00Z", "reward": "1"}
+    (tmp_path / "t1/verifier/timing.json").write_text(json.dumps(planted))
+    [run] = read(tmp_path)
+    assert "grade_started_at" not in run.timing
+    assert "grade_finished_at" not in run.timing
+    assert "reward" not in run.timing
+    assert run.timing["first_runner_started_at"] == MARKS["first_runner_started_at"]
+
+
+def test_broken_timing_file_is_ignored(tmp_path):
+    write_trial(tmp_path, "t1", **PHASES)
+    (tmp_path / "t1/verifier").mkdir()
+    (tmp_path / "t1/verifier/timing.json").write_text("not json")
+    [run] = read(tmp_path)
+    assert run.timing["verifier_started_at"] == "2026-12-28T10:01:00Z"
+    assert "grade_started_at" not in run.timing
+
+
+def test_grade_markers_without_a_verifier_phase_are_not_believed(tmp_path):
+    # No Harbor verifier boundary to check against: a planted
+    # timing.json inside the trial window still proves nothing.
+    write_trial(tmp_path, "t1", finished_at="2026-12-28T10:06:00Z",
+                agent_execution=PHASES["agent_execution"])
+    (tmp_path / "t1/verifier").mkdir()
+    (tmp_path / "t1/verifier/timing.json").write_text(json.dumps(MARKS))
+    [run] = read(tmp_path)
+    assert "grade_started_at" not in run.timing
+    assert run.timing["agent_execution_finished_at"] == "2026-12-28T10:00:30Z"

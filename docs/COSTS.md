@@ -155,6 +155,21 @@ sequential 36-attempt calibration round — at the cost of one suite run
 per verifier-image build. That figure is a projection from the measured
 phase split, not yet a bench measurement; it is confirmed or corrected
 when batch 2 validation resumes.
+Since [#82](https://github.com/filipemarruda/agent-replay-evals/issues/82)
+the ≈ 90 s agent→verifier gap inside that trial (agent finished to
+first test process, ≈ 54 min over a sequential 36-attempt round) is
+recorded segment by segment in evidence — Harbor's per-phase
+`TimingInfo` plus the verifier's own markers — so the next bench
+round reports a median breakdown (`collect_and_stop` /
+`verifier_env_start` / `grade_setup`) instead of one aggregate. The
+breakdown has **not** been measured on the bench yet; from the pinned
+Harbor 0.32.0 source, most of the gap is its sequential
+collect → stop → create-verifier-environment path, which exposes no
+pre-start hook to the CLI this pipeline invokes, so no saving is
+claimed here beyond the bench job-poll cap dropping from 10 s to 4 s
+(≈ 3 s less dead time between trials on average). Method and the
+upstream change that would be needed:
+[VALIDATE-CALIBRATE.md](VALIDATE-CALIBRATE.md).
 
 As a floor for the battery shape itself: the public synthetic
 example's whole validation (nop, oracle, anti-cheat) ran in a median

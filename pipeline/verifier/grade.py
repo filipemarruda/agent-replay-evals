@@ -5,6 +5,15 @@ by processes that load the agent's code, so it alone proves nothing: the probes 
 here, what the code did.
 """
 
+from datetime import datetime, timezone
+
+# Captured before the heavier imports: this process starting is the
+# boundary between Harbor starting the verifier environment and the
+# verifier's own setup (#82). Wall clock, not monotonic — the marker
+# is compared against Harbor's host timestamps, and the container
+# shares the host clock.
+_GRADE_STARTED_AT = datetime.now(timezone.utc)
+
 import difflib
 from collections import Counter
 import fnmatch
@@ -25,6 +34,60 @@ from pathlib import Path
 SENT, APP, TESTS, OUT = Path("/submission"), Path("/app"), Path("/tests"), Path("/logs/verifier")
 USER = 65534  # nobody: owns nothing in /app
 TIMEOUT = 600
+
+# Phase markers for the agent→verifier gap (#82): timestamps only, no
+# test information, written incrementally to OUT/timing.json (the
+# bind-mounted verifier folder Harbor keeps with the trial, so the
+# evidence copy preserves them) and repeated in grade.json. Marking
+# is best-effort and never fails a grade. _TIMING_OUT stays None
+# outside grade() — the build-time cache warmup marks nothing.
+_TIMING: dict[str, str] = {}
+# Probe scripts run in a fresh process (see _run_probe) and import
+# this module from /tests; the parent passes the timing folder
+# through the environment so a probe-only grade still records its
+# first runner spawn (#82).
+_TIMING_OUT: Path | None = Path(os.environ["ORL_TIMING_OUT"]) \
+    if os.environ.get("ORL_TIMING_OUT") else None
+_TIMING_WARNED = False
+
+
+def _mark(name: str, at: datetime | None = None) -> None:
+    """Record a phase boundary once; the first runner spawn wins.
+
+    Markers already in the file (recorded by a probe process) are
+    merged in and win over this process's view, so a later parent
+    marker never erases a probe's first spawn.
+    """
+    if _TIMING_OUT is None:
+        return
+    try:
+        recorded = json.loads((_TIMING_OUT / "timing.json").read_text())
+    except (OSError, ValueError):
+        recorded = {}
+    if isinstance(recorded, dict):
+        for key, value in recorded.items():
+            if isinstance(value, str):
+                _TIMING.setdefault(key, value)
+    if name in _TIMING:
+        return
+    _TIMING[name] = (at or datetime.now(timezone.utc)).isoformat().replace("+00:00", "Z")
+    try:
+        # Never write through a link: the agent container shares this
+        # folder's mount and could plant one (or a directory wearing
+        # the name) before it is stopped.
+        target = _TIMING_OUT / "timing.json"
+        if target.is_symlink():
+            target.unlink()
+        elif target.is_dir():
+            shutil.rmtree(target)
+        target.write_text(json.dumps(_TIMING, indent=2) + "\n")
+    except OSError as error:
+        # Best-effort, but not silent: a missing boundary is exactly
+        # what #82 exists to notice.
+        global _TIMING_WARNED
+        if not _TIMING_WARNED:
+            _TIMING_WARNED = True
+            print(f"timing markers not recorded: {error}", file=sys.stderr)
 
 # Never taken from the agent, even inside `sources`. `*` also matches `/`.
 # Test files, test-runner configuration (Vitest/Vite/Jest/Babel/pytest and
@@ -504,8 +567,13 @@ def _as_user(argv: list[str], cwd: Path,
     base = {"PATH": os.environ["PATH"], "HOME": "/tmp", "CI": "1", "NO_COLOR": "1"}
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         # Argv list, no shell; the script is author-trusted from /tests.
+        # The first runner process is where the agent→verifier gap
+        # ends (#82); probes spawn later runners and do not move it.
+        # Captured before the spawn, recorded only if it succeeds.
+        spawning = datetime.now(timezone.utc)
         child = subprocess.Popen(argv, cwd=cwd, env=base | (env or {}), stdin=subprocess.DEVNULL, stdout=out,
                                  stderr=err, user=USER, group=USER, extra_groups=[], start_new_session=True)
+        _mark("first_runner_started_at", spawning)
         try:
             code = child.wait(TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -1860,6 +1928,7 @@ def _check_suites(app: Path, tests: Path, suites: list[dict], run) -> tuple[list
         return [], ""
     for name, path in _files(tests, "suites").items():
         _install(path, app / Path(name).relative_to("suites"), app)
+    _mark("suites_ready_at")
     code, report, log = run([s["file"] for s in suites], {})
     problems = [f"runner exited with {code}"] if code else []
     if report is not None and not _valid_report(report):
@@ -1890,7 +1959,8 @@ def _run_probe(script: str, tests: Path, driver_log: Path) -> tuple[int | None, 
         # Argv list, no shell; the script is author-trusted from /tests.
         child = subprocess.Popen(
             [sys.executable, tests / script], stdout=log, stderr=log,
-            env=os.environ | {"PYTHONPATH": str(tests), "ORL_PROBE_DRIVERS": str(driver_log)},
+            env=os.environ | {"PYTHONPATH": str(tests), "ORL_PROBE_DRIVERS": str(driver_log),
+                              "ORL_TIMING_OUT": str(driver_log.parent)},
             start_new_session=True)
         try:
             code = child.wait(TIMEOUT)
@@ -1916,6 +1986,15 @@ def _run_probe(script: str, tests: Path, driver_log: Path) -> tuple[int | None, 
 
 def grade(sent: Path, app: Path, tests: Path, out: Path, run=None) -> list[str]:
     """The problems found; none means the task is solved. Everything is checked, to explain a 0."""
+    global _TIMING_OUT
+    _TIMING.clear()
+    _TIMING_OUT = out
+    planted = out / "timing.json"
+    if planted.is_dir() and not planted.is_symlink():
+        shutil.rmtree(planted, ignore_errors=True)
+    else:
+        planted.unlink(missing_ok=True)
+    _mark("grade_started_at", _GRADE_STARTED_AT)
     expected = json.loads((tests / "expected.json").read_text())
     global _RUNNER
     _RUNNER = expected.get("runner")
@@ -1928,6 +2007,7 @@ def grade(sent: Path, app: Path, tests: Path, out: Path, run=None) -> list[str]:
     ignored: list[str] = []
     try:
         patch, ignored = take_submission(sent, app, expected["roots"], expected["sources"])
+        _mark("submission_taken_at")
         (out / "submission.patch").write_text(patch)
         problems, log = _check_suites(app, tests, expected["suites"], run)
         # The log keeps its historical name: saved evidence tooling reads it.
@@ -1948,7 +2028,9 @@ def grade(sent: Path, app: Path, tests: Path, out: Path, run=None) -> list[str]:
         driver_log.unlink(missing_ok=True)
     except Rejected as reason:
         problems = [str(reason)]
-    (out / "grade.json").write_text(json.dumps({"problems": problems, "ignored": ignored}, indent=2) + "\n")
+    _mark("grade_finished_at")
+    (out / "grade.json").write_text(json.dumps(
+        {"problems": problems, "ignored": ignored, "timing": dict(_TIMING)}, indent=2) + "\n")
     return problems
 
 
@@ -1957,6 +2039,14 @@ def main(sent: Path = SENT, app: Path = APP, tests: Path = TESTS, out: Path = OU
     if (out / "reward.txt").is_symlink():
         (out / "reward.txt").unlink()  # never write the reward through a link
     (out / "reward.txt").write_text("0\n")
+    # Same for the timing markers: whatever the agent left in the
+    # shared verifier folder is not a measurement (#82), including a
+    # directory wearing the name.
+    planted = out / "timing.json"
+    if planted.is_dir() and not planted.is_symlink():
+        shutil.rmtree(planted, ignore_errors=True)
+    else:
+        planted.unlink(missing_ok=True)
     # The runner executes agent code as USER; the hidden tests and the
     # expected results must not be readable by it. The scaffold image also
     # chmods /tests, but the verifier does not rely on the image alone:

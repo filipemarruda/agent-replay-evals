@@ -93,3 +93,58 @@ def test_folder_digest_sees_bytes_behind_a_file_symlink(tmp_path):
     before = evidence.folder_digest(folder)
     target.write_text("echo two\n")
     assert evidence.folder_digest(folder) != before
+
+
+TIMING = {
+    "environment_setup_started_at": "2026-12-28T10:00:00Z",
+    "environment_setup_finished_at": "2026-12-28T10:00:20Z",
+    "agent_execution_started_at": "2026-12-28T10:00:25Z",
+    "agent_execution_finished_at": "2026-12-28T10:00:30Z",
+    "verifier_started_at": "2026-12-28T10:01:00Z",
+    "grade_started_at": "2026-12-28T10:01:40Z",
+    "first_runner_started_at": "2026-12-28T10:01:47Z",
+    "verifier_finished_at": "2026-12-28T10:06:00Z",
+}
+
+
+def test_gap_breakdown_splits_the_agent_to_verifier_gap():
+    breakdown = evidence.gap_breakdown(TIMING)
+    assert breakdown["collect_and_stop"] == 30
+    assert breakdown["verifier_env_start"] == 40
+    assert breakdown["grade_setup"] == 7
+    # The parts sum to the gap: moved work cannot hide between them.
+    assert breakdown["agent_to_first_runner"] == 77
+    assert breakdown["verifier"] == 300
+    assert "agent_setup" not in breakdown  # never recorded, never invented
+
+
+def test_gap_breakdown_of_old_evidence_is_empty():
+    assert evidence.gap_breakdown(None) == {}
+    assert evidence.gap_breakdown({}) == {}
+    backwards = {**TIMING, "verifier_started_at": "2026-12-28T10:00:10Z"}
+    assert "collect_and_stop" not in evidence.gap_breakdown(backwards)
+
+
+def test_gap_medians_over_runs():
+    runs = [a_run(timing=TIMING),  # gap 77
+            a_run(timing={**TIMING, "first_runner_started_at": "2026-12-28T10:02:47Z"}),  # 137
+            a_run(timing={**TIMING, "first_runner_started_at": "2026-12-28T10:17:10Z"}),  # 1000
+            a_run()]  # pre-#82 run: contributes nothing
+    medians = evidence.gap_medians(runs)
+    assert medians["agent_to_first_runner"] == 137  # median, not the mean
+    assert medians["collect_and_stop"] == 30
+
+
+def test_timing_round_trips_and_old_runs_load(tmp_path):
+    output = tmp_path / "out"
+    output.mkdir()
+    evidence.save(a_run(timing=TIMING), output, root=tmp_path / "evidence")
+    assert evidence.load_all(tmp_path / "evidence") == [a_run(timing=TIMING)]
+    # A run.json written before timing existed has no timing key.
+    folder = tmp_path / "old/task/oracle/20261228T100000Z-1"
+    folder.mkdir(parents=True)
+    import json
+    from dataclasses import asdict
+    old = {k: v for k, v in asdict(a_run()).items() if k not in ("timing", "variant_digest")}
+    (folder / "run.json").write_text(json.dumps(old))
+    assert evidence.load_all(tmp_path / "old")[0].timing is None

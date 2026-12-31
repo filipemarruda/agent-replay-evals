@@ -1,11 +1,24 @@
 """Builds Harbor's command line and reads what it leaves behind."""
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 from orl.evidence import Run
 
 VERSION = "0.32.0"
+
+# Harbor 0.32.0's result.json carries a TimingInfo (started_at /
+# finished_at) per phase: environment_setup, agent_setup,
+# agent_execution and verifier (harbor/models/trial/result.py). The
+# verifier span starts before the separate verifier environment is
+# created and ends after test.sh returns, so environment start and
+# submission upload are inside it, not in the agent→verifier gap.
+_PHASES = ("environment_setup", "agent_setup", "agent_execution", "verifier")
+# The verifier's own markers (grade.py writes verifier/timing.json in
+# the trial folder, which evidence.save copies with the trial).
+_GRADE_MARKS = ("grade_started_at", "submission_taken_at", "suites_ready_at",
+                "first_runner_started_at", "grade_finished_at")
 
 
 def command(task: Path, agent: str, attempts: int, job: str,
@@ -28,10 +41,58 @@ def command(task: Path, agent: str, attempts: int, job: str,
     return argv + (options or [])
 
 
+def _trials(job_dir: Path) -> list[tuple[Path, dict]]:
+    """(trial folder, parsed result.json), oldest first, each parsed once."""
+    found = [(p.parent, json.loads(p.read_text())) for p in job_dir.glob("*/result.json")]
+    return sorted(found, key=lambda item: item[1]["started_at"])
+
+
 def trial_dirs(job_dir: Path) -> list[Path]:
     """Oldest first, the order of read_trials."""
-    found = [p.parent for p in job_dir.glob("*/result.json")]
-    return sorted(found, key=lambda d: json.loads((d / "result.json").read_text())["started_at"])
+    return [folder for folder, _trial in _trials(job_dir)]
+
+
+def _instant(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _timing(folder: Path, trial: dict) -> dict[str, str] | None:
+    """Phase boundaries for evidence (#82); None when Harbor recorded none.
+
+    Grade markers are read from the trial's verifier/timing.json. That
+    folder is bind-mounted into the agent container too, so a marker is
+    only believed inside the trial's own window and not before the
+    verifier phase Harbor recorded: a file the agent planted to fake a
+    small gap falls outside and is dropped, and grade.py overwrites
+    the file when it actually runs.
+    """
+    timing: dict[str, str] = {}
+    for phase in _PHASES:
+        span = trial.get(phase) or {}
+        for edge in ("started_at", "finished_at"):
+            if isinstance(span.get(edge), str) and _instant(span[edge]) is not None:
+                timing[f"{phase}_{edge}"] = span[edge]
+    try:
+        marks = json.loads((folder / "verifier/timing.json").read_text())
+    except (OSError, ValueError):
+        marks = {}
+    if isinstance(marks, dict) and "verifier_started_at" in timing:
+        # Without Harbor's verifier boundary there is nothing to check
+        # a marker against, so none is believed.
+        floor = _instant(timing["verifier_started_at"])
+        ceiling = _instant(trial.get("finished_at"))
+        for name in _GRADE_MARKS:
+            at = _instant(marks.get(name))
+            if at is not None and floor is not None and at >= floor \
+                    and (ceiling is None or at <= ceiling):
+                timing[name] = marks[name]
+    return timing or None
 
 
 def _outage(trial_dir: Path, trial: dict) -> str | None:
@@ -47,9 +108,8 @@ def _outage(trial_dir: Path, trial: dict) -> str | None:
 
 def read_trials(job_dir: Path, *, phase: str, task_digest: str, command: list[str],
                 variant_digest: str | None = None) -> list[Run]:
-    trials = [(d, json.loads((d / "result.json").read_text())) for d in trial_dirs(job_dir)]
     runs = []
-    for attempt, (folder, trial) in enumerate(trials, 1):
+    for attempt, (folder, trial) in enumerate(_trials(job_dir), 1):
         failure = (trial["exception_info"] or {}).get("exception_type") or _outage(folder, trial)
         reward = ((trial["verifier_result"] or {}).get("rewards") or {}).get("reward")
         if failure is None and reward is None:
@@ -65,5 +125,6 @@ def read_trials(job_dir: Path, *, phase: str, task_digest: str, command: list[st
             reward=None if failure else float(reward), failure=failure,
             cost_usd=(trial["agent_result"] or {}).get("cost_usd"),
             variant_digest=variant_digest,
+            timing=_timing(folder, trial),
         ))
     return runs

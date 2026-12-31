@@ -237,6 +237,45 @@ batch 1 recorded **60 scored attempts across all task versions**
 for more than one pass if the first pass misses the discriminating
 band.
 
+### Adaptive stopping: fewer attempts, less comparable numbers
+
+With `--adaptive` (opt-in; guards and mechanism in
+[`METHODOLOGY.md`](METHODOLOGY.md#calibration-guards) and
+[`VALIDATE-CALIBRATE.md`](VALIDATE-CALIBRATE.md)), a fresh round stops
+each task at the 2+2 guard point — 4 scored attempts instead of 6 —
+once its band classification is decided, too easy for the pair, or an
+out-of-band-hard candidate. Per batch of 6 that is 24 scored attempts
+against 36 fixed, saving 12 attempts (a third of the round), provided
+the round starts fresh: evidence already past 2+2 runs to the full 6,
+so a resumed round saves only on tasks that had not passed the point.
+
+On the batch-1 shape (5 of 6 tasks solved on every attempt by both
+agents, 1 in band), a simulation over synthetic scored sequences
+(`orl.calibrate.simulate_adaptive`, exercised in the test suite)
+reports exactly that: 36 fixed attempts, 24 adaptive, reasons
+5 × `too-easy-threshold` + 1 × `decided-in-band`. The original
+estimate counted only the too-easy stops — 5 tasks × 2 attempts =
+**10 attempts saved ≈ 2.5 h at ~15 min/attempt, ≈1.7 h at the
+optimized ~10 min/attempt** — and the in-band task decided at the
+floor saves 2 more (≈2–3 h total at those rates). Those
+minutes-per-attempt figures are the issue's planning estimates, not
+measurements published here; observed calibration wall time per
+attempt remains **not measured** (below). Prepaid dollars saved are
+likewise unmeasured and expected to be minor against the US$5 guard,
+which adaptive stopping does not change; the saving is bench wall
+time.
+
+What the saving costs is comparability, and it is not optional to
+disclose: pass@1 from a stopped round is truncated and biased
+(too-easy tasks frozen at 100%, hard tasks at 0%), resolved counts
+are lower bounds, the band count is a conservative lower bound only,
+and mean cost/wall time per scored attempt reweights tasks (stopped
+tasks contribute fewer attempts), so neither means nor totals compare
+directly with a full round. Leaderboard rows from a stopped round
+must disclose the early-stopped tasks and attempts actually scored
+([`LEADERBOARD.md`](LEADERBOARD.md)). A round whose purpose is
+comparing pass@1 should pay the full 36.
+
 ### Dollars: not measured, and what the guard does
 
 No published report records the observed dollar cost per attempt or

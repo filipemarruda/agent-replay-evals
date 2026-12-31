@@ -69,9 +69,11 @@ The results table is generated only from the evidence (`orl.report`), never hand
 
 ### Calibration guards
 
-These are definitions, written before any adaptive stopping mechanism
-consumes them. Today `orl.calibrate` still runs the fixed attempts;
-nothing in this section changes code behaviour. The guards exist for
+These definitions were written before the adaptive stopping mechanism
+that consumes them (`orl calibrate --adaptive`, opt-in and off by
+default; without it `orl.calibrate` runs the fixed attempts exactly as
+before — see [`VALIDATE-CALIBRATE.md`](VALIDATE-CALIBRATE.md)). The
+guards exist for
 one decision — is this task in the discriminating band for this agent
 pair, or is spending more attempts on it buying precision the round
 does not need? They are triage rules for batch selection, not a

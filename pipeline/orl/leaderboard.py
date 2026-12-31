@@ -19,7 +19,8 @@ from pathlib import Path
 
 REQUIRED = ("batch", "agent", "model", "tasks", "attempts_per_task")
 OPTIONAL = ("scored_attempts", "passed_attempts", "resolved_tasks",
-            "discriminating_tasks", "mean_cost_usd_per_scored_attempt",
+            "discriminating_tasks", "early_stopped_tasks",
+            "mean_cost_usd_per_scored_attempt",
             "cost_basis",
             "mean_wall_time_seconds_per_scored_attempt", "date",
             "pipeline_version")
@@ -82,7 +83,7 @@ def _validate(row: object, index: int) -> dict:
     if clean["tasks"] is None or clean["attempts_per_task"] is None:
         raise Invalid(f"{where}: tasks and attempts_per_task must not be null")
     for field in ("scored_attempts", "passed_attempts", "resolved_tasks",
-                  "discriminating_tasks"):
+                  "discriminating_tasks", "early_stopped_tasks"):
         clean[field] = _count(row, field, where, minimum=0)
     for field in ("mean_cost_usd_per_scored_attempt",
                   "mean_wall_time_seconds_per_scored_attempt"):
@@ -132,6 +133,30 @@ def _validate(row: object, index: int) -> dict:
         raise Invalid(f"{where}: resolved_tasks ({resolved}) exceeds tasks ({tasks})")
     if band is not None and band > tasks:
         raise Invalid(f"{where}: discriminating_tasks ({band}) exceeds tasks ({tasks})")
+    # Early stopping is the calibration guards' disclosure
+    # (docs/METHODOLOGY.md section 5): a task stops at 2 scored attempts
+    # per agent instead of the planned 3, skipping exactly one attempt
+    # for this pair. The row must state the attempts actually scored;
+    # truncated pass@1 is never dressed as a full round's.
+    stopped = clean["early_stopped_tasks"]
+    if stopped is not None and stopped > tasks:
+        raise Invalid(f"{where}: early_stopped_tasks ({stopped}) exceeds tasks ({tasks})")
+    if stopped:
+        if attempts != 3:
+            raise Invalid(f"{where}: early_stopped_tasks needs attempts_per_task 3 "
+                          f"(the guards' 2+2 shape), not {attempts}")
+        if scored is None:
+            raise Invalid(f"{where}: an early-stopped row must publish "
+                          "scored_attempts (attempts actually scored)")
+        if scored != tasks * attempts - stopped:
+            raise Invalid(f"{where}: scored_attempts ({scored}) does not match "
+                          f"tasks x attempts_per_task - early_stopped_tasks "
+                          f"({tasks * attempts - stopped}); each stopped task "
+                          "skips exactly one attempt for this pair")
+    elif stopped == 0 and scored is not None and scored != tasks * attempts:
+        raise Invalid(f"{where}: early_stopped_tasks is 0 but scored_attempts "
+                      f"({scored}) is not the full {tasks * attempts}; publish "
+                      "the early-stopped count or leave it null")
     if passed is not None and resolved is not None:
         if (passed == 0) != (resolved == 0):
             raise Invalid(f"{where}: passed_attempts and resolved_tasks disagree "
@@ -166,13 +191,22 @@ def load(data: object) -> list[dict]:
         # Tasks and the discriminating band are properties of the batch,
         # pooled across pairs; rows of one batch must not disagree on them.
         batch = batches.setdefault(row["batch"], {})
-        for field in ("tasks", "attempts_per_task", "discriminating_tasks"):
+        for field in ("tasks", "attempts_per_task", "discriminating_tasks",
+                      "early_stopped_tasks"):
             if row[field] is None:
                 continue
             known = batch.setdefault(field, row[field])
             if known != row[field]:
                 raise Invalid(f"batch {row['batch']!r}: rows disagree on {field} "
                               f"({known} vs {row[field]})")
+    # A stop is pooled per task, so it is a property of the batch: if one
+    # pair's row discloses early stopping, no row of that batch may hide it.
+    for name, batch in batches.items():
+        if batch.get("early_stopped_tasks"):
+            for row in rows:
+                if row["batch"] == name and row["early_stopped_tasks"] is None:
+                    raise Invalid(f"batch {name!r}: an early-stopped batch must "
+                                  "disclose early_stopped_tasks on every row")
     return rows
 
 
@@ -219,21 +253,45 @@ def render(rows: list[dict]) -> str:
     lines = [f"| {' | '.join(HEADER)} |", "|" + "---|" * len(HEADER)]
     for row in rows:
         scored, passed = row["scored_attempts"], row["passed_attempts"]
+        stopped = row.get("early_stopped_tasks") or 0
         pass_at_1 = "not published" if passed is None else _rate(passed, scored, "")
+        attempts = str(row["attempts_per_task"])
+        resolved = _rate(row["resolved_tasks"], row["tasks"], "not published")
+        band = _rate(row["discriminating_tasks"], row["tasks"], "not published")
+        if stopped:
+            # Disclosure travels with the numbers it qualifies: planned
+            # vs actually scored, truncated pass@1, and a band/resolved
+            # count that can only undercount (a conservative lower bound).
+            attempts = (f"{row['attempts_per_task']} planned, early-stopped on "
+                        f"{stopped}/{row['tasks']} tasks ({scored} scored, "
+                        f"{stopped} skipped for this pair)")
+            pass_at_1 += " (early-stopped, truncated)"
+            if row["resolved_tasks"] is not None:
+                resolved += " (lower bound)"
+            if row["discriminating_tasks"] is not None:
+                band += " (lower bound)"
         cells = [
             _cell(row["batch"]),
             _cell(f"{row['agent']} + {row['model']}"),
             str(row["tasks"]),
-            str(row["attempts_per_task"]),
+            attempts,
             pass_at_1,
-            _rate(row["resolved_tasks"], row["tasks"], "not published"),
-            _rate(row["discriminating_tasks"], row["tasks"], "not published"),
+            resolved,
+            band,
             _cost(row),
             _time(row["mean_wall_time_seconds_per_scored_attempt"]),
             row["date"] or "not published",
             _cell(row["pipeline_version"]) if row["pipeline_version"] else "not published",
         ]
         lines.append(f"| {' | '.join(cells)} |")
+    if any(row.get("early_stopped_tasks") for row in rows):
+        lines.append("")
+        lines.append("Early-stopped round(s) above: tasks stopped at the 2+2 guard "
+                     "point (docs/METHODOLOGY.md section 5), so pass@1 is truncated "
+                     "and biased and is not comparable to a full round's; the "
+                     "discriminating-band and resolved counts are conservative "
+                     "lower bounds; mean cost and wall time per scored attempt "
+                     "reweight tasks and are not directly comparable either.")
     return "\n".join(lines)
 
 

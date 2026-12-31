@@ -329,7 +329,7 @@ that when you mean to start the bench clean.
 ## What `calibrate` does
 
 ```bash
-uv run --directory pipeline orl calibrate <task> [<task> ...] [--attempts 3] [--prewarm]
+uv run --directory pipeline orl calibrate <task> [<task> ...] [--attempts 3] [--prewarm] [--adaptive]
 ```
 
 Start rounds with `--prewarm` (above) unless the bench is already
@@ -343,6 +343,7 @@ usage: python -m orl.calibrate [-h] [--attempts ATTEMPTS]
                                [--phase {pilot,calibrate}]
                                [--agent {claude-code,pi}] [--prewarm]
                                [--prewarm-parallel PREWARM_PARALLEL]
+                               [--adaptive | --no-adaptive]
                                tasks [tasks ...]
 ```
 
@@ -392,18 +393,82 @@ cheats, authoring notes, or the recorded difficulty does not. If a
 previous round was cut off after starting a job on the bench, the next
 run adopts that job's result instead of starting a duplicate.
 
-**Calibration guards (definitions only, not yet mechanism).** What
-counts as in the discriminating band, too easy, or an
-out-of-band-hard candidate — pooled across both agents with
-per-agent counts always reported, a floor of 2 scored attempts per
-agent (4 pooled) before any classification, thresholds at the 2+2
+**Calibration guards.** What counts as in the discriminating band,
+too easy, or an out-of-band-hard candidate — pooled across both agents
+with per-agent counts always reported, a floor of 2 scored attempts
+per agent (4 pooled) before any classification, thresholds at the 2+2
 prefix, the early-stopping risk table, and the Same-Wall Check that
 separates genuinely hard from misleading/broken — is defined in
 [`METHODOLOGY.md`](METHODOLOGY.md#calibration-guards). Those
-definitions assume the 2 agents × 3 attempts shape above. The code
-described on this page does not stop early: it runs the fixed
-`--attempts` for every task/agent pair, agent-at-a-time, until an
-adaptive mechanism is built to consume the definitions.
+definitions assume the 2 agents × 3 attempts shape above, and
+`--adaptive` below is the mechanism that consumes them; without it,
+calibration runs the fixed `--attempts` for every task/agent pair,
+agent-at-a-time, exactly as before.
+
+### Adaptive stopping (`--adaptive`, opt-in)
+
+```bash
+uv run --directory pipeline orl calibrate <task> [<task> ...] --adaptive
+# or: ORL_CALIBRATE_ADAPTIVE=1 (a --adaptive/--no-adaptive flag wins over it)
+```
+
+Use it when the round's question is the band — which tasks discriminate
+for this pair — and bench wall time is the budget. Do not use it when
+the round's purpose is comparing pass@1 between pairs: early stopping
+truncates pass@1 and biases it (too-easy tasks freeze at 100%, hard
+tasks at 0%), resolved counts can only be undercounted, and even mean
+cost/wall time per scored attempt reweights tasks. The band count
+stays comparable only as a conservative lower bound: stopping can hide
+an in-band task, never invent one. The full trade, with the
+misclassification risk table, is in
+[`METHODOLOGY.md`](METHODOLOGY.md#calibration-guards).
+
+How it runs, per task:
+
+- Agents are interleaved A, B, A, B (only in this mode) so both reach
+  the floor together. The guard is evaluated after each scored
+  attempt; infra attempts never count and keep their retry/stop rules,
+  and the US$5 prepaid guard is unchanged.
+- No stop before 2 scored attempts per agent (4 pooled), however mixed
+  the prefix already looks. The single stop point is that 2+2 prefix:
+  mixed pass/fail stops as `decided-in-band` (with a `split` label
+  when one agent is 2/2 and the other 0/2 — a split task is in band),
+  4/4 stops as `too-easy-threshold` (too easy for this pair), and 0/4
+  stops as `hard-candidate-threshold` — an out-of-band-hard
+  *candidate*, provisional until a human runs the Same-Wall Check.
+- Evidence already past 2+2 on resume (a 3+1 or 3+2 prefix, say) has
+  passed the stop point: the task runs to the full 6, with no stop at
+  5, and records `full-attempts`. Evidence at exactly 2+2 stops
+  without spending a fifth attempt.
+- The guards apply only to exactly 2 agents × `--attempts 3` in the
+  `calibrate` phase. A single-agent subset, another `--attempts`, or
+  `--phase pilot` runs fixed attempts agent-at-a-time and prints that
+  adaptive stopping is off for that shape.
+- Each stop is recorded in the evidence as
+  `evidence/<task>/calibrate/adaptive-stop-<digest>.json`: reason,
+  classification, split flag, per-agent passed/scored counts, and
+  scored/planned/skipped attempts. A resumed adaptive round does not
+  re-run a stopped task; a changed task digest has no record and
+  restarts cleanly. To spend a stopped task's remaining attempts
+  deliberately — for example when a Same-Wall Check comes back
+  unresolved — run the same command without `--adaptive`; it fills
+  the task to the full 6 (the stop record stays as history, and
+  reports stop marking the task early-stopped once it is full).
+- Reports mark early-stopped tasks with the reason and skipped count,
+  and leaderboard rows disclose them in the schema
+  ([`LEADERBOARD.md`](LEADERBOARD.md)): attempts actually scored, not
+  the planned 3, with pass@1 marked truncated and the band a lower
+  bound. A stopped task's unspent attempts are never hidden.
+
+A fresh adaptive round stops every task at 4 of its 6 attempts, saving
+2 per task. On the batch-1 shape (5 of 6 tasks solved on every
+attempt, 1 in band) the simulation in the test suite
+(`orl.calibrate.simulate_adaptive` over synthetic scored sequences)
+reports 24 adaptive attempts against 36 fixed: the five too-easy stops
+save the 10 attempts the original estimate counted (≈2.5 h at
+~15 min/attempt, ≈1.7 h at the optimized ~10 min/attempt), and the
+in-band task decided at the floor saves 2 more. See
+[`COSTS.md`](COSTS.md) for how that saving is and is not comparable.
 
 ## The fixed agent pair (today's honest limit)
 

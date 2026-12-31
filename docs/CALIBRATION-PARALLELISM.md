@@ -45,8 +45,9 @@ That shapes every candidate overlap:
 - **Verifier × verifier** is what validation already does, measured:
   sequential ≈ 8 runs/hour, `--parallel 2` ≈ 12/hour, `--parallel 3`
   with runner workers capped at container CPUs ≈ 27/hour at load
-  ≈ 42, and uncapped workers at load ≈ 109 buying contention, not
-  throughput. Validation can afford this because a gate is pass/fail
+  ≈ 42, and uncapped workers ≈ 18/hour at load ≈ 109 — faster than
+  sequential, but flake-prone and slower than the capped setting:
+  most of the extra concurrency bought contention. Validation can afford this because a gate is pass/fail
   against a known answer and its wall time is not a reported
   measurement of an agent. Calibration's verifier time *is* reported
   per attempt, and a timing-sensitive test has already flaked once
@@ -113,9 +114,13 @@ Honest concurrency on this bench, for scored attempts, is therefore
 If a parallel mode is ever offered, its numbers split into two
 classes, and reports must not mix them:
 
-- **Comparable to sequential rounds:** band classification (with the
-  flake caveat above), pass/fail counts, and provider-billed cost per
-  attempt.
+- **Comparable to sequential rounds:** provider-billed cost per
+  attempt. Band classification and pass/fail counts are comparable
+  only to the extent contention did not flip an outcome — a verifier
+  flake under load records reward 0 with no exception, which
+  classification counts as an agent `fail`, not `infra`, so a
+  contended round's band is a claim with an unmeasured error term
+  until the pilot bounds it.
 - **Not comparable:** per-attempt and mean wall time, agent-phase and
   verifier-phase durations, and any leaderboard column derived from
   them. A parallel round's timing column must be marked as such or
@@ -144,9 +149,13 @@ need a stated behaviour before concurrency is safe:
   `spent + max(recorded costs) > limit` and refuses to start. With
   two prepaid attempts in flight, both pass the check against the
   same recorded spend, so the overshoot bound grows by one whole
-  attempt's cost beyond today's: worst case recorded spend after the
-  round is `limit + max(cost)` today, `limit + 2 × max(cost)` at
-  concurrency 2 (in general `limit + concurrency × max(cost)`).
+  attempt's cost beyond today's. In terms of the largest previously
+  recorded cost the guard reasons with, the exposure grows from
+  roughly `limit + max(cost)` to `limit + 2 × max(cost)` at
+  concurrency 2 (in general `limit + concurrency × max(cost)`) —
+  and even that is not a hard bound, because a single attempt can
+  charge more than any previously recorded run; the guard has never
+  capped an attempt's actual charge.
   Fixing this means reserving an estimated cost per in-flight prepaid
   attempt against the guard — doable, but it is new guard semantics,
   not a flag flip.
@@ -163,6 +172,16 @@ need a stated behaviour before concurrency is safe:
   counting to stay exact — the local round lock already serializes
   invocations, but in-round concurrency would need its own care.
 
+The required behaviour, stated now so an implementation cannot
+improvise it later: infra failures under concurrency still never
+count as scored attempts, but the per-pair stop threshold must be
+re-derived for correlated failures rather than reused; resume must
+adopt or discard every job the round left on the bench exactly once,
+with evidence counting serialized through the round lock; and a
+second orchestration host sharing the bench or evidence tree is out
+of scope — one invocation per bench remains the rule, parallel or
+not.
+
 None of these is insoluble. All of them are semantics that must be
 designed and tested, which is only worth doing once the pilot shows
 the prize is real.
@@ -173,17 +192,30 @@ A 36-attempt round at the optimized sequential pace is an estimated
 5.5–6 hours. Perfect 2-way overlap would halve that; validation's
 measured `--parallel 2` gain was ≈ 8 → 12 runs/hour (1.5×, not 2×),
 and that was verifier-only work with no agent phase and no timing
-comparability to protect. A realistic parallel calibration gain is
-therefore somewhere under 1.5×, bought with non-comparable timings, a
-weaker guard bound, and flake risk at the band edge. Adaptive
-stopping and pre-warming attack the same wall time without touching
-measurement validity, which is why they go first.
+comparability to protect. Validation's 1.5× does not bound calibration's gain — calibration
+also waits on remote models, and those waits overlap more cheaply
+than verifier CPU work, so the true gain could be larger; it is
+simply unmeasured, and this page does not guess it. What is known is
+the price: non-comparable timings, a weaker guard bound, and flake
+risk at the band edge. Adaptive stopping and pre-warming attack the
+same wall time first — pre-warming without touching measurement at
+all, adaptive stopping with a documented, bounded statistical cost
+(see the guards in [`METHODOLOGY.md`](METHODOLOGY.md)) rather than
+an unmeasured contention term.
 
 ## The pilot that would change this decision
 
 Before any parallel mode is offered for scored rounds, measure
-distortion on the reference bench with throwaway (`--phase pilot`)
-attempts, which spend no scored evidence:
+distortion on the reference bench with throwaway pilot attempts,
+which spend no scored evidence. Note the pilot itself needs a small
+concurrent runner: today's calibration path is sequential, refuses a
+busy bench, and holds the bench exclusively, so `--phase pilot`
+alone cannot produce concurrency-2 attempts. Building that pilot
+harness (pilot-only, never scored) is the first implementation step,
+and it is also where per-phase timing fields have to exist — today
+evidence records whole-trial start/finish only, so phase durations
+must come from Harbor's trial records or new instrumentation before
+distortion can be measured at all:
 
 1. Pick one task and one agent; run several pilot attempts
    sequentially on an idle bench. Record agent-phase duration,

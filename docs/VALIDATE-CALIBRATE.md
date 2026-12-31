@@ -9,6 +9,7 @@ a local **vault**. This page documents that setup as it exists today,
 including its limits. The source of truth is
 [`pipeline/orl/validate.py`](../pipeline/orl/validate.py),
 [`pipeline/orl/calibrate.py`](../pipeline/orl/calibrate.py),
+[`pipeline/orl/prewarm.py`](../pipeline/orl/prewarm.py),
 [`pipeline/orl/bench.py`](../pipeline/orl/bench.py), and
 [`pipeline/orl/harbor.py`](../pipeline/orl/harbor.py); where this page
 and the code disagree, the code wins and this page has a bug.
@@ -141,18 +142,125 @@ Every trial is saved as evidence under
 plus the trial output), in your task repository — which, like the
 tasks, stays private.
 
+## Pre-warm: start a round off the attempts' clock
+
+The normal way to start a round is to build/warm every image first
+(#83), either folded into calibration or as its own step before
+validation or calibration:
+
+```bash
+uv run --directory pipeline orl calibrate <task> [<task> ...] --prewarm [--prewarm-parallel N]
+uv run --directory pipeline orl prewarm <task> [<task> ...] [--parallel N]
+```
+
+A cold environment/verifier build is ≈5.5 min per task (measured in
+batch-2 validation), and the verifier build includes the
+transform-cache warmup above. Paid lazily, the first attempt of each
+task carries that setup inside its own timing — six tasks, up to
+≈33 min of cold builds scattered through the round. Prewarm pays it
+once, up front, for every task in the round, and reports it as setup,
+separately from attempt time:
+
+```
+prewarm setup (not attempt time): 12 image(s), 12 built, 0 cached, 1980s build/warmup, 1020s wall
+  built  task-a                       environment sha256:0123456789ab 180s
+  built  task-a                       verifier    sha256:fedcba987654 150s
+  ...
+```
+
+(The numbers are the ≈5.5 min/task expectation at `--parallel 2`, not
+a measurement of this command; the report prints what your bench
+actually took, per image.)
+
+How it works, and why it cannot serve a stale image:
+
+- Each task contributes two images, built on the bench with
+  `docker build` from the task's current `environment/` and `tests/`
+  folders (the verifier build is the one that runs
+  `grade.py --warm-cache`, so warming is included, not a separate
+  step). Tasks whose folders are byte-identical share one build.
+- Every image is tagged by a digest of its folder
+  (`orl-prewarm/<kind>:<digest>`). An unchanged folder finds its tag
+  already on the bench and is a no-op check (reported `cached`,
+  seconds); a changed `environment/`/`tests/` is a different digest,
+  a different tag, and rebuilds and rewarms. Editing only
+  `instruction.md` or the solution does not rebuild images — they are
+  not in either build context.
+- Prewarm never decides what an attempt runs. Harbor still builds and
+  tags from the current folders itself (`--no-force-build`), reusing
+  the Docker layer cache these builds warmed, transform cache
+  included. So the worst case is a slower first attempt if Harbor's
+  build invocation ever misses that layer cache — never a stale one.
+  The cache stays baked into the verifier image, read-only to the
+  runner; prewarm adds no shared or writable cache volume.
+- A failed build fails the prewarm loudly, with the build log's tail,
+  and `calibrate --prewarm` then stops **before any attempt**: no
+  credential is read and no quota is spent on a round whose images do
+  not build. That makes prewarm also the round's cheap pre-flight.
+  Builds already running finish; no new build starts after a failure.
+  Each build is bounded by the task's own `build_timeout_sec`
+  (`[environment]` / `[verifier.environment]` in `task.toml`).
+- Builds run as shared-lock bench jobs, like validation checks: they
+  share the bench with each other but never with a measured
+  calibration attempt, which holds the lock exclusively. The
+  standalone command takes the calibration round's local lock, so it
+  cannot mirror/build under a running round. No secrets are sent.
+
+**Sizing `--parallel`.** Same rule as validation: default 2 (or
+`ORL_PREWARM_PARALLEL`), keep `parallel × 5 GB` inside bench memory
+and `parallel × 4` near the core count. One extra caution: a
+`docker build` is not capped by the task's container CPU/memory
+limits, so parallel builds can saturate the bench and slow each
+other — watch the load average during a cold prewarm and lower
+`--parallel` if it runs far above the core count. Builds are setup,
+not measurement, so the cost of oversubscription is wall time, not
+distorted attempt timings.
+
+Editing a task's `environment/` or `tests/` **during** a round makes
+it a new digest: calibration pushes the changed folders before its
+next attempt (by design — the digest is of what the bench runs), and
+that attempt pays the new image's cold build. Prewarm again (or
+restart the round with `--prewarm`) after mid-round edits if attempt
+timings must stay clean.
+
+Prewarm deliberately does **not** run a throwaway nop/oracle gate per
+task to prove warmth: after the builds that gate is a full verifier
+run, not essentially free, and proving the task grades correctly is
+validation's job. Run `orl prewarm <task>` before `orl validate
+<task>` on a cold bench and the battery's first check no longer pays
+the builds either; validation itself is unchanged.
+
+**Disk.** Keeping a round's images means two tags per task (plus
+Harbor's own tags over the same layers — tags are cheap, layers are
+the footprint) and the layer cache. The two images of a task share
+the base and dependency-install layers; the verifier adds its
+`tests/` copy and the baked transform cache. No per-task GB figure is
+measured in the published reports; leave tens of GB free (see bench
+requirements) and check `docker system df` on the bench. Prune
+**between** batches, never mid-round (pruning re-colds the next
+attempt): remove old `orl-prewarm/*` tags whose digests no current
+task produces, then `docker image prune` for the untagged layers.
+`docker image prune -a` also removes Harbor's tags and base images,
+so the next round pays full cold builds and base pulls — only do
+that when you mean to start the bench clean.
+
 ## What `calibrate` does
 
 ```bash
-uv run --directory pipeline orl calibrate <task> [<task> ...] [--attempts 3]
+uv run --directory pipeline orl calibrate <task> [<task> ...] [--attempts 3] [--prewarm]
 ```
+
+Start rounds with `--prewarm` (above) unless the bench is already
+warm for exactly these task digests; without it, the first attempt of
+each task pays any cold build inside its own timing.
 
 Real help output (verified against the code):
 
 ```
 usage: python -m orl.calibrate [-h] [--attempts ATTEMPTS]
                                [--phase {pilot,calibrate}]
-                               [--agent {claude-code,pi}]
+                               [--agent {claude-code,pi}] [--prewarm]
+                               [--prewarm-parallel PREWARM_PARALLEL]
                                tasks [tasks ...]
 ```
 
@@ -280,10 +388,12 @@ be powerful, but it is sized by the code, not by taste:
   `MemAvailable` in `/proc/meminfo` — a guard for a bench that is a VM
   on a shared host. Unset, the check is skipped.
 - **Disk.** Task images (base image + target clone at the parent
-  commit + installed dependencies), the Harbor fetch, and job output
-  accumulate on the bench. No figure is measured in the published
-  reports; leave tens of GB free and prune Docker images between
-  batches rather than discovering the limit mid-round.
+  commit + installed dependencies), the prewarm tags over the same
+  layers, the Harbor fetch, and job output accumulate on the bench.
+  No per-task GB figure is measured in the published reports; leave
+  tens of GB free, watch `docker system df`, and prune between
+  batches (see the pre-warm section) rather than discovering the
+  limit mid-round.
 - **Outbound network from the bench** for: pulling base images,
   cloning the target repository and installing dependencies during
   image builds (the environment build has network; the attempt and
@@ -415,17 +525,23 @@ for planning a first round:
   What is measured: environment setup is the ecosystem's install time
   (seconds to ~1 minute cold, by stack) and individual gates are
   seconds on small repositories, minutes on cold compiled stacks.
-  The first check of the first task pays the image builds; expect a
-  cold first validation to be dominated by that, and reruns to be far
-  faster. A validation that seems hung is usually a cold build, not a
-  deadlock — the scaffolded build timeout is 1,800 s.
+  Without prewarm, the first check of the first task pays the image
+  builds (≈5.5 min per task cold, measured in batch-2 validation);
+  with `orl prewarm` first, that setup is reported separately and the
+  battery starts warm. Reruns are far faster either way. A validation
+  that seems hung is usually a cold build, not a deadlock — the
+  scaffolded build timeout is 1,800 s.
 - **Calibration** is 6 scored attempts per task (2 agents × 3), plus
   infra retries, run sequentially. Observed wall time per attempt is
   **not measured** in public sources. The hard ceiling from the
   scaffolded timeouts is 30 min for the agent plus 25 min for the
   verifier per attempt (55 min worst case, excluding builds) — a
   scheduling bound, not an expectation; normal attempts end far
-  sooner.
+  sooner. Cold image builds are setup on top of that: with
+  `--prewarm` they are paid and reported before the first attempt
+  (≈33 min of build/warmup for six cold tasks, less wall time at
+  `--prewarm-parallel 2` if the bench is not saturated); without it
+  they land inside the first attempt of each task.
 - **Dollars per attempt are not measured** in the published reports,
   for either agent, and this page does not guess them. What exists is
   the spend guard on the prepaid (Radius) side: before starting each
@@ -453,6 +569,7 @@ for planning a first round:
 | `<name> is not in the vault` | Vault directory/module missing, or the entry name differs | Check `ORL_VAULT`, that `secrets.py` provides `get_raw`/`put`, and the entry names above (or your `ORL_*_VAULT_NAME` overrides); re-run `orl save-token` for the Claude token |
 | Round stops after infra failures, or attempts repeat | The model never answered / provider outage / sandbox never came up — classified infra, retried, then stopped after >2 in one invocation | The stop message names the last failure; check provider status and bench egress to `api.anthropic.com` / `radius.pi.dev`, then rerun the same command — it resumes |
 | `the host has too little memory available` | `ORL_PVE` is set and the hypervisor reports < 13 GiB `MemAvailable` | Free host memory, or unset `ORL_PVE` if the bench is not a VM on a shared host |
+| `prewarm failed, no attempt started` | An image does not build (or a task folder/Dockerfile is missing); calibration stopped before reading credentials or spending quota | The message carries the build log's tail; fix the Dockerfile/context, rerun — unchanged images are `cached` no-ops, only the fixed one rebuilds |
 | A job seems stuck | Cold image build, or a validation job waiting on the bench lock behind a calibration attempt | On the bench: `systemctl --user status <job>` and `tail /srv/projects/agent-replay-evals/jobs/<job>/output.log`; locally the error message includes the last 3,000 characters of `output.log` when a job leaves no trial |
 | Rewards look wrong but nothing errored | The task, not the setup | `evidence/<task>/validate-<check>/…/output` holds each trial, including the verifier's `grade.json` problems list; `nop` failing means the fixed tests did not fail exactly as listed in `tests/expected.json` |
 

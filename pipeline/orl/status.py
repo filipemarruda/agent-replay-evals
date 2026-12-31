@@ -200,7 +200,8 @@ def _problem_phrase(title: str | None, description: str | None) -> str | None:
 
 
 def live_intent(variant: str | None, problem: str | None,
-                variants_in_flight: list | None = None) -> str:
+                variants_in_flight: list | None = None,
+                phase: str | None = None) -> str:
     """What is being attempted right now, in plain language.
 
     The first screen must say what the trial is trying to do about
@@ -226,6 +227,15 @@ def live_intent(variant: str | None, problem: str | None,
     if variants_in_flight:
         return (f"{len(variants_in_flight)} checks running at once{on} "
                 "— the containers cannot be told apart")
+    # Variant unknown (no job unit to enrich): the container phase
+    # still says who is acting, so say that instead of going generic.
+    if phase == "agent":
+        return (f"Agent trying to fix: “{problem}”" if problem
+                else "Agent trying to fix this task's problem")
+    if phase == "verifier":
+        return f"A fix is being checked{on}"
+    if phase == "building/queued":
+        return f"A trial is being prepared{on}"
     return f"A trial is running{on}"
 
 
@@ -311,7 +321,7 @@ def _live_summary(live: dict | None, labels: dict, anonymize: bool,
             entry["variant"],
             None if anonymize else _problem_phrase(
                 entry.get("title"), entry.get("description")),
-            entry["variants_in_flight"])
+            entry["variants_in_flight"], phase=entry["phase"])
     running.sort(key=lambda entry: (entry["task"], entry["phase"]))
     return {"available": True, "running": running}
 

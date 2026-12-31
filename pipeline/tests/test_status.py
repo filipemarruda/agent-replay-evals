@@ -344,6 +344,11 @@ def test_live_intent_generic_fallback_without_problem(variant, expected):
     assert status.live_intent(variant, None) == expected
     assert status.live_intent(None, None, ["nop", "oracle"]).startswith(
         "2 checks running at once on this task")
+    # Phase alone still identifies the actor when variant is unknown.
+    assert status.live_intent(None, PROBLEM, phase="agent") == \
+        f"Agent trying to fix: “{PROBLEM}”"
+    assert status.live_intent(None, None, phase="verifier") == \
+        "A fix is being checked on this task"
 
 
 def _live_one(variant, phase="agent"):

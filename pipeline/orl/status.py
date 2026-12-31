@@ -727,8 +727,8 @@ def render_html(summary: dict) -> str:
         median = task["median_trial_seconds"]
         cards.append(f"""
 <article class="card">
-  <header><h3>{html.escape(task.get('title') or task['task'])}</h3>
-    <span class="pill band-{task['band'].replace(' ', '-')}">{html.escape(BAND_LABELS[task['band']])}</span></header>
+  <header><span class="pill band-{task['band'].replace(' ', '-')}">{html.escape(BAND_LABELS[task['band']])}</span>
+    <h3>{html.escape(task.get('title') or task['task'])}</h3></header>
   {f'<p class="desc">{html.escape(task["description"])}</p>' if task.get('description') else ''}
   {_origin_line_html((task.get('detail') or {}).get('origin'))}
   <div class="gates">
@@ -812,9 +812,10 @@ flex:none;margin-top:.45rem;animation:pulse 1.8s ease-in-out infinite}}
 .grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));
 gap:1rem}}
 .card{{padding:1.25rem 1.35rem;display:flex;flex-direction:column}}
-.card header{{display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem}}
-.card h3{{margin:0;font-size:1.02rem;line-height:1.35;letter-spacing:-.01em;
-text-wrap:balance;min-width:0}}
+.card header{{display:flex;flex-direction:column;align-items:flex-start;gap:.6rem}}
+.card header .pill{{margin-top:0;max-width:100%;white-space:normal}}
+.card h3{{margin:0;width:100%;font-size:1.08rem;line-height:1.4;letter-spacing:-.01em;
+text-wrap:pretty}}
 .pill.band-too-easy{{color:var(--warn)}}.pill.band-too-hard{{color:var(--bad)}}
 .pill.band-not-run{{color:var(--muted);background:transparent;border:1px solid var(--line)}}
 .pill.band-in-band{{color:var(--ok)}}
@@ -944,11 +945,11 @@ function card(t) {{
     ? "agent attempts so far ended in infrastructure failure — not scored"
     : "no agent has tried to fix this yet") + "</div>";
   const median = t.median_trial_seconds;
-  return '<article class="card"><header><h3>' + esc(t.title || t.task) +
-    '</h3><span class="pill band-' + t.band.replace(/ /g, "-") + '">' +
+  return '<article class="card"><header><span class="pill band-' +
+    t.band.replace(/ /g, "-") + '">' +
     esc({{"in band":"sometimes fixed — tells agents apart","too easy":"always fixed — too easy to tell apart",
          "too hard":"never fixed — too hard, or misleading?","not run":"no agent has tried yet"}}[t.band]) +
-    "</span></header>" +
+    "</span><h3>" + esc(t.title || t.task) + "</h3></header>" +
     (t.description ? '<p class="desc">' + esc(t.description) + "</p>" : "") +
     originLineHtml(t.detail && t.detail.origin) +
     '<div class="gates">' +

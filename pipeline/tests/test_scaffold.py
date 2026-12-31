@@ -40,6 +40,12 @@ def test_create_separates_the_fix_from_its_tests(repo, tmp_path):
     assert config["metadata"]["commit"] == commit
     # The subject's trailing (#7) is recorded as an integer, not a TODO.
     assert config["metadata"]["pull_request"] == 7
+    # Provenance for the status panel (#101), recorded at scaffold time.
+    assert config["metadata"]["commit_subject"] == "fix: keep it (#7)"
+    expected_date = subprocess.check_output(
+        ["git", "-C", root, "log", "-1", "--format=%cs", commit],
+        text=True).strip()
+    assert config["metadata"]["commit_date"] == expected_date
     assert config["agent"]["network_mode"] == config["verifier"]["environment"]["network_mode"] == "no-network"
 
 
@@ -62,13 +68,15 @@ def test_create_without_a_pr_reference_records_the_absence(tmp_path):
 
     parent = commit({"src/a.ts": "old\n", "src/a.test.ts": "old test\n"}, "x")
     fixed = commit({"src/a.ts": "new\n", "src/a.test.ts": "new test\n"},
-                   "Detach nested form controls")
+                   "Detach nested form controls \U0001f600")
     task = scaffold.create("demo", fixed, parent, ["src/*"], root, tmp_path / "tasks")
     text = (task / "task.toml").read_text()
     config = tomllib.loads(text)
     assert "pull_request" not in config["metadata"]
     assert config["metadata"]["commit"] == fixed
     assert "No trailing (#N) PR reference" in text
+    # Non-BMP subject survives as valid TOML (no surrogate escapes).
+    assert config["metadata"]["commit_subject"].endswith("\U0001f600")
     assert 'pull_request = "TODO"' not in text
 
 

@@ -159,6 +159,7 @@ repo = "{repo_url}"
 commit = "{commit}"
 parent = "{parent}"
 {pull_request}
+{origin}
 
 [environment]
 network_mode = "public"
@@ -557,12 +558,25 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
         artifacts = "\n".join(
             f'  {{ source = "{"/submission" if r == "." else f"/submission/{r}"}", '
             f'exclude = [{excludes}] }},' for r in roots)
-        subject = (_git(repo, "log", "-1", "--format=%s", commit).decode(errors="replace").strip()
-                   if pull_request == "derive" else "")
-        (task / "task.toml").write_text(TOML.format(name=name, commit=commit, parent=parent,
-                                                   artifacts=artifacts, namespace=target.namespace,
-                                                   repo_url=target.repo_url,
-                                                   pull_request=_pull_request_line(subject, pull_request)))
+        subject = _git(repo, "log", "-1", "--format=%s", commit).decode(
+            errors="replace").strip()
+        date = _git(repo, "log", "-1", "--format=%cs", commit).decode(
+            errors="replace").strip()
+        # Provenance for humans reading the status panel (#101): the
+        # original commit's title and date, recorded locally so the
+        # panel never needs a network lookup to say where a task
+        # came from. Optional metadata; older tasks simply lack it.
+        origin = "\n".join(
+            f"{key} = {json.dumps(value, ensure_ascii=False)}"
+            for key, value in (("commit_subject", subject),
+                               ("commit_date", date)) if value)
+        (task / "task.toml").write_text(TOML.format(
+            name=name, commit=commit, parent=parent,
+            artifacts=artifacts, namespace=target.namespace,
+            repo_url=target.repo_url,
+            pull_request=_pull_request_line(
+                subject if pull_request == "derive" else "", pull_request),
+            origin=origin))
     return task
 
 

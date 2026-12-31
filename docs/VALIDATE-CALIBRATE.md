@@ -702,7 +702,19 @@ intent ("Correct fix being checked on this task — it must pass"). The code is 
 serving binds only private addresses, so the local panel is detailed
 by default — real task names, and with `--tasks DIR` the real title,
 symptom/expected sections, what the verifier checks (suite files and
-test names) and how each attack tries to cheat, on expand.
+test names), how each attack tries to cheat, and where the task came
+from, on expand. The origin line names the real fix the task was
+mined from — "Mined from a real fix: <commit title> (<short hash>,
+<date>) · PR #N — the agent starts from the commit before it" — with
+links back to the commit and PR when the recorded repo is a web URL.
+It is read at runtime from local `task.toml` metadata
+(`repo`/`commit`/`parent`/`pull_request`, plus optional
+`commit_subject`/`commit_date`, which `orl scaffold` records for new
+tasks); older tasks without title/date show the commit hash alone.
+No network lookup happens per request, and `--anonymize` hides the
+origin together with title and problem. The reader here is the owner
+on their own screen, not the evaluated model — provenance is what
+makes the rest of the card legible.
 Solutions and verifier code are never read or served, and no private
 data is embedded in the public code or fixtures: whoever clones sees
 their own tasks from their own evidence. `--anonymize` hides names

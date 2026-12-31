@@ -284,7 +284,12 @@ def test_local_task_details_from_tasks_dir(tmp_path):
         "After an interruption the saved state is gone.\n\n"
         "## Expected\n- The state comes back.\n")
     (task / "task.toml").write_text(
-        '[metadata]\ndifficulty = "hard"\npull_request = 123\n')
+        '[metadata]\ndifficulty = "hard"\npull_request = 123\n'
+        'repo = "https://github.com/example/widgets"\n'
+        'commit = "0123456789abcdef0123456789abcdef01234567"\n'
+        'parent = "89abcdef0123456789abcdef0123456789abcdef"\n'
+        'commit_subject = "fix: restore saved state after interruption"\n'
+        'commit_date = "2026-12-01"\n')
     (task / "tests" / "expected.json").write_text(json.dumps(
         {"suites": [{"file": "src/restore.test.ts",
                      "tests": ["restores after interruption"]}]}))
@@ -304,11 +309,25 @@ def test_local_task_details_from_tasks_dir(tmp_path):
     assert "Saved state is not restored" in page
     assert "How this attack tries to cheat" in page
     assert "restores after interruption" in page
+    # Origin (#101): the human reader sees the real fix this was
+    # mined from, in the expanded detail only.
+    assert "Mined from a real fix:" in page
+    assert "fix: restore saved state after interruption" in page
+    assert "0123456789, 2026-12-01" in page
+    assert "https://github.com/example/widgets/commit/" \
+        "0123456789abcdef0123456789abcdef01234567" in page
+    assert "https://github.com/example/widgets/pull/123" in page
+    assert "the agent starts from the commit before it" in page
+    assert "89abcdef01" in page
     anonymized = status.summarize(battery(), anonymize=True, live=live,
                                   details=details)
     page = status.render_html(anonymized)
     assert "Saved state is not restored" not in page
     assert "secret-task-name" not in page
+    # Anonymized hides origin with title and problem.
+    for leaked in ("restore saved state", "0123456789",
+                   "example/widgets", "#123"):
+        assert leaked not in page
     assert status.load_task_details(None) == {}
 
 
@@ -490,3 +509,49 @@ def test_verdict_does_not_deny_live_or_infra_attempts():
     assert "infrastructure failure" in infra["verdict"]
     assert "No agent has tried" not in infra["verdict"]
     assert status.phase_label("pilot").startswith("pilot attempt")
+
+
+def test_origin_absent_or_partial_metadata_is_graceful(tmp_path):
+    # Older tasks record repo/commit/parent/PR but no subject/date:
+    # show what exists, invent nothing, no network lookup.
+    task = tmp_path / "tasks" / "secret-task-name"
+    task.mkdir(parents=True)
+    (task / "instruction.md").write_text("# A symptom\n")
+    (task / "task.toml").write_text(
+        '[metadata]\nrepo = "https://github.com/example/widgets"\n'
+        'commit = "0123456789abcdef0123456789abcdef01234567"\n'
+        'parent = "89abcdef0123456789abcdef0123456789abcdef"\n')
+    details = status.load_task_details(tmp_path / "tasks")
+    origin = details["secret-task-name"]["origin"]
+    assert origin["subject"] is None and origin["date"] is None
+    page = status.render_html(status.summarize(
+        battery(), anonymize=False, details=details))
+    assert "Mined from a real fix:" in page
+    assert "commit 0123456789" in page
+    # No metadata at all, or a non-URL repo: no origin, no fake link.
+    assert status._origin({}) is None
+    assert status._origin({"commit": "not-a-hash"}) is None
+    local = status._origin({"commit": "0123456789abcdef",
+                            "repo": "/home/someone/widgets"})
+    assert local["commit_url"] is None and local["repo_url"] is None
+    assert "href" not in status._origin_html(local)
+
+
+def test_origin_never_renders_credentials_or_unknown_host_links():
+    creds = status._origin({
+        "commit": "0123456789abcdef",
+        "repo": "https://user:secret@github.com/example/widgets",
+        "pull_request": 5})
+    assert creds["repo_url"] is None
+    assert creds["commit_url"] is None
+    assert "secret" not in status._origin_html(creds)
+    unknown = status._origin({
+        "commit": "0123456789abcdef",
+        "repo": "https://git.example.com/widgets", "pull_request": 5})
+    assert unknown["commit_url"] is None
+    assert unknown["pull_request_url"] is None
+    gitlab = status._origin({
+        "commit": "0123456789abcdef",
+        "repo": "https://gitlab.com/example/widgets", "pull_request": 5})
+    assert gitlab["commit_url"].endswith("/-/commit/0123456789abcdef")
+    assert gitlab["pull_request_url"].endswith("/-/merge_requests/5")

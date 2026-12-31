@@ -566,18 +566,47 @@ SEGMENT_LABELS = {
 }
 
 
+def _origin_html(origin: dict | None) -> str:
+    """'Mined from a real fix: …' — provenance for the human reader."""
+    if not origin:
+        return ""
+    label = origin.get("subject") or f"commit {origin['short']}"
+    if origin.get("commit_url"):
+        label = (f'<a href="{html.escape(origin["commit_url"], quote=True)}" '
+                 f'target="_blank" rel="noopener noreferrer">'
+                 f'{html.escape(label)}</a>')
+    else:
+        label = html.escape(label)
+    facts = [origin["short"]] if origin.get("subject") else []
+    if origin.get("date"):
+        facts.append(origin["date"][:10])
+    text = f"<p><b>Mined from a real fix:</b> {label}"
+    if facts:
+        text += f" ({html.escape(', '.join(facts))})"
+    if origin.get("pull_request"):
+        pr = f"PR #{origin['pull_request']}"
+        if origin.get("pull_request_url"):
+            pr = (f'<a href="{html.escape(origin["pull_request_url"], quote=True)}" '
+                  f'target="_blank" rel="noopener noreferrer">{pr}</a>')
+        text += f" · {pr}"
+    text += " — the agent starts from the commit before it"
+    if origin.get("parent_short"):
+        text += f" (<code>{html.escape(origin['parent_short'])}</code>)"
+    return text + " and must rediscover the fix.</p>"
+
+
 def _detail_html(detail: dict | None, variant: str | None = None,
                  key: str | None = None) -> str:
     """Expandable real detail, local data only; empty without --tasks."""
     if not detail:
         return ""
-    parts = []
+    parts = [part for part in [_origin_html(detail.get("origin"))] if part]
     for name, text in (detail.get("sections") or {}).items():
         parts.append(f"<p><b>{html.escape(name)}.</b> {html.escape(text)}</p>")
     meta = []
     if detail.get("difficulty"):
         meta.append(f"difficulty: {detail['difficulty']}")
-    if detail.get("pull_request"):
+    if detail.get("pull_request") and not detail.get("origin"):
         meta.append(f"from upstream PR #{detail['pull_request']}")
     if meta:
         parts.append(f'<p class="muted">{html.escape(" · ".join(meta))}</p>')
@@ -854,14 +883,35 @@ function card(t) {{
     esc((t.last_run_at || "—").slice(0, 16).replace("T", " ")) +
     " UTC</span></footer></article>";
 }}
+function originHtml(o) {{
+  if (!o) return "";
+  let label = o.subject || ("commit " + o.short);
+  label = o.commit_url
+    ? '<a href="' + esc(o.commit_url) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + "</a>"
+    : esc(label);
+  const facts = [];
+  if (o.subject) facts.push(o.short);
+  if (o.date) facts.push(o.date.slice(0, 10));
+  let text = "<p><b>Mined from a real fix:</b> " + label;
+  if (facts.length) text += " (" + esc(facts.join(", ")) + ")";
+  if (o.pull_request) {{
+    const pr = "PR #" + o.pull_request;
+    text += " · " + (o.pull_request_url
+      ? '<a href="' + esc(o.pull_request_url) + '" target="_blank" rel="noopener noreferrer">' + pr + "</a>"
+      : pr);
+  }}
+  text += " — the agent starts from the commit before it";
+  if (o.parent_short) text += " (<code>" + esc(o.parent_short) + "</code>)";
+  return text + " and must rediscover the fix.</p>";
+}}
 function detailHtml(d, variant, key) {{
   if (!d) return "";
-  let out = "";
+  let out = originHtml(d.origin);
   for (const [name, text] of Object.entries(d.sections || {{}}))
     out += "<p><b>" + esc(name) + ".</b> " + esc(text) + "</p>";
   const meta = [];
   if (d.difficulty) meta.push("difficulty: " + d.difficulty);
-  if (d.pull_request) meta.push("from upstream PR #" + d.pull_request);
+  if (d.pull_request && !d.origin) meta.push("from upstream PR #" + d.pull_request);
   if (meta.length) out += '<p class="muted">' + esc(meta.join(" · ")) + "</p>";
   const attacks = d.attacks || [];
   const current = attacks.filter(a =>
@@ -978,6 +1028,85 @@ def private_bind(host: str) -> bool:
                     and address in ipaddress.ip_network("100.64.0.0/10")))
 
 
+def _host(repo_url: str | None) -> str:
+    if not repo_url:
+        return ""
+    return repo_url.split("://", 1)[1].split("/", 1)[0].split(":")[0].lower()
+
+
+def _commit_url(repo_url: str | None, commit: str) -> str | None:
+    """Commit link only for hosts whose route shape we know."""
+    host = _host(repo_url)
+    if host == "github.com" or host.endswith(".github.com"):
+        return f"{repo_url}/commit/{commit}"
+    if "gitlab" in host:
+        return f"{repo_url}/-/commit/{commit}"
+    if host == "bitbucket.org":
+        return f"{repo_url}/commits/{commit}"
+    return None
+
+
+def _pull_request_url(repo_url: str | None, pull_request) -> str | None:
+    if not (isinstance(pull_request, int)
+            and not isinstance(pull_request, bool) and pull_request > 0):
+        return None
+    host = _host(repo_url)
+    if host == "github.com" or host.endswith(".github.com"):
+        return f"{repo_url}/pull/{pull_request}"
+    if "gitlab" in host:
+        return f"{repo_url}/-/merge_requests/{pull_request}"
+    return None
+
+
+def _origin(meta: dict) -> dict | None:
+    """Where a task came from, from local task.toml metadata.
+
+    The panel serves the owner's own screen, not the evaluated
+    model, so the expanded detail can name the real fix the task
+    was mined from: commit, its title/date when recorded locally,
+    the associated PR and a link back to the repo. Everything is
+    optional and read from disk — no network lookup per request,
+    and nothing is invented when a field is absent. Only http(s)
+    repo URLs become links, so a stray local path or scheme in
+    metadata can never turn into a clickable surprise.
+    """
+    commit = meta.get("commit")
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-fA-F]{7,64}", commit):
+        return None
+    repo = meta.get("repo")
+    repo_url = None
+    if (isinstance(repo, str)
+            and re.fullmatch(r"https?://[^\s<>]+", repo.strip())
+            and '"' not in repo and "'" not in repo):
+        candidate = repo.strip().rstrip("/")
+        if candidate.endswith(".git"):
+            candidate = candidate[:-4]
+        # A repo URL recorded with embedded credentials must never
+        # be rendered back as a link: drop the URL entirely.
+        authority = candidate.split("://", 1)[1].split("/", 1)[0]
+        if "@" not in authority:
+            repo_url = candidate
+    parent = meta.get("parent")
+    subject = meta.get("commit_subject")
+    date = meta.get("commit_date")
+    pull_request = meta.get("pull_request")
+    return {
+        "commit": commit,
+        "short": commit[:10],
+        "parent_short": parent[:10] if isinstance(parent, str)
+        and re.fullmatch(r"[0-9a-fA-F]{7,64}", parent) else None,
+        "subject": subject.strip()[:200] if isinstance(subject, str)
+        and subject.strip() else None,
+        "date": date.strip()[:32] if isinstance(date, str)
+        and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}.*", date.strip()) else None,
+        "pull_request": pull_request if isinstance(pull_request, int)
+        and not isinstance(pull_request, bool) and pull_request > 0 else None,
+        "commit_url": _commit_url(repo_url, commit),
+        "pull_request_url": _pull_request_url(repo_url, pull_request),
+        "repo_url": repo_url,
+    }
+
+
 def load_task_details(tasks_dir: Path | None) -> dict:
     """Real local task details, read at runtime from the owner's tasks.
 
@@ -1013,6 +1142,7 @@ def load_task_details(tasks_dir: Path | None) -> dict:
                 meta = tomllib.loads(task_toml.read_text()).get("metadata", {})
                 detail["difficulty"] = meta.get("difficulty")
                 detail["pull_request"] = meta.get("pull_request")
+                detail["origin"] = _origin(meta)
             except (OSError, tomllib.TOMLDecodeError):
                 pass
         expected = folder / "tests" / "expected.json"
@@ -1035,7 +1165,8 @@ def load_task_details(tasks_dir: Path | None) -> dict:
                 break
             detail["attacks"].append({"name": solve.parent.name,
                                       "tries": comment})
-        if detail.get("title") or detail["suites"] or detail["attacks"]:
+        if (detail.get("title") or detail.get("origin")
+                or detail["suites"] or detail["attacks"]):
             details[folder.name] = detail
     return details
 
@@ -1112,8 +1243,9 @@ def main(argv: list[str] | None = None) -> None:
                              "(for sharing/screenshotting the panel)")
     parser.add_argument("--tasks", type=Path,
                         help="local tasks directory: real titles, symptom, "
-                             "what the verifier checks and how attacks try "
-                             "to cheat, shown on expand. Data stays local; "
+                             "what the verifier checks, how attacks try "
+                             "to cheat and the original commit each task "
+                             "was mined from, shown on expand. Data stays local; "
                              "solutions/verifier code are never read")
     parser.add_argument("--descriptions", type=Path,
                         help="local JSON file of owner-declared safe task "

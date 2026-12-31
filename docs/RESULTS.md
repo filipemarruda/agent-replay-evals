@@ -95,23 +95,24 @@ produced failure-analysis findings that changed how we review agent work.
 It does not rank frontier models, and five-sixths of it is too easy for
 that purpose. The next batch lives or dies on candidate selection.
 
-## Second batch: built and locally gated, not yet calibrated
+## Second batch: calibrated — harder selection overshot, and the gates had a hole
 
-*Status as of 2026-12-30; this section is the dated home for
-second-batch progress (the README links here instead of carrying a
-status paragraph that goes stale).*
+*Status as of 2026-12-31. Aggregate numbers only, as before; the tasks
+stay private.*
 
 The follow-up to the first batch's lesson — difficulty from commit
-selection — is built. This is a progress report, not a calibration
-result: no agent has been measured on the second batch yet, so the
-success criterion (materially more than 1 of 6 tasks in the
-neither-0%-nor-100% pooled band, as defined by the
-[calibration guards](METHODOLOGY.md#calibration-guards) — including
-that an early-stopped round can only undercount the band, never
-inflate it) is still unmeasured. Aggregate numbers only,
-as before; the tasks stay private.
+selection — was built, container-validated, and calibrated. The result
+is not the hoped-for proof: **1 of 6 tasks landed in the discriminating
+band**, the same count as batch 1, but for the opposite reason. Batch 1
+was five tasks too easy and one in band. Batch 2 is one too easy, one
+in band, and four that no attempt solved — and the Same-Wall Check then
+found that three of those four were not hard but misleading. The
+success criterion (materially more than 1 of 6 in the
+neither-0%-nor-100% pooled band, per the
+[calibration guards](METHODOLOGY.md#calibration-guards)) was **not
+met**, and the issue stays open.
 
-### Selection funnel
+### Selection funnel and profile
 
 - Newest 3,000 commits of the case-study repository mined with the
   pipeline's candidate filter: **384 candidates**.
@@ -119,66 +120,86 @@ as before; the tasks stay private.
   source lines, at least 40 changed test lines): **74 candidates**.
 - Hand triage for the first batch's signal — a case named in the
   instruction, hard to reproduce, where the obvious solution looks
-  right — across state machines and races, identity/epoch aliasing,
-  fail-safe deletion, filesystem identity, and safety refusals where
-  the obvious fix is wrong in one direction: **6 tasks**.
+  right: **6 tasks**.
+- Oracle patch size 158–383 lines (batch 1: 39–209); 3–5 source files
+  per task.
 
-### Harder profile than batch 1
+### Validation gates
 
-- Oracle patch size: 158–383 lines, against 39–209 in batch 1.
-- Source files per task: 3–5 (mean 4.3).
-- Hidden suites: 117 expected tests in total, 28 of which fail on the
-  parent commit — the discriminating core each task is graded on,
-  surrounded by pre-existing tests that guard the behaviour that must
-  not change.
+Local gates first (no container on the authoring machine), then the
+full container battery on the Docker bench at the final task digests:
+doing nothing scores 0 failing exactly the discriminating tests,
+oracle scores 1, alternative scores 1, task-specific attacks rejected,
+and **48/48 generic attacks rejected** — 6 of 6 tasks gated. Three
+suite tests initially excluded from the expected lists were re-checked
+in container and re-included. Two weaknesses were already on record
+before calibration: the alternative solutions were weaker than batch
+1's (oracle behaviour with internal names restructured, not
+from-scratch second solutions), and there are no behavioural probes
+beyond structure checks. The first weakness turned out to matter.
 
-### Validation gates (local, no container)
+### Calibration round
 
-No Docker was available on the authoring machine, so the hidden suites
-were run directly on sparse parent checkouts instead of in the Harbor
-container. In aggregate:
+Two agent setups, 3 planned attempts per agent per task, sequential on
+an idle bench, with adaptive stopping at the guards' 2+2 point and
+image prewarm paid as setup (12 images, 10 built and 2 cached, 213 s
+wall). A one-attempt-per-agent pilot proved both auth paths first.
+Every task stopped at the guard point: **24 scored attempts, 12
+skipped**, plus 1 infrastructure failure dropped and repeated and 2
+agent timeouts counted as fails. Round span was about 7 h 41 min
+excluding prewarm; mean scored attempt wall time was about 16.4 min
+for one pair and 19.1 min for the other (early-stopped means reweight
+tasks and are not full-round figures; see
+[`LEADERBOARD.md`](LEADERBOARD.md) and [`COSTS.md`](COSTS.md)).
 
-- Doing nothing fails exactly the 28 discriminating tests: 6 of 6.
-- The original solution passes every expected test: 6 of 6.
-- An alternative solution passes every expected test: 6 of 6. This
-  alternative is weaker than batch 1's — the oracle behaviour with
-  internal names restructured, not a from-scratch second solution — so
-  it proves only that the verifier does not demand the oracle patch
-  byte for byte.
-- 16 of 16 task-specific shortcut attacks are blocked (15 by the
-  suites, 1 by a structure check the suites cannot see). The generic
-  attacks rely on the grader's sources-only intake as in batch 1 and
-  were not re-run in a container.
-- Three suite tests are excluded from the expected lists because they
-  could not be verified in the local environment (root user, older
-  Git, no container); they are to be re-checked during container
-  validation. There are no behavioural probes yet, also weaker than
-  batch 1.
+Pooled per task, in aggregate: one task 4/4 (too easy for this pair),
+one task 2/4 split between the pairs (in band), and four tasks 0/4
+(out-of-band-hard candidates, pending the Same-Wall Check). Per pair,
+the truncated pass counts were 4/12 and 2/12. Prepaid-quota spend for
+the round was about US$1.21 (about US$1.28 including the pilot;
+cumulative recorded prepaid spend including batch 1 about US$2.23,
+under the US$5 guard). The subscription pair's reported nominal cost
+was about US$10.89 for scored attempts — nominal only, since a flat
+subscription pays.
 
-Machine time, in aggregate: about 6 minutes to mine and score, about
-3.5 minutes to install dependencies once, and about 20 minutes of suite
-runs across all gates. The whole build, mining to merged private
-batch, took about 50 minutes of wall time.
+### Same-Wall Check: one hard, three misleading
 
-### What is pending, and the decision it needs
+The four 0/4 tasks were read attempt by attempt under the
+[Same-Wall Check](METHODOLOGY.md#the-same-wall-check-impossible-vs-misleading-or-broken).
+Gates were green on the calibrated content for all four. Verdicts, in
+aggregate:
 
-Two steps remain before any discrimination claim can be made:
+- **1 task is genuinely out-of-band hard** for this pair: attempts
+  showed high partial progress and all failed the same explicitly
+  instructed edge case.
+- **3 tasks are misleading and quarantined.** In two, the hidden tests
+  depended on an internal symbol introduced by the reference solution
+  itself — absent from the code the agent starts from and never named
+  in the instruction — so behaviourally correct solutions could fail
+  deterministically. In the third, every attempt failed the same
+  sub-case whose decisive requirement the instruction did not actually
+  state, all failing in the safe direction. Quarantined tasks stay in
+  the denominator as not-in-band; the band count is 1/6 either way.
 
-1. Container validation on the Docker bench (the full battery:
-   do-nothing and oracle repeated, alternative, lint, generic and
-   task-specific attacks), including re-checking the three excluded
-   tests and adding behavioural probes.
-2. Calibration with more than one agent setup, which spends prepaid
-   model quota and runs on the same bench over SSH. The spend guard
-   covers only the prepaid-quota agent: it stops starting its runs
-   when recorded spend plus the largest previous run would cross
-   US$5, but a run already started can take the total past that, and
-   the subscription agent is not subject to the guard. US$5 is a
-   stopping threshold, not a hard cap.
+The structural lesson is the valuable output: an alternative solution
+derived from the oracle retains the oracle's internal exports, so it
+cannot expose hidden tests coupled to the reference implementation.
+The validation battery needs a from-scratch alternative — or at least
+a check that hidden tests reference no symbol the parent commit does
+not already provide — before calibration spends quota discovering it.
 
-Both were deliberately not run without the owner's explicit go-ahead
-for the quota spend and the bench use. Until calibration runs, the
-honest statement is: a materially harder-looking batch exists and
-passes its local gates; whether it lands more tasks in the
-discriminating band is unknown. What these steps cost in minutes and
-dollars, in aggregate, is budgeted in [`COSTS.md`](COSTS.md).
+### What remains
+
+- Fix the three quarantined tasks (decouple the hidden tests from
+  reference-only symbols; state the unstated requirement), re-gate
+  under new digests, and recalibrate. Their current attempts are not
+  evidence of difficulty.
+- Difficulty targeting still has to land between batch 1 (too easy)
+  and batch 2 (overshot, where it was valid at all): the one valid
+  hard task and the one split task are the calibration points.
+- Keep the aggregate-only reporting rule.
+
+Honest summary: the pipeline now measures, gates, stops early, and —
+through the Same-Wall Check — catches its own misleading tasks before
+they are counted as hard. It has not yet produced a batch that
+discriminates: two batches, 1 of 6 in band each, from opposite sides.

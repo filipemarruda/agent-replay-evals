@@ -193,11 +193,23 @@ def test_cli_rejects_bad_input(tmp_path):
         cli.main(["leaderboard", str(binary)])
 
 
-def test_published_batch1_example_matches_the_doc():
+def test_published_rows_match_the_doc():
     """docs/LEADERBOARD.md's table is generated, not hand-typed."""
     data = json.loads((REPO / "docs" / "leaderboard-batch1.json").read_text())
-    assert leaderboard.table(data) in (REPO / "docs" / "LEADERBOARD.md").read_text()
-    # The example carries only published aggregates: no per-agent rate.
+    doc = (REPO / "docs" / "LEADERBOARD.md").read_text()
+    assert leaderboard.table(data) in doc
     for entry in data["rows"]:
-        assert entry["passed_attempts"] is None
         assert entry["tasks"] == 6 and entry["discriminating_tasks"] == 1
+    # Batch 1 carries only published aggregates: no per-agent rate.
+    batch1 = [e for e in data["rows"] if e["batch"].startswith("Batch 1")]
+    assert len(batch1) == 2
+    for entry in batch1:
+        assert entry["passed_attempts"] is None
+    # Batch 2 rows disclose early stopping, and the quarantined-task
+    # count travels with the table (denominator never shrunk).
+    batch2 = [e for e in data["rows"] if e["batch"].startswith("Batch 2")]
+    assert len(batch2) == 2
+    for entry in batch2:
+        assert entry["early_stopped_tasks"] == 6
+        assert entry["scored_attempts"] == 12
+    assert "quarantined **3 of the 6 tasks**" in doc

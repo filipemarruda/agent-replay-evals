@@ -7,7 +7,7 @@ batch of tasks generated from a repository's history, and it publishes
 per-task results stay private, because published they would stop measuring
 anything (see [`RESULTS.md`](RESULTS.md)).
 
-This page is a template plus the one filled example the published record
+This page is a template plus the filled rows the published record
 supports. It is not a ranking, and at the batch sizes run so far it cannot
 be one: a handful of tasks and attempts is a signal, not statistics.
 
@@ -20,33 +20,33 @@ typed by hand:
 |---|---|---|---|---|---|---|---|---|---|---|
 | Batch 1 (Orca case study) | not published (pair 1 of 2) + not published | 6 | 3 | not published | not published | 1/6 (16.7%) | not measured | not measured | not published | not published |
 | Batch 1 (Orca case study) | not published (pair 2 of 2) + not published | 6 | 3 | not published | not published | 1/6 (16.7%) | not measured | not measured | not published | not published |
+| Batch 2 (Orca case study) | Claude Code + anthropic/claude-sonnet-5-6 | 6 | 3 planned, early-stopped on 6/6 tasks (12 scored, 6 skipped for this pair) | 4/12 (33.3%) (early-stopped, truncated) | 2/6 (33.3%) (lower bound) | 1/6 (16.7%) (lower bound) | flat subscription (not per attempt) | 16.4 min | 2026-12-31 | 0.1.0 (534bc44) |
+| Batch 2 (Orca case study) | Pi + radius/deepseek-v4.1-flash | 6 | 3 planned, early-stopped on 6/6 tasks (12 scored, 6 skipped for this pair) | 2/12 (16.7%) (early-stopped, truncated) | 1/6 (16.7%) (lower bound) | 1/6 (16.7%) (lower bound) | US$0.101 | 19.1 min | 2026-12-31 | 0.1.0 (534bc44) |
 
-### What this example does and does not show
+Early-stopped round(s) above: tasks stopped at the 2+2 guard point (docs/METHODOLOGY.md section 5), so pass@1 is truncated and biased and is not comparable to a full round's; the discriminating-band and resolved counts are conservative lower bounds; mean cost and wall time per scored attempt reweight tasks and are not directly comparable either.
 
-Every cell is traceable to an already-published aggregate, and the empty
-cells are the point:
+Batch 2 disclosure that travels with its rows: the Same-Wall Check
+quarantined **3 of the 6 tasks** as misleading (see
+[`RESULTS.md`](RESULTS.md)). They stay in the denominator as
+not-in-band, so the band count above is 1/6 with the quarantined tasks
+counted, never removed to improve the rate.
 
-- **6 tasks, 1 in the discriminating band, 5 too easy, 3 attempts per
-  agent** — the batch-1 findings in [`RESULTS.md`](RESULTS.md).
-- **Two agent+model pairs** — the calibration design in
-  [`COSTS.md`](COSTS.md) (two agent setups, 3 attempts each per task).
-- **Pass@1 and resolved counts: not published.** `RESULTS.md` reports the
-  batch in aggregate and deliberately gives no per-agent rate, so this
-  table does not invent one. The pair names, date, and pipeline version
-  were likewise not published for batch 1.
-- **Mean cost and wall time per attempt: not measured** in any published
-  report ([`COSTS.md`](COSTS.md) says so explicitly, and explains the
-  US$5 spend guard that stood in for a priced batch).
+### What this table does and does not show
 
-So the current table demonstrates the shape and the discipline, not a
-winner. The first rows with real per-pair rates will be the second,
-harder batch, once its calibration runs
-([#31](https://github.com/filipemarruda/agent-replay-evals/issues/31)):
-same columns, filled from the aggregate evidence, added as data (below)
-rather than hand-edited markdown. Until then, the honest summary of
-batch 1 remains the one in `RESULTS.md`: the method works end to end,
-five-sixths of the batch was too easy to separate strong setups, and the
-failure analysis was worth more than the pass rates.
+- **Batch 1** remains the unpublished-cells example: 6 tasks, 1 in the
+  discriminating band, 5 too easy, 3 attempts per agent, and per-pair
+  rates, names, date, pipeline, cost, and wall time not published or
+  not measured in the batch-1 record.
+- **Batch 2** rows are the first with real per-pair rates, measured
+  cost/time, date, and pipeline version, filled from aggregate
+  evidence. They are also early-stopped on every task: pass@1 is
+  truncated, resolved and band counts are lower bounds, and the means
+  reweight tasks. Read them as triage, not ranking, and not against
+  full-round rows.
+- The honest summary of both batches is in [`RESULTS.md`](RESULTS.md):
+  the method works end to end, neither batch discriminates yet
+  (1 of 6 in band each, from opposite sides), and the failure analysis
+  was worth more than the pass rates.
 
 ## Definitions
 
@@ -201,6 +201,7 @@ invent one), pass@1 is truncated and biased in the direction of
 whichever guard fired, and the means reweight tasks. Compare it
 against full-round rows only on the band lower bound, and say so.
 
-When batch 2 calibrates, its rows are appended to that JSON (real pair
-names, rates, measured cost/time, date, pipeline version) and the table
-regenerated — the template does not change, and neither do the rules.
+Batch 2's rows were appended to that JSON exactly this way when it
+calibrated (real pair names, rates, measured cost/time, date, pipeline
+version) and the table regenerated — the template did not change, and
+neither did the rules. Future batches do the same.

@@ -60,7 +60,7 @@ from captured output.*
 The pipeline is a Python package (3.12+, no runtime dependencies) providing
 the `orl` command. It is **not yet published to PyPI** — publication is
 prepared (metadata, build, trusted-publishing workflow) and waits for the
-harder batch's calibration plus the owner's go-ahead; see
+owner's go-ahead after the harder batch's calibration; see
 [`docs/PUBLISHING.md`](docs/PUBLISHING.md). Until the first release, install
 from a clone:
 
@@ -213,8 +213,9 @@ Details in [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md); aggregate
 calibration findings in [`docs/RESULTS.md`](docs/RESULTS.md), and the
 aggregate-only leaderboard template those findings feed in
 [`docs/LEADERBOARD.md`](docs/LEADERBOARD.md). A second, harder batch
-of six tasks exists; its dated status (funnel, gates, what is still
-pending) lives in [`docs/RESULTS.md`](docs/RESULTS.md) rather than
+of six tasks exists and has calibrated; its dated status (funnel,
+gates, calibration, Same-Wall verdicts, what remains) lives in
+[`docs/RESULTS.md`](docs/RESULTS.md) rather than
 here, so this page does not go stale between calibrations
 ([#31](https://github.com/filipemarruda/agent-replay-evals/issues/31)).
 A second
@@ -283,16 +284,19 @@ task — triage, symptom-only instruction, a second correct solution,
 task-specific plausible-but-wrong patches, probes — plus its calibration
 attempts was on the order of **1 hour per task** end to end in the first
 batch; authoring-only time was not measured separately. One calibration
-pass is 36 scored attempts per batch of six (2 agent setups × 3 attempts
-× 6 tasks), and iterating costs more: batch 1 recorded 60 scored
+pass plans 36 scored attempts per batch of six (2 agent setups × 3
+attempts × 6 tasks), or 24 when adaptive stopping fires at the 2+2
+guard point on every task, as batch 2 measured; iterating costs more:
+batch 1 recorded 60 scored
 attempts across all task versions. The prepaid-quota side is guarded by
 a US$5 stopping threshold (it stops starting a run when recorded spend
 plus the largest previous run would cross US$5; a run already started
 can still take the total past it, so it is not a hard cap, it assumes
 one calibrator process at a time, and the subscription side is not
-charged against it). The observed dollar
-cost per attempt is **not measured** in the published reports, and we
-don't guess it. Full accounting, including what is not measured:
+charged against it). Batch 2 measured the prepaid side at a mean of
+about US$0.10 per scored attempt (US$1.21 for the round); the
+subscription side is a flat subscription, reported nominally only.
+Full accounting, including what is not measured:
 [`docs/COSTS.md`](docs/COSTS.md).
 
 ### How do I know the verifier can't be fooled?

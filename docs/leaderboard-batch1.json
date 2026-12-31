@@ -29,6 +29,40 @@
       "resolved_tasks": null,
       "scored_attempts": null,
       "tasks": 6
+    },
+    {
+      "agent": "Claude Code",
+      "attempts_per_task": 3,
+      "batch": "Batch 2 (Orca case study)",
+      "cost_basis": "subscription_flat",
+      "date": "2026-12-31",
+      "discriminating_tasks": 1,
+      "early_stopped_tasks": 6,
+      "mean_cost_usd_per_scored_attempt": null,
+      "mean_wall_time_seconds_per_scored_attempt": 981.166053,
+      "model": "anthropic/claude-sonnet-5-6",
+      "passed_attempts": 4,
+      "pipeline_version": "0.1.0 (534bc44)",
+      "resolved_tasks": 2,
+      "scored_attempts": 12,
+      "tasks": 6
+    },
+    {
+      "agent": "Pi",
+      "attempts_per_task": 3,
+      "batch": "Batch 2 (Orca case study)",
+      "cost_basis": "per_attempt",
+      "date": "2026-12-31",
+      "discriminating_tasks": 1,
+      "early_stopped_tasks": 6,
+      "mean_cost_usd_per_scored_attempt": 0.101028343,
+      "mean_wall_time_seconds_per_scored_attempt": 1147.7139735,
+      "model": "radius/deepseek-v4.1-flash",
+      "passed_attempts": 2,
+      "pipeline_version": "0.1.0 (534bc44)",
+      "resolved_tasks": 1,
+      "scored_attempts": 12,
+      "tasks": 6
     }
   ]
 }

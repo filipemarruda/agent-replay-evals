@@ -40,6 +40,9 @@ def test_create_separates_the_fix_from_its_tests(repo, tmp_path):
     assert config["metadata"]["commit"] == commit
     # The subject's trailing (#7) is recorded as an integer, not a TODO.
     assert config["metadata"]["pull_request"] == 7
+    # Provenance for the status panel (#101), recorded at scaffold time.
+    assert config["metadata"]["commit_subject"] == "fix: keep it (#7)"
+    assert len(config["metadata"]["commit_date"]) == 10
     assert config["agent"]["network_mode"] == config["verifier"]["environment"]["network_mode"] == "no-network"
 
 

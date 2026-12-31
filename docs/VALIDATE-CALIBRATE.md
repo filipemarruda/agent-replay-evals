@@ -447,7 +447,11 @@ How it runs, per task:
 - Each stop is recorded in the evidence as
   `evidence/<task>/calibrate/adaptive-stop-<digest>.json`: reason,
   classification, split flag, per-agent passed/scored counts, and
-  scored/planned/skipped attempts. A resumed adaptive round does not
+  scored/planned/skipped attempts. For a hard candidate, the human
+  Same-Wall verdict is recorded in that record's `same_wall_verdict`
+  field (`out-of-band-hard`, `misleading-quarantined`,
+  `broken-quarantined`, or `unresolved`) once the check concludes;
+  until then reports mark it pending. A resumed adaptive round does not
   re-run a stopped task; a changed task digest has no record and
   restarts cleanly. To spend a stopped task's remaining attempts
   deliberately — for example when a Same-Wall Check comes back

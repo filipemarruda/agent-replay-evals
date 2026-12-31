@@ -361,14 +361,27 @@ def _measure_adaptive(task: Path, agents: list[Agent], phase: str, limit_usd: fl
     while True:
         digest = evidence.task_digest(task)
         counts = _counts(task, agents, phase, digest, every)
+        # A stop is this pair's decision on this digest: another pair's
+        # record (a fork that changed the agents) never stands in for it.
         recorded = next((s for s in stops if (s.task, s.phase, s.task_digest)
-                         == (task.name, phase, digest)), None)
+                         == (task.name, phase, digest)
+                         and set(s.per_agent) == {a.name for a in agents}), None)
         if all(scored >= GUARD_ATTEMPTS for _, scored in counts.values()):
             if recorded is None:
                 _record_stop(task, phase, digest, _full_decision(counts), counts, stops)
             return
         if recorded is not None:
             return  # stopped earlier on this digest; resume does not re-run it
+        # An attempt already started on the bench (a round cut before
+        # collecting it) is collected first, whichever agent it belongs
+        # to: stopping at 2+2 must not abandon a paid attempt or leave
+        # its job on the bench. Collecting it may move the counts past
+        # the guard point, and then the task runs full, as defined.
+        pending = next((a for a in agents if counts[a.name][1] < GUARD_ATTEMPTS
+                        and bench.jobs(f"{task.name}-{phase}-{a.name}-{digest[:12]}-")), None)
+        if pending is not None:
+            _attempt_once(task, pending, phase, GUARD_ATTEMPTS, limit_usd, every, infra)
+            continue
         if decision := guard_decision(counts):
             _record_stop(task, phase, digest, decision, counts, stops)
             return

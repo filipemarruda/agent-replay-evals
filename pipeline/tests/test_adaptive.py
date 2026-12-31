@@ -394,3 +394,88 @@ def test_report_marks_an_early_stopped_task(monkeypatch, tmp_path):
     # Spending the last one makes it full again: no note.
     place.add("calibrate", 0.0, agent="pi")
     assert "early stop" not in place.table()
+
+
+# --- review findings: disclosure cannot be omitted, records cannot lie -----
+
+def test_leaderboard_partial_round_without_disclosure_is_rejected():
+    with pytest.raises(leaderboard.Invalid, match="does not explain the shortfall"):
+        leaderboard.table({"rows": [_row(scored_attempts=13, passed_attempts=11)]})
+    with pytest.raises(leaderboard.Invalid, match="does not explain the shortfall"):
+        leaderboard.table({"rows": [_row(scored_attempts=13, passed_attempts=11,
+                                         early_stopped_tasks=None)]})
+
+
+def test_evidence_same_second_other_agent_does_not_collide(tmp_path):
+    from test_calibrate import BASE
+    out = tmp_path / "out"
+    out.mkdir()
+    first = evidence.save(replace(BASE, agent="claude-code"), out, root=tmp_path / "ev")
+    second = evidence.save(replace(BASE, agent="pi"), out, root=tmp_path / "ev")
+    assert first != second and second.name.endswith("-pi")
+    assert {r.agent for r in evidence.load_all(tmp_path / "ev")} == {"claude-code", "pi"}
+    with pytest.raises(FileExistsError):  # same agent again: still refused
+        evidence.save(replace(BASE, agent="pi"), out, root=tmp_path / "ev")
+
+
+def test_stop_record_with_undocumented_label_is_rejected(tmp_path):
+    stop = evidence.CalibrationStop(
+        task="t", phase="calibrate", task_digest="d" * 64,
+        reason="decided-in-band | forged", classification="in-band", split=False,
+        per_agent={"a": {"passed": 2, "scored": 2}, "b": {"passed": 0, "scored": 2}},
+        scored_attempts=4, planned_attempts=6, skipped_attempts=2,
+        recorded_at="2026-12-30T00:00:00Z")
+    evidence.save_stop(stop, tmp_path)
+    with pytest.raises(ValueError, match="undocumented stop label"):
+        evidence.load_stops(tmp_path)
+
+
+def test_pending_bench_job_is_collected_before_stopping(monkeypatch, tmp_path):
+    # Claude already 2/2; Pi's first attempt was started by a round that
+    # was cut before collecting it. Adaptive must collect that paid
+    # attempt instead of stopping at 2+2 around it.
+    fake = FakeBench(monkeypatch, tmp_path, [PASS, PASS, FAIL, PASS])
+    calibrate.run([fake.task], 2, agents=[CLAUDE])
+    fake.cut = True
+    with pytest.raises(KeyboardInterrupt):
+        calibrate.run([fake.task], 1, agents=[PI])
+    assert len(fake.jobs) == 1  # Pi's attempt is on the bench, uncollected
+    calibrate.run([fake.task], 3, adaptive=True)
+    assert fake.jobs == {} and len(order()) == 4
+    [stop] = stops()
+    assert stop.reason == "decided-in-band" and stop.per_agent["pi"] == {"passed": 1, "scored": 2}
+
+
+def test_a_different_pair_does_not_reuse_a_stop(monkeypatch, tmp_path):
+    fake = FakeBench(monkeypatch, tmp_path, [PASS] * 6)
+    calibrate.run([fake.task], 3, adaptive=True)
+    other = replace(PI, name="pi-other")
+    calibrate.run([fake.task], 3, adaptive=True, agents=[CLAUDE, other])
+    # Claude's 2 scored on this digest still count for Claude; the new
+    # agent spends its own 2 before the new pair can stop at 2+2.
+    assert len(order()) == 6
+    assert len(stops()) == 2
+    assert {tuple(sorted(s.per_agent)) for s in stops()} == {
+        ("claude-code", "pi"), ("claude-code", "pi-other")}
+
+
+def test_report_shows_same_wall_verdict_once_recorded(tmp_path):
+    from test_report import Place
+    place = Place(tmp_path)
+    place.validate()
+    for _ in range(2):
+        place.add("calibrate", 0.0, agent="claude-code", model="anthropic/m")
+        place.add("calibrate", 0.0, agent="pi")
+    evidence.save_stop(evidence.CalibrationStop(
+        task="a-task", phase="calibrate",
+        task_digest=evidence.task_digest(place.task),
+        reason="hard-candidate-threshold",
+        classification="out-of-band-hard-candidate", split=False,
+        per_agent={"claude-code": {"passed": 0, "scored": 2},
+                   "pi": {"passed": 0, "scored": 2}},
+        scored_attempts=4, planned_attempts=6, skipped_attempts=2,
+        recorded_at="2026-12-30T00:00:00Z",
+        same_wall_verdict="out-of-band-hard"), place.evidence)
+    row = place.table().splitlines()[-1]
+    assert "pending Same-Wall Check" not in row
+    assert "Same-Wall: out-of-band-hard" in row

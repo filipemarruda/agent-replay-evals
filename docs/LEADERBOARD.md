@@ -179,8 +179,9 @@ exactly one attempt for each pair, so the generator checks
 `scored_attempts = tasks × attempts_per_task − early_stopped_tasks`
 and requires the attempts actually scored to be published — a stopped
 row cannot hide behind unpublished denominators, and
-`early_stopped_tasks: 0` with fewer than the full attempts scored is
-rejected as a partial round dressed as full. The field only has
+`early_stopped_tasks: 0` — or the field omitted — with fewer than
+the full attempts scored is rejected as a partial round dressed as
+full: a shortfall must be explained by disclosed stops. The field only has
 meaning at `attempts_per_task: 3`, the guards' shape; other shapes
 re-derive their guards first
 ([`METHODOLOGY.md`](METHODOLOGY.md#calibration-guards)).

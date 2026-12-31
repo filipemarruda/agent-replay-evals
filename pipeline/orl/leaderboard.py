@@ -163,10 +163,13 @@ def _validate(row: object, index: int) -> dict:
                 raise Invalid(f"{where}: passed_attempts ({passed}) cannot fit in "
                               f"{resolved} resolved tasks with {stopped} "
                               f"early-stopped (at most {most_passes} passes)")
-    elif stopped == 0 and scored is not None and scored != tasks * attempts:
-        raise Invalid(f"{where}: early_stopped_tasks is 0 but scored_attempts "
-                      f"({scored}) is not the full {tasks * attempts}; publish "
-                      "the early-stopped count or leave it null")
+    elif scored is not None and scored != tasks * attempts:
+        # Fewer scored than planned must be explained by disclosed early
+        # stops; omitting the field does not make a partial round full.
+        raise Invalid(f"{where}: scored_attempts ({scored}) is not the full "
+                      f"{tasks * attempts} and early_stopped_tasks does not "
+                      "explain the shortfall; disclose the early-stopped "
+                      "tasks or do not publish the partial round")
     if passed is not None and resolved is not None:
         if (passed == 0) != (resolved == 0):
             raise Invalid(f"{where}: passed_attempts and resolved_tasks disagree "

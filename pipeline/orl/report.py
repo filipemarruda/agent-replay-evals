@@ -74,6 +74,7 @@ def _stop_note(task: Path, digest: str, runs: list[Run],
     scored = sum(classify(r) != "infra" for r in runs if r.phase == "calibrate")
     for stop in stops:
         if (stop.task, stop.phase, stop.task_digest) == (task.name, "calibrate", digest) \
+                and set(stop.per_agent) == {a.name for a in AGENTS} \
                 and stop.reason != "full-attempts" and scored < stop.planned_attempts:
             # Remaining unspent attempts, from current evidence: a round
             # that spent one of the skipped attempts since the stop has
@@ -82,7 +83,8 @@ def _stop_note(task: Path, digest: str, runs: list[Run],
             if stop.split:
                 note += ", split"
             if stop.reason == "hard-candidate-threshold":
-                note += ", pending Same-Wall Check"
+                note += (f", Same-Wall: {stop.same_wall_verdict}"
+                         if stop.same_wall_verdict else ", pending Same-Wall Check")
             return note + ")"
     return ""
 

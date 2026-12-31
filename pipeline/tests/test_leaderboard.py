@@ -119,7 +119,7 @@ def test_missing_required_field_is_rejected():
 def test_batch_rows_must_agree_on_batch_properties():
     with pytest.raises(leaderboard.Invalid, match="disagree on tasks"):
         leaderboard.table({"rows": [row(), row(agent="b", tasks=7,
-                                               scored_attempts=18)]})
+                                               scored_attempts=21)]})
     with pytest.raises(leaderboard.Invalid, match="disagree on discriminating"):
         leaderboard.table({"rows": [row(), row(agent="b", discriminating_tasks=2)]})
     # A null first row must not mask a conflict between later rows.
@@ -170,7 +170,7 @@ def test_subscription_cost_renders_as_flat_not_unmeasured():
 def test_batch_rows_must_share_the_sampling_budget():
     with pytest.raises(leaderboard.Invalid, match="disagree on attempts_per_task"):
         leaderboard.table({"rows": [row(), row(agent="b", attempts_per_task=5,
-                                               scored_attempts=18)]})
+                                               scored_attempts=30)]})
 
 
 def test_cli_renders_a_file(tmp_path, capsys):

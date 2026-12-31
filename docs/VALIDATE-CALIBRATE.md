@@ -269,7 +269,12 @@ For each task, for each agent, it runs `--attempts` scored attempts
 attempt it refuses if any Docker container is already running on the
 bench, and the attempt holds an exclusive lock
 (`/srv/bench.lock`, see bench requirements) so nothing else measured
-runs alongside it. Each attempt is one Harbor job: the agent works in
+runs alongside it. Parallel calibration was evaluated and deliberately
+not implemented — the safe overlap cannot be scheduled with Harbor's
+job model, and whole-trial concurrency contaminates per-attempt
+timing; see [`CALIBRATION-PARALLELISM.md`](CALIBRATION-PARALLELISM.md)
+for the analysis, the resource arithmetic, and the pilot that would
+reopen the decision. Each attempt is one Harbor job: the agent works in
 its container with no network except its model provider's host, then
 the verifier grades it in a separate no-network container.
 

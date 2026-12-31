@@ -105,8 +105,39 @@ def summarize(runs: list[Run], anonymize: bool = True) -> dict:
     ends = [t for r in runs if (t := evidence._instant(r.finished_at))]
     span_hours = ((max(ends) - min(starts)).total_seconds() / 3600
                   if starts and ends and max(ends) > min(starts) else None)
+    labels = {name: (_label(i) if anonymize else name)
+              for i, name in enumerate(sorted(by_task))}
+    recent = sorted(runs, key=lambda r: r.finished_at, reverse=True)[:30]
+    last = max(ends) if ends else None
+    age_minutes = ((datetime.now(UTC) - last).total_seconds() / 60
+                   if last else None)
+    state = ("no evidence yet" if last is None else
+             "recent activity" if age_minutes is not None and age_minutes <= 20
+             else "idle — no run finished in the last 20 minutes")
+    gated = sum(1 for t in tasks if all(g["ok"] for g in t["gates"].values()))
+    in_band = sum(1 for t in tasks if t["band"] == "in band")
+    calibrated = sum(1 for t in tasks if t["band"] != "not run")
+    if not tasks:
+        verdict = "Nothing measured yet: no evidence runs saved."
+    elif calibrated == 0:
+        verdict = (f"{gated}/{len(tasks)} tasks pass every validation gate; "
+                   "calibration has not run, so difficulty is unproven — "
+                   "gates prove the verifier, not that tasks discriminate.")
+    else:
+        verdict = (f"{gated}/{len(tasks)} tasks fully gated; {in_band}/"
+                   f"{calibrated} calibrated tasks in the discriminating "
+                   "band (neither 0% nor 100%). Small samples are a "
+                   "signal, not a ranking.")
     return {
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "state": state,
+        "verdict": verdict,
+        "recent_runs": [{
+            "task": labels[r.task], "phase": r.phase, "agent": r.agent,
+            "reward": r.reward, "failure": bool(r.failure),
+            "seconds": (round(_seconds(r), 1) if _seconds(r) is not None else None),
+            "finished_at": r.finished_at,
+        } for r in recent],
         "anonymized": anonymize,
         "tasks": tasks,
         "totals": {
@@ -229,11 +260,19 @@ align-items:center;gap:.6rem}}.card h3{{margin:0;font-size:1.05rem}}
 border-top:1px solid var(--line);color:var(--muted);font-size:.82rem}}
 .empty{{text-align:center;color:var(--muted);padding:3rem 1rem}}
 .foot{{color:var(--muted);font-size:.84rem;margin-top:1.6rem}}
+.verdict{{margin-bottom:1rem;border-left:4px solid var(--accent)}}
+.verdict p{{margin:0;font-size:1.02rem}}
+details.panel{{margin-top:1rem}}details summary{{cursor:pointer;font-weight:650}}
+details table{{border-collapse:collapse;width:100%;margin-top:.8rem;font-size:.88rem}}
+details th,details td{{border-bottom:1px solid var(--line);padding:.35rem .5rem;text-align:left}}
+details th{{color:var(--muted);font-weight:600}}
 </style></head><body><main>
 <h1>agent-replay-evals <span>status</span></h1>
 <p class="sub">Validation gates, calibration band, timing and recorded cost,
 read from the saved evidence. Aggregates only — no instructions, solutions,
 verifiers or trial files.</p>
+<section class="panel verdict"><h2>Verdict · {html.escape(summary['state'])}</h2>
+<p>{html.escape(summary['verdict'])}</p></section>
 <section class="stats">
 <div class="stat"><b>{totals['tasks']}</b><small>tasks</small></div>
 <div class="stat"><b>{totals['gated']}/{totals['tasks']}</b><small>fully gated</small></div>
@@ -247,6 +286,14 @@ verifiers or trial files.</p>
 <div class="panel"><h2>Phase medians</h2>{phase_bars or '<p class="muted">no phase timing recorded yet</p>'}</div>
 </section>
 <section class="grid">{''.join(cards) or '<div class="card empty">no evidence yet — run <code>orl validate</code> and refresh</div>'}</section>
+<details class="panel"><summary>Details — recent runs and full numbers</summary>
+<table><thead><tr><th>Task</th><th>Phase</th><th>Agent</th><th>Reward</th>
+<th>Duration</th><th>Finished (UTC)</th></tr></thead><tbody>
+{''.join(f"<tr><td>{html.escape(r['task'])}</td><td>{html.escape(r['phase'])}</td><td>{html.escape(r['agent'])}</td><td>{'infra' if r['failure'] else r['reward']}</td><td>{f"{r['seconds'] / 60:.1f} min" if r['seconds'] is not None else '—'}</td><td>{html.escape(r['finished_at'][:16].replace('T', ' '))}</td></tr>" for r in summary['recent_runs']) or '<tr><td colspan="6">no runs yet</td></tr>'}
+</tbody></table>
+<p class="muted">Phase medians and band distribution are above; per-task gates,
+attacks, calibration dots, median trial time and cost are on each card.
+Machine-readable aggregates: <code>/status.json</code>.</p></details>
 <p class="foot">{'Task names anonymized. ' if summary['anonymized'] else ''}Generated
 {html.escape(summary['generated_at'])} · refreshes every 30s · <code>orl status --serve</code></p>
 </main></body></html>

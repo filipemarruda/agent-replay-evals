@@ -107,3 +107,18 @@ def test_html_file_and_cli(tmp_path, capsys):
     with pytest.raises(SystemExit) as exit:
         status.main(["--evidence", str(evidence_dir), "--serve", "--host", "0.0.0.0"])
     assert exit.value.code == 2
+
+
+def test_verdict_first_details_on_demand():
+    summary = status.summarize(battery())
+    assert "fully gated" in summary["verdict"]
+    assert "signal, not a ranking" in summary["verdict"]
+    assert summary["state"].startswith("idle")
+    assert len(summary["recent_runs"]) == 7
+    assert all(r["task"].startswith("Task ") for r in summary["recent_runs"])
+    page = status.render_html(summary)
+    assert page.index("Verdict") < page.index("Task A")
+    assert "<details" in page and "validate-oracle" in page
+    uncalibrated = status.summarize([run(), run(phase="validate-oracle", reward=1.0),
+                                     run(phase="validate-alternative", reward=1.0)])
+    assert "difficulty is unproven" in uncalibrated["verdict"]

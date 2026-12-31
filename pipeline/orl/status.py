@@ -402,10 +402,17 @@ def summarize(runs: list[Run], anonymize: bool = True,
     by_task: dict[str, list[Run]] = {}
     for run in runs:
         by_task.setdefault(run.task, []).append(run)
-    tasks = [{**_task(_label(i) if anonymize else name, by_task[name]),
-              **_described(descriptions, name),
-              "detail": None if anonymize else (details or {}).get(name)}
-             for i, name in enumerate(sorted(by_task))]
+    tasks = []
+    for i, name in enumerate(sorted(by_task)):
+        detail = None if anonymize else (details or {}).get(name)
+        described = _described(descriptions, name)
+        if not described.get("title") and detail and detail.get("title"):
+            # The card face names the problem in human words; the
+            # slug stays the technical identifier underneath.
+            described["title"] = detail["title"]
+        tasks.append({**_task(_label(i) if anonymize else name,
+                               by_task[name]),
+                      **described, "detail": detail})
     starts = [t for r in runs if (t := evidence._instant(r.started_at))]
     ends = [t for r in runs if (t := evidence._instant(r.finished_at))]
     span_hours = ((max(ends) - min(starts)).total_seconds() / 3600
@@ -595,6 +602,35 @@ def _origin_html(origin: dict | None) -> str:
     return text + " and must rediscover the fix.</p>"
 
 
+def _origin_line_html(origin: dict | None) -> str:
+    """Discreet visible provenance line for the card face.
+
+    The panel serves local evidence to the owner's screen, not the
+    evaluated model, so the original commit does not hide behind
+    expand: short hash, date and PR in one quiet line, linked when
+    the host route is known. --anonymize drops detail entirely, so
+    this never renders there.
+    """
+    if not origin:
+        return ""
+    short = html.escape(origin["short"])
+    if origin.get("commit_url"):
+        short = (f'<a href="{html.escape(origin["commit_url"], quote=True)}" '
+                 f'target="_blank" rel="noopener noreferrer">{short}</a>')
+    parts = [f"mined from {short}"]
+    if origin.get("date"):
+        parts.append(html.escape(origin["date"][:10]))
+    if origin.get("pull_request"):
+        pr = f"PR #{origin['pull_request']}"
+        if origin.get("pull_request_url"):
+            pr = (f'<a href="{html.escape(origin["pull_request_url"], quote=True)}" '
+                  f'target="_blank" rel="noopener noreferrer">{pr}</a>')
+        parts.append(pr)
+    subject = origin.get("subject")
+    title = f' title="{html.escape(subject, quote=True)}"' if subject else ""
+    return f'<p class="origin"{title}>' + " · ".join(parts) + "</p>"
+
+
 def _detail_html(detail: dict | None, variant: str | None = None,
                  key: str | None = None) -> str:
     """Expandable real detail, local data only; empty without --tasks."""
@@ -688,16 +724,13 @@ def render_html(summary: dict) -> str:
                            if task["attempts_failed_infra"] else
                            '<div class="cal muted">no agent has tried to '
                            'fix this yet</div>')
-        done = sum(g["ok"] for g in task["gates"].values())
-        progress = round(100 * (done + (task["attacks_blocked"] == task["attacks_tried"]
-                                         and task["attacks_tried"] > 0)) / 4)
         median = task["median_trial_seconds"]
         cards.append(f"""
 <article class="card">
   <header><h3>{html.escape(task.get('title') or task['task'])}</h3>
     <span class="pill band-{task['band'].replace(' ', '-')}">{html.escape(BAND_LABELS[task['band']])}</span></header>
-  {f'<p class="muted" style="margin:.35rem 0 0">{html.escape(task["description"])}</p>' if task.get('description') else ''}
-  <div class="progress" title="validation progress"><i style="width:{progress}%"></i></div>
+  {f'<p class="desc">{html.escape(task["description"])}</p>' if task.get('description') else ''}
+  {_origin_line_html((task.get('detail') or {}).get('origin'))}
   <div class="gates">
     <div><small>leaving it broken → fails</small>{_mark(task['gates']['nop'])}</div>
     <div><small>the real fix → passes</small>{_mark(task['gates']['oracle'])}</div>
@@ -705,11 +738,9 @@ def render_html(summary: dict) -> str:
     <div><small>cheats caught</small><span class="gate {'ok' if task['attacks_tried'] and task['attacks_blocked'] == task['attacks_tried'] else 'pending'}">{task['attacks_blocked']}/{task['attacks_tried']}</span></div>
   </div>
   {calibration}
-  {_detail_html(task.get('detail'), key='task:' + task['task'])}
   <footer><span>{task['runs']} trials</span>
-    <span>{f"median attempt {median / 60:.1f} min" if median is not None else "no timing"}</span>
-    <span>US$ {task['cost_usd']:.2f}</span>
-    <span>{html.escape((task['last_run_at'] or '—')[:16].replace('T', ' '))} UTC</span></footer>
+    <span>{f"median attempt {median / 60:.1f} min" if median is not None else "no timing"}</span></footer>
+  {_detail_html(task.get('detail'), key='task:' + task['task'])}
 </article>""")
     phases = summary["phase_median_seconds"]
     phase_bars = "".join(_bar(SEGMENT_LABELS.get(name, name.replace("_", " ")), value,
@@ -725,91 +756,144 @@ def render_html(summary: dict) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>agent-replay-evals · status</title>
 <style>
-:root{{--bg:#f6f7f9;--card:#fff;--ink:#14181f;--muted:#667085;--line:#e4e7ec;
---accent:#4f46e5;--ok:#12805c;--bad:#c4320a;--warn:#b54708;--soft:#eef2ff}}
-@media(prefers-color-scheme:dark){{:root{{--bg:#0c0e12;--card:#151922;--ink:#eef1f6;
---muted:#98a2b3;--line:#262d3a;--accent:#8b85ff;--ok:#32c48d;--bad:#ff7a59;
---warn:#f5a524;--soft:#1d2138}}}}
-*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--ink);
-font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}}
-main{{max-width:1180px;margin:0 auto;padding:2.5rem 1.25rem 3rem}}
-h1{{font-size:1.9rem;letter-spacing:-.02em;margin:0}}h1 span{{color:var(--accent)}}
-.sub{{color:var(--muted);margin:.35rem 0 1.75rem;max-width:46rem}}
-.stats{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.8rem;margin-bottom:1rem}}
-.stat,.panel,.card{{background:var(--card);border:1px solid var(--line);border-radius:14px;
-box-shadow:0 1px 2px rgb(16 24 40/.05)}}
-.stat{{padding:1rem 1.1rem}}.stat b{{display:block;font-size:1.65rem;letter-spacing:-.02em}}
-.stat small,.muted{{color:var(--muted)}}
-.panels{{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:.8rem;margin-bottom:1.4rem}}
-.panel{{padding:1.1rem 1.2rem}}.panel h2{{font-size:.82rem;text-transform:uppercase;
-letter-spacing:.08em;color:var(--muted);margin:0 0 .8rem}}
-.bar-row{{display:grid;grid-template-columns:9.5rem 1fr 3.2rem;gap:.6rem;align-items:center;margin:.45rem 0}}
-.bar-row span{{color:var(--muted);font-size:.86rem;text-transform:capitalize}}
-.bar{{height:.55rem;background:var(--soft);border-radius:99px;overflow:hidden}}
-.bar i{{display:block;height:100%;background:var(--accent);border-radius:99px}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:.9rem}}
-.card{{padding:1.1rem 1.2rem}}.card header{{display:flex;justify-content:space-between;
-align-items:center;gap:.6rem}}.card h3{{margin:0;font-size:1.05rem}}
-.pill{{font-size:.74rem;font-weight:650;padding:.18rem .55rem;border-radius:99px;background:var(--soft);color:var(--accent)}}
+/* Calm first screen: one verdict, what is running, then the tasks.
+   Supporting numbers sit behind expand. Spacing on a 4px scale,
+   one accent, color reserved for state, tabular numerals so live
+   numbers never jitter. */
+:root{{color-scheme:light dark;--bg:#f7f7f5;--card:#fff;--ink:#1a1d21;
+--muted:#5f6b7a;--faint:#8a94a6;--line:#e6e6e1;--accent:#4f46e5;
+--ok:#0f7a55;--bad:#c4320a;--warn:#b54708;--soft:#eef0fe}}
+@media(prefers-color-scheme:dark){{:root{{--bg:#0e1013;--card:#161a20;
+--ink:#eceef2;--muted:#9aa4b2;--faint:#6b7686;--line:#242b36;
+--accent:#9d97ff;--ok:#3ecf97;--bad:#ff8a66;--warn:#f5b04c;--soft:#1e2138}}}}
+*{{box-sizing:border-box}}
+body{{margin:0;background:var(--bg);color:var(--ink);
+font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;
+-webkit-tap-highlight-color:transparent}}
+main{{max-width:1060px;margin:0 auto;padding:2.75rem 1.5rem 3.5rem}}
+a{{color:var(--accent);text-decoration:none}}
+a:hover{{text-decoration:underline;text-underline-offset:2px}}
+:focus-visible{{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}}
+.top{{display:flex;align-items:baseline;justify-content:space-between;
+gap:1rem;flex-wrap:wrap}}
+h1{{font-size:1.45rem;letter-spacing:-.02em;margin:0;font-weight:680}}
+h1 span{{color:var(--faint);font-weight:500}}
+.state{{color:var(--muted);font-size:.88rem}}
+.updated{{color:var(--faint);font-size:.8rem;font-variant-numeric:tabular-nums}}
+.sub{{color:var(--muted);margin:.4rem 0 2rem;max-width:62ch;text-wrap:pretty}}
+.panel,.card{{background:var(--card);border:1px solid var(--line);
+border-radius:16px;box-shadow:0 1px 2px rgb(16 24 40/.04)}}
+.verdict{{padding:1.5rem 1.6rem;margin-bottom:1rem}}
+.verdict>p#verdict{{margin:0;font-size:1.22rem;line-height:1.45;letter-spacing:-.01em;
+text-wrap:balance;max-width:58ch}}
+.verdict>p.cost{{color:var(--muted);font-size:.85rem;margin:.9rem 0 0}}
+.stats{{display:flex;flex-wrap:wrap;gap:.5rem 2.25rem;margin:1.25rem 0 0;
+padding-top:1.1rem;border-top:1px solid var(--line)}}
+.stat b{{display:block;font-size:1.3rem;letter-spacing:-.02em;
+font-variant-numeric:tabular-nums}}
+.stat small{{color:var(--muted);font-size:.8rem}}
+.live-panel{{padding:1.25rem 1.6rem;margin-bottom:2rem}}
+h2{{font-size:.78rem;text-transform:uppercase;letter-spacing:.09em;
+color:var(--faint);margin:0 0 .6rem;font-weight:650}}
+.live-row{{display:flex;align-items:flex-start;gap:.75rem;padding:.8rem 0;
+border-bottom:1px solid var(--line)}}
+.live-row:last-child{{border-bottom:0;padding-bottom:.2rem}}
+.live-row b{{font-weight:600;text-wrap:pretty}}
+.live-row .muted{{font-size:.86rem;margin-top:.1rem}}
+.pill{{flex:none;font-size:.74rem;font-weight:600;padding:.2rem .6rem;
+border-radius:99px;background:var(--soft);color:var(--accent);margin-top:.15rem}}
+.live-age{{margin-left:auto;color:var(--muted);flex:none;
+font-variant-numeric:tabular-nums;font-size:.9rem}}
+.pulse{{width:.6rem;height:.6rem;border-radius:50%;background:var(--ok);
+flex:none;margin-top:.45rem;animation:pulse 1.8s ease-in-out infinite}}
+@keyframes pulse{{0%,100%{{opacity:1}}50%{{opacity:.4}}}}
+@media(prefers-reduced-motion:reduce){{.pulse{{animation:none}}
+*{{transition:none!important}}}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));
+gap:1rem}}
+.card{{padding:1.25rem 1.35rem;display:flex;flex-direction:column}}
+.card header{{display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem}}
+.card h3{{margin:0;font-size:1.02rem;line-height:1.35;letter-spacing:-.01em;
+text-wrap:balance;min-width:0}}
 .pill.band-too-easy{{color:var(--warn)}}.pill.band-too-hard{{color:var(--bad)}}
-.pill.band-not-run{{color:var(--muted)}}.pill.band-in-band{{color:var(--ok)}}
-.progress{{height:.4rem;background:var(--soft);border-radius:99px;margin:.8rem 0 1rem;overflow:hidden}}
-.progress i{{display:block;height:100%;background:var(--ok);border-radius:99px}}
-.gates{{display:grid;grid-template-columns:repeat(4,1fr);gap:.5rem;text-align:center}}
-.gates small{{display:block;color:var(--muted);font-size:.72rem;margin-bottom:.25rem}}
-.gate{{font-weight:700}}.gate.ok{{color:var(--ok)}}.gate.bad{{color:var(--bad)}}
-.gate.pending{{color:var(--muted)}}.gate small{{display:inline;color:inherit;font-weight:500}}
-.cal{{display:flex;align-items:center;gap:.45rem;margin-top:.85rem;font-size:.9rem}}
-.cal span{{color:var(--muted);min-width:7rem}}.dot{{width:.62rem;height:.62rem;border-radius:50%}}
-.dot.pass{{background:var(--ok)}}.dot.fail{{background:var(--bad);opacity:.55}}
-.card footer{{display:flex;flex-wrap:wrap;gap:.4rem 1rem;margin-top:1rem;padding-top:.8rem;
-border-top:1px solid var(--line);color:var(--muted);font-size:.82rem}}
+.pill.band-not-run{{color:var(--muted);background:transparent;border:1px solid var(--line)}}
+.pill.band-in-band{{color:var(--ok)}}
+.desc{{color:var(--muted);margin:.45rem 0 0;font-size:.92rem}}
+.origin{{color:var(--faint);font-size:.82rem;margin:.5rem 0 0;
+font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;
+text-overflow:ellipsis}}
+.origin a{{color:var(--muted)}}
+.gates{{display:grid;grid-template-columns:repeat(4,1fr);gap:.5rem;
+text-align:center;margin-top:1.1rem;padding:.85rem 0;
+border-top:1px solid var(--line);border-bottom:1px solid var(--line)}}
+.gates small{{display:block;color:var(--muted);font-size:.7rem;
+line-height:1.3;margin-bottom:.3rem;min-height:1.8em}}
+.gate{{font-weight:700;font-variant-numeric:tabular-nums}}
+.gate.ok{{color:var(--ok)}}.gate.bad{{color:var(--bad)}}
+.gate.pending{{color:var(--faint)}}
+.gate small{{display:inline;color:inherit;font-weight:500;min-height:0}}
+.cal{{display:flex;align-items:center;gap:.45rem;margin-top:.95rem;font-size:.9rem}}
+.cal span{{color:var(--muted);min-width:6.5rem}}
+.cal.muted{{color:var(--muted);font-size:.88rem}}
+.dot{{width:.58rem;height:.58rem;border-radius:50%;flex:none}}
+.dot.pass{{background:var(--ok)}}.dot.fail{{background:var(--bad);opacity:.5}}
+.card footer{{display:flex;gap:1rem;margin-top:auto;padding-top:1rem;
+color:var(--faint);font-size:.82rem;font-variant-numeric:tabular-nums}}
+.muted{{color:var(--muted)}}
 .empty{{text-align:center;color:var(--muted);padding:3rem 1rem}}
-.foot{{color:var(--muted);font-size:.84rem;margin-top:1.6rem}}
-.verdict{{margin-bottom:1rem;border-left:4px solid var(--accent)}}
-.verdict p{{margin:0;font-size:1.02rem}}
-details.panel{{margin-top:1rem}}details summary{{cursor:pointer;font-weight:650}}
-details table{{border-collapse:collapse;width:100%;margin-top:.8rem;font-size:.88rem}}
-details th,details td{{border-bottom:1px solid var(--line);padding:.35rem .5rem;text-align:left}}
+details.panel{{margin-top:1.25rem;padding:.4rem 1.6rem}}
+details summary{{cursor:pointer;font-weight:600;padding:.85rem 0;
+touch-action:manipulation}}
+details summary:active{{opacity:.7}}
+details table{{border-collapse:collapse;width:100%;margin:.4rem 0 1rem;
+font-size:.88rem;font-variant-numeric:tabular-nums}}
+details th,details td{{border-bottom:1px solid var(--line);
+padding:.45rem .5rem;text-align:left}}
 details th{{color:var(--muted);font-weight:600}}
-.live-row{{display:flex;align-items:center;gap:.7rem;padding:.45rem 0;
-border-bottom:1px solid var(--line)}}.live-row:last-child{{border-bottom:0}}
-.live-age{{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums}}
-.pulse{{width:.65rem;height:.65rem;border-radius:50%;background:var(--ok);flex:none;
-animation:pulse 1.6s ease-in-out infinite}}
-@keyframes pulse{{0%,100%{{opacity:1;transform:scale(1)}}50%{{opacity:.45;transform:scale(.8)}}}}
-@media(prefers-reduced-motion:reduce){{.pulse{{animation:none}}}}
-.task-detail{{margin-top:.7rem;font-size:.9rem}}
-.task-detail summary{{cursor:pointer;color:var(--accent);font-weight:600}}
+.panels{{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));
+gap:2rem;padding:.4rem 0 1rem}}
+.bar-row{{display:grid;grid-template-columns:10.5rem 1fr 3rem;gap:.6rem;
+align-items:center;margin:.5rem 0}}
+.bar-row span{{color:var(--muted);font-size:.86rem}}
+.bar-row b{{font-variant-numeric:tabular-nums;text-align:right}}
+.bar{{height:.5rem;background:var(--soft);border-radius:99px;overflow:hidden}}
+.bar i{{display:block;height:100%;background:var(--accent);border-radius:99px;
+transition:width .3s ease-out}}
+.task-detail{{margin-top:.9rem;font-size:.9rem}}
+.task-detail summary{{cursor:pointer;color:var(--accent);font-weight:600;
+padding:.35rem 0;touch-action:manipulation}}
+.task-detail summary:active{{opacity:.7}}
 .task-detail ul{{margin:.4rem 0;padding-left:1.2rem}}
-.updated{{float:right;font-size:.8rem;color:var(--muted);font-weight:400;
-text-transform:none;letter-spacing:0}}
+.task-detail code{{font-size:.85em}}
+.foot{{color:var(--faint);font-size:.83rem;margin-top:2rem}}
+@media(max-width:640px){{main{{padding:1.75rem 1rem 2.5rem}}
+.verdict,.live-panel{{padding:1.15rem 1.2rem}}
+.verdict p{{font-size:1.1rem}}.live-row{{flex-wrap:wrap}}
+.bar-row{{grid-template-columns:8rem 1fr 2.6rem}}}}
 </style></head><body><main>
-<h1>agent-replay-evals <span>status</span></h1>
-<p class="sub">Each task is a real problem an agent is asked to fix. This
-page shows what is being attempted right now, which tasks are proven fair
-tests, whether agents can actually fix them, and what it cost. Expand a
-task to see the problem and how the fix is graded.</p>
-<section class="panel verdict"><h2>Verdict · <span id="state">{html.escape(summary['state'])}</span>
-<span class="updated" id="updated"></span></h2>
+<div class="top"><h1>agent-replay-evals <span>status</span></h1>
+<div><span class="state" id="state">{html.escape(summary['state'])}</span> ·
+<span class="updated" id="updated"></span></div></div>
+<p class="sub">Each task is a real problem an agent is asked to fix,
+mined from a real commit. What is being attempted right now, which
+tasks are proven fair tests, and whether agents can fix them.</p>
+<section class="panel verdict">
 <p id="verdict">{html.escape(summary['verdict'])}</p>
-<p class="muted" id="cost-note" style="margin:.6rem 0 0">{_cost_note(summary.get('cost') or {})}</p></section>
-<section class="panel" style="margin-bottom:1rem"><h2>Running now</h2>
-<div id="live">{_live_rows(summary.get('live') or {})}</div></section>
 <section class="stats" id="stats">
-<div class="stat"><b>{totals['tasks']}</b><small>problems for agents to fix</small></div>
 <div class="stat"><b>{totals['gated']}/{totals['tasks']}</b><small>proven fair tests</small></div>
 <div class="stat"><b>{totals['in_band']}</b><small>sometimes fixed — tells agents apart</small></div>
 <div class="stat"><b>{totals['runs']}</b><small>trials recorded</small></div>
 <div class="stat"><b>US$ {totals['cost_usd']:.2f}</b><small>recorded cost · all evidence</small></div>
-<div class="stat"><b>{throughput if throughput is not None else '—'}</b><small>trials per hour</small></div>
 </section>
-<section class="panels">
-<div class="panel"><h2>Can agents fix them? (measured attempts)</h2><div id="band">{band_bars or '<p class="muted">no agent has tried yet</p>'}</div></div>
-<div class="panel"><h2>Where each attempt's time goes (median)</h2><div id="phases">{phase_bars or '<p class="muted">no timing recorded yet</p>'}</div></div>
-</section>
+<p class="cost" id="cost-note">{_cost_note(summary.get('cost') or {})}</p></section>
+<section class="panel live-panel"><h2>Running now</h2>
+<div id="live">{_live_rows(summary.get('live') or {})}</div></section>
 <section class="grid" id="cards">{''.join(cards) or '<div class="card empty">no evidence yet — run <code>orl validate</code> and refresh</div>'}</section>
-<details class="panel"><summary>Details — recent attempts and full numbers</summary>
+<details class="panel"><summary>Numbers in detail — band, timing, recent attempts</summary>
+<div class="panels">
+<div><h2>Can agents fix them? (measured attempts)</h2><div id="band">{band_bars or '<p class="muted">no agent has tried yet</p>'}</div></div>
+<div><h2>Where each attempt's time goes (median)</h2><div id="phases">{phase_bars or '<p class="muted">no timing recorded yet</p>'}</div></div>
+</div>
 <table><thead><tr><th>Problem</th><th>What was tried</th><th>Who</th><th>Score</th>
 <th>Duration</th><th>Finished (UTC)</th></tr></thead><tbody id="recent">
 {''.join(f"<tr><td>{html.escape(r['task'])}</td><td>{html.escape(r['phase_label'])}</td><td>{html.escape(r['agent'])}</td><td>{'infra' if r['failure'] else r['reward']}</td><td>{f"{r['seconds'] / 60:.1f} min" if r['seconds'] is not None else '—'}</td><td>{html.escape(r['finished_at'][:16].replace('T', ' '))}</td></tr>" for r in summary['recent_runs']) or '<tr><td colspan="6">no attempts yet</td></tr>'}
@@ -859,17 +943,14 @@ function card(t) {{
   if (!cal) cal = '<div class="cal muted">' + (t.attempts_failed_infra
     ? "agent attempts so far ended in infrastructure failure — not scored"
     : "no agent has tried to fix this yet") + "</div>";
-  const done = Object.values(t.gates).filter(g => g.ok).length;
-  const progress = Math.round(100 * (done +
-    (t.attacks_blocked === t.attacks_tried && t.attacks_tried > 0)) / 4);
   const median = t.median_trial_seconds;
   return '<article class="card"><header><h3>' + esc(t.title || t.task) +
     '</h3><span class="pill band-' + t.band.replace(/ /g, "-") + '">' +
     esc({{"in band":"sometimes fixed — tells agents apart","too easy":"always fixed — too easy to tell apart",
          "too hard":"never fixed — too hard, or misleading?","not run":"no agent has tried yet"}}[t.band]) +
-    '</span></header><div class="progress" title="validation progress"><i style="width:' +
-    progress + '%"></i></div>' +
-    (t.description ? '<p class="muted" style="margin:.35rem 0 0">' + esc(t.description) + "</p>" : "") +
+    "</span></header>" +
+    (t.description ? '<p class="desc">' + esc(t.description) + "</p>" : "") +
+    originLineHtml(t.detail && t.detail.origin) +
     '<div class="gates">' +
     "<div><small>leaving it broken → fails</small>" + mark(t.gates.nop) + "</div>" +
     "<div><small>the real fix → passes</small>" + mark(t.gates.oracle) + "</div>" +
@@ -879,9 +960,24 @@ function card(t) {{
     '">' + t.attacks_blocked + "/" + t.attacks_tried + "</span></div></div>" + cal +
     "<footer><span>" + t.runs + " trials</span><span>" +
     (median != null ? "median " + (median/60).toFixed(1) + " min" : "no timing") +
-    "</span>" + detailHtml(t.detail, null, "task:" + t.task) + "<span>US$ " + t.cost_usd.toFixed(2) + "</span><span>" +
-    esc((t.last_run_at || "—").slice(0, 16).replace("T", " ")) +
-    " UTC</span></footer></article>";
+    "</span></footer>" + detailHtml(t.detail, null, "task:" + t.task) + "</article>";
+}}
+function originLineHtml(o) {{
+  if (!o) return "";
+  let short = esc(o.short);
+  if (o.commit_url) short = '<a href="' + esc(o.commit_url) +
+    '" target="_blank" rel="noopener noreferrer">' + short + "</a>";
+  const parts = ["mined from " + short];
+  if (o.date) parts.push(esc(o.date.slice(0, 10)));
+  if (o.pull_request) {{
+    const pr = "PR #" + o.pull_request;
+    parts.push(o.pull_request_url
+      ? '<a href="' + esc(o.pull_request_url) + '" target="_blank" rel="noopener noreferrer">' + pr + "</a>"
+      : pr);
+  }}
+  return '<p class="origin"' +
+    (o.subject ? ' title="' + esc(o.subject) + '"' : "") + ">" +
+    parts.join(" · ") + "</p>";
 }}
 function originHtml(o) {{
   if (!o) return "";
@@ -968,10 +1064,9 @@ function apply(s) {{
   document.getElementById("generated").textContent = s.generated_at;
   const t = s.totals;
   setHtml("stats",
-    [[t.tasks, "problems for agents to fix"], [t.gated + "/" + t.tasks, "proven fair tests"],
+    [[t.gated + "/" + t.tasks, "proven fair tests"],
      [t.in_band, "sometimes fixed — tells agents apart"], [t.runs, "trials recorded"],
-     ["US$ " + t.cost_usd.toFixed(2), "recorded cost · all evidence"],
-     [t.runs_per_hour_over_span ?? "—", "trials per hour"]]
+     ["US$ " + t.cost_usd.toFixed(2), "recorded cost · all evidence"]]
     .map(([v, l]) => '<div class="stat"><b>' + esc(v) + "</b><small>" + l + "</small></div>")
     .join(""));
   const bands = {{"in band":0, "too easy":0, "too hard":0, "not run":0}};

@@ -357,6 +357,37 @@ def test_a_failed_fetch_keeps_the_job_and_its_build_log(monkeypatch, tmp_path):
         raise bench.BenchError("connection lost")
 
     monkeypatch.setattr(bench, "fetch", fetch)
-    with pytest.raises(bench.BenchError, match="connection lost"):
+    with pytest.raises(prewarm.PrewarmError, match="connection lost"):
         prewarm.warm([task], parallel=1)
     assert discarded == [] and fake.jobs  # still on the bench to inspect
+
+
+def test_directory_modes_and_symlink_targets_move_the_digest(tmp_path):
+    task = make_task(tmp_path)
+    (task / "tests/data").mkdir()
+    (task / "tests/data/a.txt").write_text("same")
+    (task / "tests/data/b.txt").write_text("same")
+    (task / "tests/link.txt").symlink_to("data/a.txt")
+    (task / "tests/data").chmod(0o755)
+    before = tags(task)
+    (task / "tests/data").chmod(0o700)
+    assert tags(task)["verifier"] != before["verifier"]
+    (task / "tests/data").chmod(0o755)
+    (task / "tests/link.txt").unlink()
+    (task / "tests/link.txt").symlink_to("data/b.txt")  # same bytes, new target
+    assert tags(task)["verifier"] != before["verifier"]
+
+
+def test_editing_a_task_during_the_push_fails_the_preflight(monkeypatch, tmp_path):
+    task = make_task(tmp_path)
+    fake = FakeBench(monkeypatch, tmp_path)
+    push = fake.push
+
+    def edit_during_push(repo):
+        push(repo)
+        (task / "tests/Dockerfile").write_text("FROM changed\n")
+
+    monkeypatch.setattr(bench, "push", edit_during_push)
+    with pytest.raises(prewarm.PrewarmError, match="changed while prewarming"):
+        prewarm.warm([task])
+    assert fake.order == []  # no build ran against a stale plan

@@ -216,6 +216,13 @@ other — watch the load average during a cold prewarm and lower
 not measurement, so the cost of oversubscription is wall time, not
 distorted attempt timings.
 
+Editing a task's `environment/` or `tests/` **during** a round makes
+it a new digest: calibration pushes the changed folders before its
+next attempt (by design — the digest is of what the bench runs), and
+that attempt pays the new image's cold build. Prewarm again (or
+restart the round with `--prewarm`) after mid-round edits if attempt
+timings must stay clean.
+
 Prewarm deliberately does **not** run a throwaway nop/oracle gate per
 task to prove warmth: after the builds that gate is a full verifier
 run, not essentially free, and proving the task grades correctly is

@@ -32,6 +32,7 @@ builds saturate the machine.
 import argparse
 import hashlib
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -144,8 +145,15 @@ def _folder_digest(folder: Path) -> str:
     digest = hashlib.sha256()
     for rel, (mode, content) in sorted(evidence.folder_entries(folder).items()):
         digest.update(f"file\0{rel}\0{mode}\0{content}\n".encode())
-    for path in sorted(p for p in folder.rglob("*") if p.is_dir() and not p.is_symlink()):
-        digest.update(f"dir\0{path.relative_to(folder).as_posix()}\n".encode())
+    # Directories and symlinks are build-context state too: a copied
+    # directory's mode, or a link retargeted to identical bytes, changes
+    # what the build sees and must move the tag.
+    for path in sorted(folder.rglob("*")):
+        rel = path.relative_to(folder).as_posix()
+        if path.is_symlink():
+            digest.update(f"link\0{rel}\0{os.readlink(path)}\n".encode())
+        elif path.is_dir():
+            digest.update(f"dir\0{rel}\0{oct(path.lstat().st_mode & 0o777)}\n".encode())
     return digest.hexdigest()
 
 
@@ -242,7 +250,16 @@ def warm(tasks: list[Path], parallel: int | None = None) -> Report:
     """
     parallel = _setting(parallel)
     images = plan(tasks)
-    bench.push(evidence.REPO)
+    try:
+        bench.push(evidence.REPO)
+    except (bench.BenchError, OSError, subprocess.SubprocessError) as error:
+        raise PrewarmError(f"could not mirror the repository to the bench: {error}") from error
+    if [image.tag for image in plan(tasks)] != [image.tag for image in images]:
+        # Edited between planning and mirroring: the tags no longer
+        # describe the build contexts on the bench, so a "cached"
+        # report could skip warming the changed image. Fail the
+        # pre-flight; rerunning plans from the current folders.
+        raise PrewarmError("task folders changed while prewarming; rerun prewarm")
     stamp = f"{datetime.now(UTC):%Y%m%d%H%M%S%f}"
     started = time.monotonic()
     results: dict[str, Result] = {}
@@ -263,6 +280,10 @@ def warm(tasks: list[Path], parallel: int | None = None) -> Report:
                     results[image.tag] = future.result()
                 except PrewarmError as error:
                     failures.append(str(error))
+                except (bench.BenchError, OSError, subprocess.SubprocessError) as error:
+                    # A bench/transport failure is a prewarm failure:
+                    # the round must stop cleanly, not traceback.
+                    failures.append(f"{','.join(image.tasks)} {image.kind} image: {error}")
     if failures:
         raise PrewarmError("prewarm failed before any attempt:\n" + "\n".join(failures))
     return Report(tuple(results[image.tag] for image in images),

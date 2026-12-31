@@ -567,7 +567,7 @@ def create(name: str, commit: str, parent: str, sources: list[str], repo: Path, 
         # panel never needs a network lookup to say where a task
         # came from. Optional metadata; older tasks simply lack it.
         origin = "\n".join(
-            f"{key} = {json.dumps(value)}"
+            f"{key} = {json.dumps(value, ensure_ascii=False)}"
             for key, value in (("commit_subject", subject),
                                ("commit_date", date)) if value)
         (task / "task.toml").write_text(TOML.format(

@@ -600,7 +600,7 @@ def _detail_html(detail: dict | None, variant: str | None = None,
     """Expandable real detail, local data only; empty without --tasks."""
     if not detail:
         return ""
-    parts = [_origin_html(detail.get("origin"))]
+    parts = [part for part in [_origin_html(detail.get("origin"))] if part]
     for name, text in (detail.get("sections") or {}).items():
         parts.append(f"<p><b>{html.escape(name)}.</b> {html.escape(text)}</p>")
     meta = []
@@ -1028,6 +1028,36 @@ def private_bind(host: str) -> bool:
                     and address in ipaddress.ip_network("100.64.0.0/10")))
 
 
+def _host(repo_url: str | None) -> str:
+    if not repo_url:
+        return ""
+    return repo_url.split("://", 1)[1].split("/", 1)[0].split(":")[0].lower()
+
+
+def _commit_url(repo_url: str | None, commit: str) -> str | None:
+    """Commit link only for hosts whose route shape we know."""
+    host = _host(repo_url)
+    if host == "github.com" or host.endswith(".github.com"):
+        return f"{repo_url}/commit/{commit}"
+    if "gitlab" in host:
+        return f"{repo_url}/-/commit/{commit}"
+    if host == "bitbucket.org":
+        return f"{repo_url}/commits/{commit}"
+    return None
+
+
+def _pull_request_url(repo_url: str | None, pull_request) -> str | None:
+    if not (isinstance(pull_request, int)
+            and not isinstance(pull_request, bool) and pull_request > 0):
+        return None
+    host = _host(repo_url)
+    if host == "github.com" or host.endswith(".github.com"):
+        return f"{repo_url}/pull/{pull_request}"
+    if "gitlab" in host:
+        return f"{repo_url}/-/merge_requests/{pull_request}"
+    return None
+
+
 def _origin(meta: dict) -> dict | None:
     """Where a task came from, from local task.toml metadata.
 
@@ -1048,9 +1078,14 @@ def _origin(meta: dict) -> dict | None:
     if (isinstance(repo, str)
             and re.fullmatch(r"https?://[^\s<>]+", repo.strip())
             and '"' not in repo and "'" not in repo):
-        repo_url = repo.strip().rstrip("/")
-        if repo_url.endswith(".git"):
-            repo_url = repo_url[:-4]
+        candidate = repo.strip().rstrip("/")
+        if candidate.endswith(".git"):
+            candidate = candidate[:-4]
+        # A repo URL recorded with embedded credentials must never
+        # be rendered back as a link: drop the URL entirely.
+        authority = candidate.split("://", 1)[1].split("/", 1)[0]
+        if "@" not in authority:
+            repo_url = candidate
     parent = meta.get("parent")
     subject = meta.get("commit_subject")
     date = meta.get("commit_date")
@@ -1066,13 +1101,8 @@ def _origin(meta: dict) -> dict | None:
         and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}.*", date.strip()) else None,
         "pull_request": pull_request if isinstance(pull_request, int)
         and not isinstance(pull_request, bool) and pull_request > 0 else None,
-        "commit_url": f"{repo_url}/commit/{commit}" if repo_url else None,
-        "pull_request_url": (
-            f"{repo_url}/pull/{pull_request}"
-            if repo_url and "github.com" in repo_url
-            and isinstance(pull_request, int)
-            and not isinstance(pull_request, bool) and pull_request > 0
-            else None),
+        "commit_url": _commit_url(repo_url, commit),
+        "pull_request_url": _pull_request_url(repo_url, pull_request),
         "repo_url": repo_url,
     }
 

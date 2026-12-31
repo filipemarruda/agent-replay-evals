@@ -535,3 +535,23 @@ def test_origin_absent_or_partial_metadata_is_graceful(tmp_path):
                             "repo": "/home/someone/widgets"})
     assert local["commit_url"] is None and local["repo_url"] is None
     assert "href" not in status._origin_html(local)
+
+
+def test_origin_never_renders_credentials_or_unknown_host_links():
+    creds = status._origin({
+        "commit": "0123456789abcdef",
+        "repo": "https://user:secret@github.com/example/widgets",
+        "pull_request": 5})
+    assert creds["repo_url"] is None
+    assert creds["commit_url"] is None
+    assert "secret" not in status._origin_html(creds)
+    unknown = status._origin({
+        "commit": "0123456789abcdef",
+        "repo": "https://git.example.com/widgets", "pull_request": 5})
+    assert unknown["commit_url"] is None
+    assert unknown["pull_request_url"] is None
+    gitlab = status._origin({
+        "commit": "0123456789abcdef",
+        "repo": "https://gitlab.com/example/widgets", "pull_request": 5})
+    assert gitlab["commit_url"].endswith("/-/commit/0123456789abcdef")
+    assert gitlab["pull_request_url"].endswith("/-/merge_requests/5")

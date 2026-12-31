@@ -121,7 +121,7 @@ def test_verdict_first_details_on_demand():
     assert "<details" in page and "the real fix — must pass" in page
     uncalibrated = status.summarize([run(), run(phase="validate-oracle", reward=1.0),
                                      run(phase="validate-alternative", reward=1.0)])
-    assert "whether agents can is still" in uncalibrated["verdict"]
+    assert "Whether agents can fix them is still unproven" in uncalibrated["verdict"]
 
 
 DOCKER_PS = "\n".join(json.dumps(row) for row in [
@@ -365,8 +365,11 @@ def test_live_intent_uses_local_title_and_phase_stays_subordinate():
     assert entry["intent"] == (
         "Agent trying to fix: “Workspace wrongly deleted by housekeeping”")
     page = status.render_html(summary)
-    # Intent leads the row; the phase pill is still there, after it.
-    assert page.index("Agent trying to fix") < page.index("agent working")
+    # Intent leads the row; the phase pill is still there, after it,
+    # in the rendered live row itself (not just the JS phase map).
+    live_row = page[page.index('class="live-row"'):page.index("problems for")]
+    assert live_row.index("Agent trying to fix") < \
+        live_row.index('<span class="pill">agent working</span>')
 
 
 def test_live_intent_anonymized_leaks_neither_title_nor_problem():
@@ -457,3 +460,28 @@ console.log("preserved");
     done = subprocess.run([node, str(script)], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     assert "preserved" in done.stdout
+
+
+def test_fair_requires_attacks_actually_caught():
+    gates_only = [run(), run(phase="validate-oracle", reward=1.0),
+                  run(phase="validate-alternative", reward=1.0)]
+    summary = status.summarize(gates_only)
+    assert summary["totals"]["gated"] == 0  # cheats untested: not fair yet
+    assert "0/1 tasks are proven fair" in summary["verdict"]
+    cheat_passed = gates_only + [run(phase="validate-cheat-skip-tests",
+                                     reward=1.0)]
+    assert status.summarize(cheat_passed)["totals"]["gated"] == 0
+    assert status.summarize(battery())["totals"]["gated"] == 1
+
+
+def test_verdict_does_not_deny_live_or_infra_attempts():
+    gates = [run(), run(phase="validate-oracle", reward=1.0),
+             run(phase="validate-alternative", reward=1.0),
+             run(phase="validate-cheat-skip-tests")]
+    live = status.summarize(gates, live=_live_one("calibration"))
+    assert "attempt is under way" in live["verdict"]
+    infra = status.summarize(gates + [run(phase="calibrate", reward=None,
+                                          failure="infra")])
+    assert "infrastructure failure" in infra["verdict"]
+    assert "No agent has tried" not in infra["verdict"]
+    assert status.phase_label("pilot").startswith("pilot attempt")

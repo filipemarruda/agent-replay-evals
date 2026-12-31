@@ -360,14 +360,22 @@ def _task(name: str, runs: list[Run]) -> dict:
             "too easy" if passed == scored else
             "too hard" if passed == 0 else "in band")
     durations = [s for r in runs if (s := _seconds(r)) is not None]
+    gates = {"nop": _gate(runs, "nop", 0.0),
+             "oracle": _gate(runs, "oracle", 1.0),
+             "alternative": _gate(runs, "alternative", 1.0)}
     return {
         "task": name,
         "runs": len(runs),
-        "gates": {"nop": _gate(runs, "nop", 0.0),
-                  "oracle": _gate(runs, "oracle", 1.0),
-                  "alternative": _gate(runs, "alternative", 1.0)},
+        "gates": gates,
+        # Proven fair means cheats were actually tried and caught,
+        # not merely untested.
+        "fair": (all(g["ok"] for g in gates.values())
+                 and len(attacks) > 0 and blocked == len(attacks)),
         "attacks_blocked": blocked,
         "attacks_tried": len(attacks),
+        "attempts_failed_infra": sum(
+            1 for r in runs if r.phase in ("calibrate", "pilot")
+            and r.failure),
         "calibration": calibration,
         "band": band,
         "median_trial_seconds": round(statistics.median(durations), 1) if durations else None,
@@ -408,18 +416,25 @@ def summarize(runs: list[Run], anonymize: bool = True,
         state = ("no evidence yet" if last is None else
                  "recent activity" if age_minutes is not None and age_minutes <= 20
                  else "idle — no run finished in the last 20 minutes")
-    gated = sum(1 for t in tasks if all(g["ok"] for g in t["gates"].values()))
+    gated = sum(1 for t in tasks if t["fair"])
     in_band = sum(1 for t in tasks if t["band"] == "in band")
     calibrated = sum(1 for t in tasks if t["band"] != "not run")
     if not tasks:
         verdict = ("Nothing measured yet: no agent has been asked "
                    "to fix anything.")
     elif calibrated == 0:
+        tried = ""
+        if any(e["variant"] == "calibration"
+               for e in live_block["running"]):
+            tried = " An agent attempt is under way right now."
+        elif any(t["attempts_failed_infra"] for t in tasks):
+            tried = (" Agent attempts so far ended in infrastructure "
+                     "failure and were not scored.")
         verdict = (f"{gated}/{len(tasks)} tasks are proven fair tests: "
                    "leaving the problem broken fails, the real fix "
-                   "passes, and cheats are caught. No agent has tried "
-                   "to fix them yet, so whether agents can is still "
-                   "unproven.")
+                   "passes, and cheats are caught."
+                   + (tried or " No agent has tried to fix them yet.")
+                   + " Whether agents can fix them is still unproven.")
     else:
         verdict = (f"{gated}/{len(tasks)} tasks are proven fair tests; "
                    f"agents sometimes fix {in_band}/{calibrated} of the "
@@ -462,7 +477,7 @@ def summarize(runs: list[Run], anonymize: bool = True,
         "totals": {
             "tasks": len(tasks),
             "runs": len(runs),
-            "gated": sum(1 for t in tasks if all(g["ok"] for g in t["gates"].values())),
+            "gated": gated,
             "in_band": sum(1 for t in tasks if t["band"] == "in band"),
             "cost_usd": round(sum(t["cost_usd"] for t in tasks), 4),
             "runs_per_hour_over_span": (round(len(runs) / span_hours, 1)
@@ -477,6 +492,8 @@ def phase_label(phase: str) -> str:
     """What a recorded run was trying, not its internal phase name."""
     if phase == "calibrate":
         return "agent trying to fix it"
+    if phase == "pilot":
+        return "pilot attempt — agent trying to fix it (not scored)"
     if phase == "validate-nop":
         return "leaving it broken — must fail"
     if phase == "validate-oracle":
@@ -603,12 +620,10 @@ def _live_rows(live: dict) -> str:
             entry.get("title") or entry["task"],
             entry["task"] if entry.get("title") else "",
             technical) if part)
-        description = entry.get("description") or ""
         rows.append(
             f'<div class="live-row"><i class="pulse"></i><div>'
             f'<b>{html.escape(entry.get("intent") or entry["task"])}</b>'
             f'<div class="muted">{html.escape(context)}</div>'
-            f'{"<div class=muted>" + html.escape(description) + "</div>" if description else ""}'
             f'{_detail_html(entry.get("detail"), entry["variant"], key="live:" + entry["task"] + ":" + (entry["variant"] or ""))}</div>'
             f'<span class="pill">{html.escape(PHASE_LABELS.get(entry["phase"], entry["phase"]))}</span>'
             f'<span class="live-age">{_elapsed(entry["seconds"])}</span></div>')
@@ -629,7 +644,11 @@ def render_html(summary: dict) -> str:
             + f'<b>{e["passed"]}/{e["scored"]}</b></div>'
             for agent, e in sorted(task["calibration"].items()))
         if not calibration:
-            calibration = '<div class="cal muted">no agent has tried to fix this yet</div>'
+            calibration = ('<div class="cal muted">agent attempts so far '
+                           'ended in infrastructure failure — not scored</div>'
+                           if task["attempts_failed_infra"] else
+                           '<div class="cal muted">no agent has tried to '
+                           'fix this yet</div>')
         done = sum(g["ok"] for g in task["gates"].values())
         progress = round(100 * (done + (task["attacks_blocked"] == task["attacks_tried"]
                                          and task["attacks_tried"] > 0)) / 4)
@@ -781,7 +800,6 @@ function liveRows(live) {{
     return '<div class="live-row"><i class="pulse"></i><div><b>' +
       esc(e.intent || e.task) + "</b>" +
       '<div class="muted">' + esc(context) + "</div>" +
-      (e.description ? '<div class="muted">' + esc(e.description) + "</div>" : "") +
       detailHtml(e.detail, e.variant, "live:" + e.task + ":" + (e.variant || "")) +
       '</div><span class="pill">' + esc(phases[e.phase] || e.phase) +
       '</span><span class="live-age">' + elapsed(e.seconds) + "</span></div>";
@@ -799,7 +817,9 @@ function card(t) {{
     Array.from({{length: e.scored}}, (_, i) =>
       '<i class="dot ' + (i < e.passed ? "pass" : "fail") + '"></i>').join("") +
     "<b>" + e.passed + "/" + e.scored + "</b></div>").join("");
-  if (!cal) cal = '<div class="cal muted">no agent has tried to fix this yet</div>';
+  if (!cal) cal = '<div class="cal muted">' + (t.attempts_failed_infra
+    ? "agent attempts so far ended in infrastructure failure — not scored"
+    : "no agent has tried to fix this yet") + "</div>";
   const done = Object.values(t.gates).filter(g => g.ok).length;
   const progress = Math.round(100 * (done +
     (t.attacks_blocked === t.attacks_tried && t.attacks_tried > 0)) / 4);

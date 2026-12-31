@@ -1395,7 +1395,10 @@ def test_poisoned_writable_cache_cannot_flip_a_result(tmp_path, monkeypatch):
     for folder in [tmp_path, *tmp_path.parents]:
         if str(folder) == "/":
             break
-        folder.chmod(folder.stat().st_mode | 0o111)
+        try:
+            folder.chmod(folder.stat().st_mode | 0o111)
+        except PermissionError:
+            pass  # system folders are already traversable
     for path in [app, *app.rglob("*")]:
         path.chmod(path.stat().st_mode | 0o555 if path.is_dir()
                    else path.stat().st_mode | 0o444)

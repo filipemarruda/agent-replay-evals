@@ -55,10 +55,17 @@ failure analysis was worth more than the pass rates.
   harness on a different model is a different row. Neither half is
   credited alone.
 - **Attempts / task**: scored attempts planned per task for that pair.
-- **Scored attempt**: an attempt that reached the hidden verifier and
-  received 0 or 1. Infrastructure failures — the model never answered,
-  the sandbox never came up — are dropped and retried; they never count
-  in any denominator here.
+  For an early-stopped round (see the band definition below) this must
+  not claim the planned number as if it were spent: disclose the
+  stopping and the attempts actually scored next to the row.
+- **Scored attempt**: an attempt classified pass or fail by
+  calibration — reward 1, reward 0, or the agent's own failure
+  (timeout, token/context exhaustion, refusal), which counts as a
+  fail even though the verifier never ran. This is the same
+  denominator the calibration guards use, so band and pass@1 never
+  count different attempts. Infrastructure failures — the model
+  never answered, the sandbox never came up — are dropped and
+  retried; they never count in any denominator here.
 - **Pass@1** = passed attempts / scored attempts, pooled over the batch.
   It is the mean per-attempt pass rate (each attempt is an independent
   sample, graded 0/1), not a best-of-k estimate. The raw counts are shown
@@ -69,10 +76,28 @@ failure analysis was worth more than the pass rates.
   is mostly luck.
 - **Tasks in discriminating band**: tasks whose pooled pass rate across
   all pairs measured on the batch was neither 0% nor 100% — the tasks
-  that can actually separate setups. It is a property of the batch, not
-  of a pair, so every row of a batch repeats the same value. A batch
-  with a near-empty band (batch 1: 1 of 6) cannot rank anyone, however
-  the other columns look.
+  that can actually separate setups, as defined by the
+  [calibration guards](METHODOLOGY.md#calibration-guards). The band is
+  decided pooled, never per pair: a task one pair always solves and
+  the other never does (a `split` task) is in band, and per-pair
+  counts are read from the pass@1 and resolved columns, not from a
+  per-pair band. It is a property of the batch, not of a pair, so
+  every row of a batch repeats the same value. A batch with a
+  near-empty band (batch 1: 1 of 6) cannot rank anyone, however the
+  other columns look. In a round that stopped early under the guards,
+  the band count is a conservative lower bound — stopping can hide an
+  in-band task, never invent one — while that round's pass@1 and
+  resolved counts are truncated and biased (too-easy tasks frozen at
+  100%, hard tasks at 0%) and must be disclosed as early-stopped with
+  attempts actually scored, not read against full-round rows; if the
+  row cannot express that, it is not published as a full-round
+  equivalent. A task quarantined by the Same-Wall Check (misleading,
+  broken, or unresolved) stays in the batch denominator as
+  not-in-band and is disclosed with an aggregate excluded-task count
+  next to the row; the denominator is never silently shrunk to make
+  the band rate look better, and since the generator schema has no
+  excluded-count field, that disclosure travels with the table until
+  the schema can express it.
 - **Mean cost / scored attempt**: mean charged cost per scored attempt,
   when measured. For a subscription agent the marginal dollar cost is
   the flat subscription, so the row declares

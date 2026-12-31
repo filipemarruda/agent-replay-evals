@@ -103,6 +103,85 @@ caching for that run. To opt out entirely, delete the warmup line from
 the runner env of `tests/expected.json`. Runners other than Vitest do
 not warm a cache yet; they behave exactly as before.
 
+**The agent→verifier gap is timed, segment by segment (#82).** On the
+reference bench, batch-2 validation measured ≈ 90 s per trial between
+the agent finishing and the verifier's first test process — neither
+agent nor tests running, ≈ 54 min over a 36-attempt calibration
+round. That number could not be split after the fact: evidence kept
+only the trial's start and finish. It can now. Harbor 0.32.0's
+`result.json` already carries a `TimingInfo` per phase
+(`environment_setup`, `agent_setup`, `agent_execution`, `verifier`),
+and `grade.py` adds its own markers (`grade_started_at`,
+`submission_taken_at`, `suites_ready_at`, `first_runner_started_at`,
+`grade_finished_at`, written to `verifier/timing.json` in the trial
+folder and repeated in `grade.json`). `harbor.read_trials` merges
+both into `Run.timing` in `run.json`; evidence recorded before this
+has `timing: null` and still loads. Markers are timestamps only, and
+a marker outside the trial's window — the verifier folder is mounted
+into the agent container, so the agent could plant a file there — is
+dropped rather than believed. `evidence.gap_breakdown(run.timing)`
+derives the segments, and `evidence.gap_medians(runs)` their medians:
+
+| Segment | Boundaries | Who owns it |
+|---|---|---|
+| `collect_and_stop` | agent finished → verifier phase started | Harbor: sync agent logs, run collect hooks (the scaffolded `git status`), download artifacts, stop the agent environment |
+| `verifier_env_start` | verifier phase started → `grade.py` process started | Harbor: create the separate verifier environment, upload the submission, exec `test.sh` |
+| `grade_setup` | `grade.py` started → first runner process | This pipeline: take the submission, install the hidden suites, prepare the runner |
+| `agent_to_first_runner` | agent finished → first runner process | The gap itself; the three segments above sum to it |
+
+The sum matters: work merely moved earlier still lands inside these
+boundaries, so no segment can quietly exclude it. What the pinned
+Harbor (0.32.0) does inside `verifier_env_start`, from its source:
+the single-step trial runs agent, artifact collection, and agent
+environment stop strictly before `_run_verifier`, which creates the
+separate environment then — `docker compose build` (a cache check,
+since the image is content-addressed and `--no-force-build` is
+passed, but a compose invocation all the same; the build is only
+skipped for a prebuilt `docker_image`, which scaffolded tasks do not
+set), `compose down --remove-orphans`, `compose up --wait`, then
+artifact upload and the `test.sh` exec. There is no CLI hook to
+pre-start that environment while the agent runs: lifecycle hooks
+(`Job.add_hook`) exist only in Harbor's Python API, the pipeline
+invokes the CLI, and a hook callback receives the event and result —
+no handle on the verifier environment, which is created privately
+after the agent environment stops. Starting our own container from
+the verifier image beside the agent instead would put the hidden
+tests co-resident with the attempt and a second 4-CPU/5 GB container
+contending with the agent, distorting the timing being measured;
+both are disqualifying. So with Harbor 0.32.0 the gap is mostly an
+upstream floor: cutting it in half needs Harbor to pre-start the
+separate verifier environment during the agent phase (create and
+start it, hold it idle and unreachable, upload artifacts only after
+the agent ends) or to skip the per-start compose build/down when the
+content-addressed image already exists. The one piece of dead time
+this pipeline owned outright was between trials: `bench.wait` polled
+job state backing off to 10 s, so a finished trial sat uncollected
+for half that on average; the cap is now 4 s.
+
+Measuring the gap on the bench, reproducibly: run a handful of
+trials of one task on an idle bench (a validation battery does this;
+images already built, so no build is in the numbers), then read the
+saved evidence —
+
+```python
+from orl import evidence
+runs = [r for r in evidence.load_all() if r.timing]
+print(evidence.gap_medians(runs))
+```
+
+— and compare medians, not single trials: bench load moves every
+segment. The #82 criterion is the median `agent_to_first_runner` at
+least halved against the ≈ 90 s batch-2 figure, or a breakdown
+showing the remainder is the Harbor floor above. **That bench
+measurement has not been taken yet** — the instrumentation landed
+first, deliberately, so the next validation round produces the
+breakdown instead of another aggregate. Locally, all that is
+measured is the toy end: `grade_setup`'s pieces on a three-file
+fixture grade in a median ≈ 2.6 ms total (20 runs, authoring VM),
+which prices the markers, not a real tree — `take_submission` walks
+the submission, so on a real repository this segment is whatever the
+bench says it is.
+
 **Sizing `--parallel`, and reading throughput.** Each check holds one
 container at a time (agent, then verifier) of 4 CPUs / 5 GB as
 scaffolded, so keep `parallel × 5 GB` inside bench memory and

@@ -1411,3 +1411,40 @@ def test_poisoned_writable_cache_cannot_flip_a_result(tmp_path, monkeypatch):
     code, report, _log = grade.run_runner(["src/a.test.ts"], {}, runner)
     assert report, _log
     assert report["testResults"][0]["assertionResults"][0]["status"] == "failed"
+
+
+def test_grade_marks_phase_timing(bed):
+    # #82: markers land in timing.json (preserved with the trial) and
+    # in grade.json, in order, timestamps only.
+    assert bed.run() == []
+    timing = json.loads((bed.out / "timing.json").read_text())
+    assert json.loads((bed.out / "grade.json").read_text())["timing"] == timing
+    assert list(timing) == ["grade_started_at", "submission_taken_at",
+                            "suites_ready_at", "grade_finished_at"]
+    assert list(timing.values()) == sorted(timing.values())
+
+
+def test_first_runner_mark_is_the_first_spawn(bed, monkeypatch, tmp_path):
+    # Through run_runner (the production spawn path): the first call
+    # marks, later probe runners do not move it.
+    bed.run()
+    _fake_process(monkeypatch, tmp_path, b"{}")
+    monkeypatch.setattr(grade, "APP", bed.app)
+    grade.run_runner(["src/git/revert.test.ts"], {})
+    first = json.loads((bed.out / "timing.json").read_text())["first_runner_started_at"]
+    grade.run_runner(["src/git/revert.test.ts"], {})
+    assert json.loads((bed.out / "timing.json").read_text())["first_runner_started_at"] == first
+
+
+def test_planted_timing_is_replaced_not_believed(bed):
+    # The agent shares the verifier folder's mount: a planted
+    # timing.json (or a symlink wearing its name) is not a measurement.
+    (bed.out / "timing.json").write_text('{"grade_started_at": "2020-01-01T00:00:00Z"}')
+    grade.main(bed.sent, bed.app, bed.tests, bed.out)
+    timing = json.loads((bed.out / "timing.json").read_text())
+    assert timing["grade_started_at"] > "2020-01-01"
+    (bed.out / "timing.json").unlink()
+    (bed.out / "timing.json").symlink_to(bed.app / TARGET)
+    bed.run()
+    assert not (bed.out / "timing.json").is_symlink()
+    assert "export const revert" in (bed.app / TARGET).read_text()

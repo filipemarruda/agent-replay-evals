@@ -5,7 +5,9 @@ import os
 import json
 import re
 import shutil
+import statistics
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 
 # Task repository root. In a source checkout this is the repo root; when the
@@ -47,6 +49,79 @@ class Run:
     # evidence recorded before incremental validation (#75) and in
     # calibration runs, where the solution is the agent's own.
     variant_digest: str | None = None
+    # Phase timestamps (#82), ISO 8601 UTC, keyed by phase boundary:
+    # environment_setup/agent_setup/agent_execution/verifier
+    # _started_at/_finished_at from Harbor's result.json, plus the
+    # verifier's own grade_started_at, submission_taken_at,
+    # suites_ready_at, first_runner_started_at and grade_finished_at
+    # markers. Only boundaries that were actually observed are present.
+    # None in evidence recorded before phase timing existed; old
+    # run.json files load unchanged. Work moved earlier (a pre-started
+    # verifier, say) would still land between these boundaries, so the
+    # segments gap_breakdown derives cannot silently exclude it.
+    timing: dict[str, str] | None = None
+
+
+# The segments of a trial, as (start boundary, end boundary) pairs into
+# Run.timing. agent_to_first_runner is the agent→verifier gap #82
+# prices: from the agent finishing to the first test-runner process,
+# which is where neither agent nor tests are running. Its parts say
+# who owns the time: Harbor collecting artifacts and stopping the
+# agent environment, Harbor starting the separate verifier environment
+# (compose build check, container start, submission upload), and the
+# verifier's own setup before it spawns the runner.
+SEGMENTS = {
+    "environment_setup": ("environment_setup_started_at", "environment_setup_finished_at"),
+    "agent_setup": ("agent_setup_started_at", "agent_setup_finished_at"),
+    "agent_execution": ("agent_execution_started_at", "agent_execution_finished_at"),
+    "collect_and_stop": ("agent_execution_finished_at", "verifier_started_at"),
+    "verifier_env_start": ("verifier_started_at", "grade_started_at"),
+    "grade_setup": ("grade_started_at", "first_runner_started_at"),
+    "agent_to_first_runner": ("agent_execution_finished_at", "first_runner_started_at"),
+    "verifier": ("verifier_started_at", "verifier_finished_at"),
+}
+
+
+def _instant(value: str | None) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def gap_breakdown(timing: dict[str, str] | None) -> dict[str, float]:
+    """Segment seconds for one trial's phase timestamps.
+
+    A segment appears only when both boundaries were recorded and the
+    end is not before the start (a negative span is clock trouble, not
+    a measurement). Missing boundaries stay missing: evidence from
+    before #82 yields {}, never an invented split.
+    """
+    timing = timing or {}
+    breakdown = {}
+    for segment, (start, end) in SEGMENTS.items():
+        first, last = _instant(timing.get(start)), _instant(timing.get(end))
+        if first is not None and last is not None and last >= first:
+            breakdown[segment] = (last - first).total_seconds()
+    return breakdown
+
+
+def gap_medians(runs: list["Run"]) -> dict[str, float]:
+    """Median seconds per segment over the runs that recorded it.
+
+    The #82 bench criterion reads off this: the median
+    agent_to_first_runner over a handful of trials on the reference
+    bench, before and after a change, with collect_and_stop /
+    verifier_env_start / grade_setup saying which part moved.
+    """
+    seen: dict[str, list[float]] = {}
+    for run in runs:
+        for segment, seconds in gap_breakdown(run.timing).items():
+            seen.setdefault(segment, []).append(seconds)
+    return {segment: statistics.median(values) for segment, values in seen.items()}
 
 
 def task_digest(task_dir: Path) -> str:

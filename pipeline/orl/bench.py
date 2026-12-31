@@ -175,12 +175,16 @@ def start(job: str, argv: list[str], secrets: dict[str, str], measure: bool = Fa
         raise BenchError(f"{job} did not start (exit {done.returncode}): {done.stderr.strip()}")
 
 
-def wait(job: str, every: float = 10) -> int:
+def wait(job: str, every: float = 4) -> int:
     """Exit code of the job. A lost connection does not stop it, so keep asking.
 
     Polls adaptively: fast at first (short jobs like lint finish in
     seconds and should not wait out a full interval), backing off to
     `every` seconds for minute-scale jobs so SSH is not hammered.
+    The cap is 4 s, not 10 (#82): the poll interval is dead time
+    between a trial finishing and the next one starting — half the
+    cap on average, paid per attempt — and one SSH state check per
+    job per 4 s is not a load the bench notices.
     """
     _check_name(job)
     lost = 0

@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from orl import bench, evidence, harbor
+from orl import bench, evidence, harbor, prewarm
 from orl.evidence import Run
 
 PVE = os.environ.get("ORL_PVE", "")  # optional: SSH target of the bench hypervisor, for the host-memory check
@@ -173,15 +173,27 @@ def _measure(task: Path, agent: Agent, phase: str, attempts: int, limit_usd: flo
             raise Stop(f"{task.name}, {agent.name}: {infra} infrastructure failures, the last one {run.failure}")
 
 
-def run(tasks: list[Path], attempts: int, limit_usd: float = LIMIT_USD, *, phase: str = "calibrate", agents: list[Agent] = AGENTS) -> None:
+def run(tasks: list[Path], attempts: int, limit_usd: float = LIMIT_USD, *, phase: str = "calibrate", agents: list[Agent] = AGENTS,
+        prewarm_first: bool = False, prewarm_parallel: int | None = None) -> None:
     # One round at a time across processes: attempt and cost limits
     # are counted from an evidence snapshot, and two rounds on stale
     # snapshots would both spend past them.
     with bench.local_lock(f"calibrate-{evidence.REPO.resolve()}"):
-        _run_round(tasks, attempts, limit_usd, phase=phase, agents=agents)
+        _run_round(tasks, attempts, limit_usd, phase=phase, agents=agents,
+                   prewarm_first=prewarm_first, prewarm_parallel=prewarm_parallel)
 
 
-def _run_round(tasks: list[Path], attempts: int, limit_usd: float = LIMIT_USD, *, phase: str = "calibrate", agents: list[Agent] = AGENTS) -> None:
+def _run_round(tasks: list[Path], attempts: int, limit_usd: float = LIMIT_USD, *, phase: str = "calibrate", agents: list[Agent] = AGENTS,
+               prewarm_first: bool = False, prewarm_parallel: int | None = None) -> None:
+    if prewarm_first:
+        # Setup before measurement (#83): every image of the round is
+        # built/warmed (or proven cached) and reported as setup, so no
+        # attempt carries a cold build and a broken image stops the
+        # round before any quota is spent.
+        try:
+            print(prewarm.warm(tasks, parallel=prewarm_parallel), flush=True)
+        except (prewarm.PrewarmError, ValueError) as error:
+            raise Stop(f"prewarm failed, no attempt started: {error}") from error
     every = evidence.load_all(evidence.EVIDENCE)
     for task in tasks:
         for agent in agents:
@@ -194,10 +206,19 @@ def main() -> None:
     parser.add_argument("--attempts", type=int, default=3)
     parser.add_argument("--phase", choices=["pilot", "calibrate"], default="calibrate")
     parser.add_argument("--agent", choices=[a.name for a in AGENTS], action="append")
+    parser.add_argument("--prewarm", action="store_true",
+                        help="build/warm every task image before the first attempt, "
+                             "reported as setup, not attempt time (see orl prewarm)")
+    parser.add_argument("--prewarm-parallel", type=int, default=None,
+                        help="image builds sharing the bench at once with --prewarm "
+                             "(default 2, or ORL_PREWARM_PARALLEL)")
     args = parser.parse_args()
+    if args.prewarm_parallel is not None and not args.prewarm:
+        parser.error("--prewarm-parallel needs --prewarm")
     chosen = [a for a in AGENTS if not args.agent or a.name in args.agent]
     try:
-        run([evidence.REPO / "tasks" / t for t in args.tasks], args.attempts, phase=args.phase, agents=chosen)
+        run([evidence.REPO / "tasks" / t for t in args.tasks], args.attempts, phase=args.phase, agents=chosen,
+            prewarm_first=args.prewarm, prewarm_parallel=args.prewarm_parallel)
     except Stop as stop:
         sys.exit(f"stopped: {stop}")
 

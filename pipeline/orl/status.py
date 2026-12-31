@@ -539,7 +539,8 @@ SEGMENT_LABELS = {
 }
 
 
-def _detail_html(detail: dict | None, variant: str | None = None) -> str:
+def _detail_html(detail: dict | None, variant: str | None = None,
+                 key: str | None = None) -> str:
     """Expandable real detail, local data only; empty without --tasks."""
     if not detail:
         return ""
@@ -577,8 +578,13 @@ def _detail_html(detail: dict | None, variant: str | None = None) -> str:
                      f"<ul>{items}</ul>")
     if not parts:
         return ""
-    return ('<details class="task-detail"><summary>The problem the agent must fix, '
-            'and how the fix is graded</summary>' + "".join(parts) + "</details>")
+    # data-key is the panel's stable identity across refreshes: the
+    # page re-renders sections in place and restores open panels by
+    # key, so a refresh can never close what the user opened.
+    attr = f' data-key="{html.escape(key, quote=True)}"' if key else ""
+    return (f'<details class="task-detail"{attr}><summary>The problem '
+            'the agent must fix, and how the fix is graded</summary>'
+            + "".join(parts) + "</details>")
 
 
 def _live_rows(live: dict) -> str:
@@ -603,7 +609,7 @@ def _live_rows(live: dict) -> str:
             f'<b>{html.escape(entry.get("intent") or entry["task"])}</b>'
             f'<div class="muted">{html.escape(context)}</div>'
             f'{"<div class=muted>" + html.escape(description) + "</div>" if description else ""}'
-            f'{_detail_html(entry.get("detail"), entry["variant"])}</div>'
+            f'{_detail_html(entry.get("detail"), entry["variant"], key="live:" + entry["task"] + ":" + (entry["variant"] or ""))}</div>'
             f'<span class="pill">{html.escape(PHASE_LABELS.get(entry["phase"], entry["phase"]))}</span>'
             f'<span class="live-age">{_elapsed(entry["seconds"])}</span></div>')
     return "".join(rows)
@@ -641,7 +647,7 @@ def render_html(summary: dict) -> str:
     <div><small>cheats caught</small><span class="gate {'ok' if task['attacks_tried'] and task['attacks_blocked'] == task['attacks_tried'] else 'pending'}">{task['attacks_blocked']}/{task['attacks_tried']}</span></div>
   </div>
   {calibration}
-  {_detail_html(task.get('detail'))}
+  {_detail_html(task.get('detail'), key='task:' + task['task'])}
   <footer><span>{task['runs']} trials</span>
     <span>{f"median attempt {median / 60:.1f} min" if median is not None else "no timing"}</span>
     <span>US$ {task['cost_usd']:.2f}</span>
@@ -776,7 +782,7 @@ function liveRows(live) {{
       esc(e.intent || e.task) + "</b>" +
       '<div class="muted">' + esc(context) + "</div>" +
       (e.description ? '<div class="muted">' + esc(e.description) + "</div>" : "") +
-      detailHtml(e.detail, e.variant) +
+      detailHtml(e.detail, e.variant, "live:" + e.task + ":" + (e.variant || "")) +
       '</div><span class="pill">' + esc(phases[e.phase] || e.phase) +
       '</span><span class="live-age">' + elapsed(e.seconds) + "</span></div>";
   }}).join("");
@@ -814,11 +820,11 @@ function card(t) {{
     '">' + t.attacks_blocked + "/" + t.attacks_tried + "</span></div></div>" + cal +
     "<footer><span>" + t.runs + " trials</span><span>" +
     (median != null ? "median " + (median/60).toFixed(1) + " min" : "no timing") +
-    "</span>" + detailHtml(t.detail) + "<span>US$ " + t.cost_usd.toFixed(2) + "</span><span>" +
+    "</span>" + detailHtml(t.detail, null, "task:" + t.task) + "<span>US$ " + t.cost_usd.toFixed(2) + "</span><span>" +
     esc((t.last_run_at || "—").slice(0, 16).replace("T", " ")) +
     " UTC</span></footer></article>";
 }}
-function detailHtml(d, variant) {{
+function detailHtml(d, variant, key) {{
   if (!d) return "";
   let out = "";
   for (const [name, text] of Object.entries(d.sections || {{}}))
@@ -840,13 +846,37 @@ function detailHtml(d, variant) {{
   if (attacks.length && !variant)
     out += "<p><b>Anti-cheat attacks it must reject:</b></p><ul>" +
       attacks.map(a => "<li><code>" + esc(a.name) + "</code> — " + esc(a.tries) + "</li>").join("") + "</ul>";
-  return out ? '<details class="task-detail"><summary>The problem the agent must fix, and how the fix is graded</summary>' + out + "</details>" : "";
+  return out ? '<details class="task-detail"' +
+    (key ? ' data-key="' + esc(key) + '"' : "") +
+    '><summary>The problem the agent must fix, and how the fix is graded</summary>' + out + "</details>" : "";
 }}
 let updatedAt = Date.now();
+// preserve-state:start
+// Each portion of the screen updates in isolation: a section is
+// re-rendered only when its HTML actually changed, and a re-render
+// restores the panels the user opened (by stable data-key) and the
+// scroll position. Opening a panel is never undone by the refresh;
+// if an open panel's content changed, it updates in place, open.
+const rendered = {{}};
+function setHtml(id, html) {{
+  if (rendered[id] === html) return;
+  rendered[id] = html;
+  const el = document.getElementById(id);
+  const open = new Set(Array.from(
+    el.querySelectorAll("details[data-key][open]"),
+    d => d.getAttribute("data-key")));
+  const y = window.scrollY;
+  el.innerHTML = html;
+  if (open.size) el.querySelectorAll("details[data-key]").forEach(d => {{
+    if (open.has(d.getAttribute("data-key"))) d.open = true;
+  }});
+  if (window.scrollY !== y) window.scrollTo(0, y);
+}}
+// preserve-state:end
 function apply(s) {{
   document.getElementById("state").textContent = s.state;
   document.getElementById("verdict").textContent = s.verdict;
-  document.getElementById("live").innerHTML = liveRows(s.live);
+  setHtml("live", liveRows(s.live));
   const c = s.cost || {{}};
   document.getElementById("cost-note").textContent = !c.total_usd
     ? "No cost recorded in the evidence yet."
@@ -857,33 +887,33 @@ function apply(s) {{
       " in the last 24h. Historical total, not the current round.";
   document.getElementById("generated").textContent = s.generated_at;
   const t = s.totals;
-  document.getElementById("stats").innerHTML =
+  setHtml("stats",
     [[t.tasks, "problems for agents to fix"], [t.gated + "/" + t.tasks, "proven fair tests"],
      [t.in_band, "sometimes fixed — tells agents apart"], [t.runs, "trials recorded"],
      ["US$ " + t.cost_usd.toFixed(2), "recorded cost · all evidence"],
      [t.runs_per_hour_over_span ?? "—", "trials per hour"]]
     .map(([v, l]) => '<div class="stat"><b>' + esc(v) + "</b><small>" + l + "</small></div>")
-    .join("");
+    .join(""));
   const bands = {{"in band":0, "too easy":0, "too hard":0, "not run":0}};
   s.tasks.forEach(task => bands[task.band]++);
   const bandMax = Math.max(0, ...Object.values(bands));
-  document.getElementById("band").innerHTML =
+  setHtml("band",
     Object.entries(bands).filter(([, n]) => n)
       .map(([b, n]) => bar({{"in band":"sometimes fixed — tells agents apart","too easy":"always fixed — too easy to tell apart","too hard":"never fixed — too hard, or misleading?","not run":"no agent has tried yet"}}[b], n, bandMax, "")).join("") ||
-    '<p class="muted">no agent has tried yet</p>';
+    '<p class="muted">no agent has tried yet</p>');
   const phases = Object.entries(s.phase_median_seconds).sort((a, b) => b[1] - a[1]);
   const phaseMax = Math.max(0, ...phases.map(([, v]) => v));
-  document.getElementById("phases").innerHTML =
+  setHtml("phases",
     phases.map(([n, v]) => bar({{"environment_setup":"starting the environment","agent_setup":"preparing the agent","agent_execution":"agent trying to fix it","collect_and_stop":"handing over to grading","verifier_env_start":"starting the grader","grade_setup":"preparing the tests","agent_to_first_runner":"agent done \u2192 first test","verifier":"checking the fix (total)"}}[n] || n.replace(/_/g, " "), v, phaseMax, "s")).join("") ||
-    '<p class="muted">no timing recorded yet</p>';
-  document.getElementById("cards").innerHTML = s.tasks.map(card).join("") ||
-    '<div class="card empty">no evidence yet — run <code>orl validate</code> and refresh</div>';
-  document.getElementById("recent").innerHTML = s.recent_runs.map(r =>
+    '<p class="muted">no timing recorded yet</p>');
+  setHtml("cards", s.tasks.map(card).join("") ||
+    '<div class="card empty">no evidence yet — run <code>orl validate</code> and refresh</div>');
+  setHtml("recent", s.recent_runs.map(r =>
     "<tr><td>" + esc(r.task) + "</td><td>" + esc(r.phase_label || r.phase) + "</td><td>" + esc(r.agent) +
     "</td><td>" + (r.failure ? "infra" : esc(r.reward)) + "</td><td>" +
     (r.seconds != null ? (r.seconds/60).toFixed(1) + " min" : "—") + "</td><td>" +
     esc(r.finished_at.slice(0, 16).replace("T", " ")) + "</td></tr>").join("") ||
-    '<tr><td colspan="6">no attempts yet</td></tr>';
+    '<tr><td colspan="6">no attempts yet</td></tr>');
   updatedAt = Date.now();
 }}
 async function refresh() {{

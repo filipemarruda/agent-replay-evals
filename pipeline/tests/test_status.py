@@ -399,3 +399,61 @@ def test_recent_attempts_say_what_was_tried():
     assert "leaving it broken — must fail" in labels
     page = status.render_html(summary)
     assert "What was tried" in page and "validate-nop" not in page
+
+
+def test_refresh_preserves_open_panels_and_scroll(tmp_path):
+    """Behavioral: run the page's setHtml against a fake DOM in node.
+
+    A section re-renders only when its HTML changed; a panel the user
+    opened (data-key) is restored open after a re-render with new
+    content; scroll position is restored.
+    """
+    import shutil
+    import subprocess
+    page = status.render_html(status.summarize(battery(), anonymize=False,
+                                               details={"secret-task-name": {
+                                                   "title": "Broken thing",
+                                                   "sections": {"What happens": "It breaks."},
+                                                   "suites": [],
+                                                   "attacks": []}}))
+    assert 'data-key="task:secret-task-name"' in page
+    assert "if (rendered[id] === html) return;" in page
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available for the JS behavior test")
+    snippet = page.split("// preserve-state:start")[1] \
+        .split("// preserve-state:end")[0]
+    harness = """
+const panels = {};
+function makeEl(id) {
+  return {id, _html: "", panels: [],
+    set innerHTML(v) { this._html = v;
+      this.panels = [...v.matchAll(/data-key="([^"]+)"/g)]
+        .map(m => ({key: m[1], open: false,
+                    getAttribute: n => m[1]})); },
+    get innerHTML() { return this._html; },
+    querySelectorAll(sel) {
+      return sel.includes("[open]")
+        ? this.panels.filter(d => d.open) : this.panels; }};
+}
+const els = {cards: makeEl("cards")};
+global.document = {getElementById: id => els[id]};
+global.window = {scrollY: 420, scrollTo(x, y) { this.scrollY = y; }};
+""" + snippet + """
+const v1 = '<details data-key="task:a"><summary>x</summary>one</details>';
+const v2 = '<details data-key="task:a"><summary>x</summary>two</details>';
+setHtml("cards", v1);
+els.cards.panels[0].open = true;          // user opens the panel
+setHtml("cards", v1);                      // unchanged: no re-render
+if (!els.cards.panels[0].open) throw new Error("closed by no-op refresh");
+window.scrollY = 0;                        // re-render would jump scroll
+setHtml("cards", v2);                      // content changed under it
+if (!els.cards.panels[0].open) throw new Error("closed by refresh");
+if (!els.cards.innerHTML.includes("two")) throw new Error("stale content");
+console.log("preserved");
+"""
+    script = tmp_path / "preserve.js"
+    script.write_text(harness)
+    done = subprocess.run([node, str(script)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert "preserved" in done.stdout

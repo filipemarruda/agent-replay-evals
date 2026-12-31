@@ -688,7 +688,10 @@ same machine, enriched by the bench's job units; without Docker it
 degrades to an honest "unavailable" and shows evidence only
 (`--no-live` skips the probe). The page updates itself every 12
 seconds from `/status.json`, in place, with an "updated Xs ago"
-indicator. Cost is labeled as what it is: a historical total across
+indicator. Each portion updates in isolation — a section re-renders
+only when its content changed, panels the user opened stay open
+(content updates in place), and scroll position is preserved; the
+refresh never closes what the user opened. Cost is labeled as what it is: a historical total across
 all recorded evidence, split into prepaid charged vs nominal
 subscription-paid, with the last 24h shown separately — not the
 current round's spend. The same plain language runs through the

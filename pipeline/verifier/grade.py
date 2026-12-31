@@ -42,13 +42,33 @@ TIMEOUT = 600
 # is best-effort and never fails a grade. _TIMING_OUT stays None
 # outside grade() — the build-time cache warmup marks nothing.
 _TIMING: dict[str, str] = {}
-_TIMING_OUT: Path | None = None
+# Probe scripts run in a fresh process (see _run_probe) and import
+# this module from /tests; the parent passes the timing folder
+# through the environment so a probe-only grade still records its
+# first runner spawn (#82).
+_TIMING_OUT: Path | None = Path(os.environ["ORL_TIMING_OUT"]) \
+    if os.environ.get("ORL_TIMING_OUT") else None
 _TIMING_WARNED = False
 
 
 def _mark(name: str, at: datetime | None = None) -> None:
-    """Record a phase boundary once; the first runner spawn wins."""
-    if _TIMING_OUT is None or name in _TIMING:
+    """Record a phase boundary once; the first runner spawn wins.
+
+    Markers already in the file (recorded by a probe process) are
+    merged in and win over this process's view, so a later parent
+    marker never erases a probe's first spawn.
+    """
+    if _TIMING_OUT is None:
+        return
+    try:
+        recorded = json.loads((_TIMING_OUT / "timing.json").read_text())
+    except (OSError, ValueError):
+        recorded = {}
+    if isinstance(recorded, dict):
+        for key, value in recorded.items():
+            if isinstance(value, str):
+                _TIMING.setdefault(key, value)
+    if name in _TIMING:
         return
     _TIMING[name] = (at or datetime.now(timezone.utc)).isoformat().replace("+00:00", "Z")
     try:
@@ -1939,7 +1959,8 @@ def _run_probe(script: str, tests: Path, driver_log: Path) -> tuple[int | None, 
         # Argv list, no shell; the script is author-trusted from /tests.
         child = subprocess.Popen(
             [sys.executable, tests / script], stdout=log, stderr=log,
-            env=os.environ | {"PYTHONPATH": str(tests), "ORL_PROBE_DRIVERS": str(driver_log)},
+            env=os.environ | {"PYTHONPATH": str(tests), "ORL_PROBE_DRIVERS": str(driver_log),
+                              "ORL_TIMING_OUT": str(driver_log.parent)},
             start_new_session=True)
         try:
             code = child.wait(TIMEOUT)
@@ -1968,6 +1989,11 @@ def grade(sent: Path, app: Path, tests: Path, out: Path, run=None) -> list[str]:
     global _TIMING_OUT
     _TIMING.clear()
     _TIMING_OUT = out
+    planted = out / "timing.json"
+    if planted.is_dir() and not planted.is_symlink():
+        shutil.rmtree(planted, ignore_errors=True)
+    else:
+        planted.unlink(missing_ok=True)
     _mark("grade_started_at", _GRADE_STARTED_AT)
     expected = json.loads((tests / "expected.json").read_text())
     global _RUNNER

@@ -1481,3 +1481,20 @@ def test_planted_timing_is_replaced_not_believed(bed):
     with pytest.raises(grade.NoSubmission):
         grade.main(bed.sent, bed.app, bed.tests, bed.out)
     assert json.loads((bed.out / "timing.json").read_text())["grade_started_at"] > "2020-01-01"
+
+
+def test_probe_only_grade_records_first_runner(bed):
+    # Probes run in a fresh process importing grade from /tests; the
+    # timing folder rides the environment so their first spawn is
+    # recorded and the parent's later markers do not erase it.
+    from pathlib import Path
+    expected = {**EXPECTED, "suites": []}
+    write(bed.tests, {"expected.json": json.dumps(expected),
+                      "grade.py": Path(grade.__file__).read_text(),
+                      "probes/revert.py": "import grade\ngrade._mark('first_runner_started_at')\n"})
+    assert bed.run() == []
+    timing = json.loads((bed.out / "timing.json").read_text())
+    assert "first_runner_started_at" in timing
+    assert timing["grade_started_at"] <= timing["first_runner_started_at"] \
+        <= timing["grade_finished_at"]
+    assert json.loads((bed.out / "grade.json").read_text())["timing"] == timing

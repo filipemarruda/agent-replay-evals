@@ -53,26 +53,26 @@ _DEFINITIONS = [
     # JS/TS declarations; exported ones count at any indent a
     # namespace/module block might produce, unexported at top level.
     re.compile(rf"^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?"
-               rf"(?:async\s+)?function\*?\s+({_NAME})"),
+               rf"(?:async\s+)?function\*?\s+({_NAME})", re.M),
     re.compile(rf"^\s*(?:export\s+)?(?:declare\s+)?(?:abstract\s+)?"
-               rf"(?:class|interface|enum|namespace|record|trait|struct)\s+({_NAME})"),
+               rf"(?:class|interface|enum|namespace|record|trait|struct)\s+({_NAME})", re.M),
     # Java/C# type declarations carry access modifiers.
     re.compile(rf"^\s*(?:(?:public|private|protected|internal|sealed|abstract|"
-               rf"final|static)\s+)+(?:class|interface|enum|record|struct)\s+({_NAME})"),
-    re.compile(rf"^\s*(?:export\s+)?(?:declare\s+)?type\s+({_NAME})\s*[=<]"),
-    re.compile(rf"^\s*export\s+(?:declare\s+)?(?:const|let|var)\s+({_NAME})\s*[:=]"),
-    re.compile(rf"^(?:const|let|var)\s+({_NAME})\s*[:=]"),
+               rf"final|static)\s+)+(?:class|interface|enum|record|struct)\s+({_NAME})", re.M),
+    re.compile(rf"^\s*(?:export\s+)?(?:declare\s+)?type\s+({_NAME})\s*[=<]", re.M),
+    re.compile(rf"^\s*export\s+(?:declare\s+)?(?:const|let|var)\s+({_NAME})\s*[:=]", re.M),
+    re.compile(rf"^(?:const|let|var)\s+({_NAME})\s*[:=]", re.M),
     # A method definition: indented name, argument list, body brace on
     # the same line. A call ends in `);`, so it does not match.
     re.compile(rf"^\s+(?:(?:public|private|protected|static|async|override|"
                rf"readonly|abstract|final|get|set)\s+)*({_NAME})\s*"
-               rf"\([^)]*\)\s*(?::\s*[^{{;]+)?\{{"),
+               rf"\([^)]*\)\s*(?::\s*[^{{;]+)?\{{", re.M),
     # A declaration-only member (TS interface / abstract class): a
     # return-type annotation and a semicolon instead of a body. A
     # plain call has no `: Type;` tail, so it does not match.
     re.compile(rf"^\s+(?:(?:public|private|protected|static|async|override|"
                rf"readonly|abstract|get|set)\s+)*({_NAME})\s*"
-               rf"\([^)]*\)\s*:\s*[^{{;]+;"),
+               rf"\([^)]*\)\s*:\s*[^{{;]+;", re.M),
     # A Java/C#-shaped method: optional modifiers, a return type
     # (primitive, void, or capitalised/generic), then the name. The
     # return type is what separates a package-private method from a
@@ -81,19 +81,19 @@ _DEFINITIONS = [
                rf"readonly|abstract|final|virtual|sealed|internal|synchronized)\s+)*"
                rf"(?:void|boolean|byte|short|int|long|float|double|char|"
                rf"[A-Z][\w]*(?:<[^>]*>)?(?:\[\])?)\s+({_NAME})\s*"
-               rf"\([^)]*\)\s*(?:throws\s+[\w, ]+)?(?:\{{|;)"),
+               rf"\([^)]*\)\s*(?:throws\s+[\w, ]+)?(?:\{{|;)", re.M),
     # Python, top level and methods alike: an indented `def` is a
     # method a hidden test can call on an instance.
-    re.compile(rf"^\s*(?:async\s+)?def\s+({_NAME})"),
-    re.compile(rf"^\s*class\s+({_NAME})"),
-    re.compile(rf"^({_NAME})\s*(?::[^=]+)?=(?!=)"),
+    re.compile(rf"^\s*(?:async\s+)?def\s+({_NAME})", re.M),
+    re.compile(rf"^\s*class\s+({_NAME})", re.M),
+    re.compile(rf"^({_NAME})\s*(?::[^=]+)?=(?!=)", re.M),
     # Go.
-    re.compile(rf"^func\s+(?:\([^)]*\)\s+)?({_NAME})"),
-    re.compile(rf"^type\s+({_NAME})\s"),
-    re.compile(rf"^(?:var|const)\s+({_NAME})\s"),
+    re.compile(rf"^func\s+(?:\([^)]*\)\s+)?({_NAME})", re.M),
+    re.compile(rf"^type\s+({_NAME})\s", re.M),
+    re.compile(rf"^(?:var|const)\s+({_NAME})\s", re.M),
     # Rust, top level and impl-block methods alike.
-    re.compile(rf"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+({_NAME})"),
-    re.compile(rf"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|type|const|static)\s+({_NAME})"),
+    re.compile(rf"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+({_NAME})", re.M),
+    re.compile(rf"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|type|const|static)\s+({_NAME})", re.M),
 ]
 # Words the method patterns would otherwise read as definitions.
 _NOT_METHODS = frozenset({
@@ -104,10 +104,10 @@ _NOT_METHODS = frozenset({
 # scaffolded stacks use. Only used for the parent side of the patch:
 # a name the parent already imports exists in the parent tree.
 _IMPORTS = [
-    re.compile(rf"^\s*import\s+{{([^}}]+)}}"),
-    re.compile(rf"^\s*import\s+({_NAME})\s*(?:,|from)"),
-    re.compile(rf"^\s*from\s+[\w.]+\s+import\s+\(?([^)]+)\)?"),
-    re.compile(rf"^\s*(?:const|let|var)\s+{{([^}}]+)}}\s*=\s*require\("),
+    re.compile(rf"^\s*import\s+{{([^}}]+)}}", re.M),
+    re.compile(rf"^\s*import\s+({_NAME})\s*(?:,|from)", re.M),
+    re.compile(rf"^\s*from\s+[\w.]+\s+import\s+\(?([^)]+)\)?", re.M),
+    re.compile(rf"^\s*(?:const|let|var)\s+{{([^}}]+)}}\s*=\s*require\(", re.M),
 ]
 
 
@@ -138,20 +138,24 @@ class Report:
                 and not self.alternative_applies_golden)
 
 
-def _defined(line: str) -> set[str]:
+def _defined(text: str) -> set[str]:
+    """Names defined in a block of lines (one patch side, or a file).
+
+    Patterns anchor at line starts and argument lists may span lines,
+    so a declaration split across parameter lines still counts.
+    """
     names = set()
     for pattern in _DEFINITIONS:
-        if match := pattern.match(line):
-            name = match[1]
-            if name not in _NOT_METHODS:
-                names.add(name)
+        for match in pattern.finditer(text):
+            if match[1] not in _NOT_METHODS:
+                names.add(match[1])
     return names
 
 
-def _imported(line: str) -> set[str]:
+def _imported(text: str) -> set[str]:
     names = set()
     for pattern in _IMPORTS:
-        if match := pattern.match(line):
+        for match in pattern.finditer(text):
             for part in match[1].split(","):
                 name = part.strip().split(" as ")[-1].strip()
                 if re.fullmatch(_NAME, name):
@@ -160,35 +164,34 @@ def _imported(line: str) -> set[str]:
 
 
 def _patch_sides(patch: str) -> dict[str, tuple[set[str], set[str]]]:
-    """Per file: (names the added lines define, names the parent side provides).
+    """Per file: (names the added lines define, names the parent provides).
 
     The parent side is the hunks' context and removed lines — the only
-    parent text inside the task folder. A name appearing there already
-    existed for the agent; a name defined in added lines and nowhere
-    on the parent side of its file is golden-only.
+    parent text inside the task folder. Only what it defines or
+    imports counts as provided: a mention in a comment, string, or
+    call the parent already made does not prove the name exists for
+    the agent (it may be defined by the golden patch in a file the
+    hunks do not show). Such a name is allowlisted with its reason
+    instead. A name defined in added lines and nowhere provided by
+    the parent side of its file is golden-only.
     """
-    files: dict[str, tuple[set[str], set[str]]] = {}
-    current: tuple[set[str], set[str]] | None = None
+    sides: dict[str, tuple[list[str], list[str]]] = {}
+    current: tuple[list[str], list[str]] | None = None
     for line in patch.splitlines():
         if line.startswith("+++ "):
             path = line[4:].strip().removeprefix("b/")
-            current = files.setdefault(path, (set(), set()))
+            current = sides.setdefault(path, ([], []))
         elif current is None or line.startswith(("--- ", "diff ", "index ",
                                                   "@@", "new file", "deleted file",
                                                   "similarity", "rename", "Binary")):
             continue
         elif line.startswith("+"):
-            current[0].update(_defined(line[1:]))
+            current[0].append(line[1:])
         elif line.startswith(("-", " ")):
-            # Only what the parent side defines or imports counts as
-            # provided: a mention in a comment, string, or call the
-            # parent already made does not prove the name exists for
-            # the agent (it may be defined by the golden patch in a
-            # file the hunks do not show). Such a name is allowlisted
-            # with its reason instead.
-            current[1].update(_defined(line[1:]))
-            current[1].update(_imported(line[1:]))
-    return files
+            current[1].append(line[1:])
+    return {path: (_defined("\n".join(added)),
+                   _defined("\n".join(parent)) | _imported("\n".join(parent)))
+            for path, (added, parent) in sides.items()}
 
 
 # The verifier's own files are not hidden tests; everything else
@@ -272,7 +275,8 @@ def check(task: Path) -> Report:
     if (task / "instruction.md").is_file():
         instruction = (task / "instruction.md").read_text(errors="replace")
     declared = {name for name in introduced
-                if re.search(rf"\b{re.escape(name)}\b", instruction)}
+                if re.search(rf"(?<![A-Za-z0-9_$]){re.escape(name)}"
+                             rf"(?![A-Za-z0-9_$])", instruction)}
     allowlist = _allowlist(task)
     report = Report(alternative_applies_golden=_alternative_applies_golden(task, golden))
     used_allowlist = set()
@@ -284,7 +288,14 @@ def check(task: Path) -> Report:
         local = set()
         for line in text.splitlines():
             if line and not line[0].isspace():
-                local.update(_defined(line))
+                # `const helper = require("./cart").helper` defines a
+                # local name by referencing the golden one; that is an
+                # import, not an independent implementation, and does
+                # not exempt the reference.
+                local.update(name for name in _defined(line)
+                             if len(re.findall(
+                                 rf"(?<![A-Za-z0-9_$]){re.escape(name)}"
+                                 rf"(?![A-Za-z0-9_$])", line)) == 1)
         for name in sorted(set(re.findall(_NAME, text)) & set(introduced)):
             if name in declared or name in local:
                 continue

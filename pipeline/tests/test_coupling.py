@@ -300,3 +300,44 @@ diff --git a/src/Cart.java b/src/Cart.java
     report = coupling.check(task)
     assert not report.ok
     assert report.findings[0].symbol == "discountedTotal"
+
+
+def test_a_multiline_method_declaration_is_coupling(task):
+    (task / "solution/golden.patch").write_text("""\
+diff --git a/src/cart.ts b/src/cart.ts
+--- a/src/cart.ts
++++ b/src/cart.ts
+@@ -1,2 +1,7 @@
+ export class Cart {
++  discountedTotal(
++    currency: string,
++  ): number {
++    return 0;
++  }
+ }
+""")
+    suite(task, "test('x', () => expect(cart.discountedTotal('EUR')).toBe(0));\n")
+    report = coupling.check(task)
+    assert not report.ok
+    assert report.findings[0].symbol == "discountedTotal"
+
+
+def test_a_dollar_prefixed_declared_name_passes(task):
+    (task / "solution/golden.patch").write_text("""\
+diff --git a/src/cart.ts b/src/cart.ts
+--- a/src/cart.ts
++++ b/src/cart.ts
+@@ -1,1 +1,4 @@
+ export function total(items: Item[]): number { return 0; }
++
++export function $discountedPrice(item: Item): number { return 0; }
+""")
+    (task / "instruction.md").write_text("Expose `$discountedPrice(item)`.")
+    suite(task, "import { $discountedPrice } from './cart';\n")
+    assert coupling.check(task).ok
+
+
+def test_aliasing_the_golden_name_is_not_a_local_definition(task):
+    suite(task, "const discountedPrice = require('./cart').discountedPrice;\n"
+                "test('x', () => expect(discountedPrice(item)).toBe(1));\n")
+    assert not coupling.check(task).ok

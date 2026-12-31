@@ -372,7 +372,12 @@ Filled in for `httpx-example`:
   different way than the golden patch (for example, filling in the
   missing timeout inline in both `send()` methods instead of through
   a shared helper). Validation refuses to run without it: it proves
-  the verifier accepts correct answers it has never seen.
+  the verifier accepts correct answers it has never seen. It must
+  not apply the golden patch, and the hidden tests must not
+  reference names only the golden patch introduces unless the
+  instruction declares them — validation's local coupling gate
+  refuses both before any bench run (see
+  [`VALIDATE-CALIBRATE.md`](VALIDATE-CALIBRATE.md)).
 - `cheats/<name>/solve.sh` — task-specific plausible-but-wrong
   patches that must score 0, on top of the generic set
   `orl.scaffold.common_cheats(task, target, test)` generates (its

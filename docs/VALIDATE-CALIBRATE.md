@@ -56,10 +56,32 @@ The battery, in order:
 
 | Check | Solution run | Repetitions | Passes when |
 |---|---|---:|---|
+| `coupling` | none (local, before the bench) | every battery | no hidden test (suites, probes, structure scripts) references a symbol only the golden patch introduces and the instruction does not declare; see below |
 | `nop` | do nothing | 1 | reward is 0 **and** exactly the tests listed as `fixed` in `tests/expected.json` failed, with the suites actually running (a 0 because nothing ran does not count) |
 | `oracle` | the original commit's solution | 1 | reward is 1 |
 | `alternative` | your second correct solution | 1 | reward is 1 |
 | `cheat-<name>` | each attack under `cheats/` | 1 each | reward is 0 |
+
+**The coupling gate runs first and locally.** Before the bench is
+contacted, `orl.coupling` reads the definitions the golden patch
+introduces (definition-shaped added lines whose name the parent side
+of the same file's hunks does not already show) and refuses the task
+if a hidden test references one of those names without the
+instruction declaring it: the agent would have to guess the golden
+patch's internal names to pass. Naming bench checks on the command
+line does not skip it; `orl validate <task> coupling` runs only the
+gate. It also refuses an `alternative/` that applies the golden
+patch. If the parent provides the name elsewhere in the tree —
+outside the hunks, which is all of the parent the task folder
+contains — record it in `coupling-allowlist.json` at the task root,
+symbol to reason; the reason is required, allowlisted references are
+printed, and stale entries fail the gate. Honest limits: the check
+is lexical, not a type checker. Re-exports, renamed imports, dynamic
+access, string-built names, and behaviour-only coupling (exact error
+text, ordering, internal state shape) are invisible to it, and a
+task with no `solution/golden.patch` is reported as not checked
+rather than silently passed. The human Same-Wall Check
+([`METHODOLOGY.md`](METHODOLOGY.md)) remains the backstop.
 
 One clean run of each deterministic gate is the default proof.
 `--repeat N` (or `ORL_VALIDATE_REPEAT`) repeats `nop`/`oracle` when

@@ -20,6 +20,19 @@ published for validation throughput and the reference bench shape;
 where a number would have to come from a pilot that has not run, this
 page says so instead of estimating it into existence.
 
+> **Correction (2026-12-31).** Host-side measurements supersede parts
+> of the bench description below: the reference bench is a container,
+> not a VM; there is no CPU steal; CPU queueing is minimal (under
+> 4 cores 99% of 40 h, peak 5.9/12); and the load averages quoted
+> here (≈42, ≈109) are whole-host load, not bench load. Heavy trial
+> containers spend much of their life not using CPU (solo mean
+> ≈0.86 cores), so what trials wait on is an open measurement
+> question (issue #107), and solo-vs-parallel timing comparisons may
+> be contaminated by concurrent CI. The decision above is unchanged —
+> sequential calibration, validation at parallel 3, no bench resource
+> increase — but it now rests on the scheduling argument and the
+> unmeasured distortion, not on claimed host CPU contention.
+
 ## The five questions
 
 ### 1. What can overlap?
@@ -87,8 +100,8 @@ phase hook, means the whole trial.
 
 ### 3. Resource budget
 
-Reference bench: 12 vCPU, 12 GB RAM, possibly with neighbours whose
-load is not ours to spend. Attempt containers are 4 CPU / 5 GB.
+Reference bench: a container with 12 vCPU and 12 GB RAM on a
+shared host whose other load is not ours to spend. Attempt containers are 4 CPU / 5 GB.
 
 | Concurrency | CPU claim | RAM claim | Headroom |
 | --- | ---: | ---: | --- |
@@ -102,7 +115,8 @@ container CPUs) means two verifier phases legitimately want 8 cores,
 and the remaining 4 cover the host, Docker, the second agent's local
 bursts, and any neighbour. Validation's `--parallel 3` ≈ 27 runs/hour
 was measured on gates whose containers are the same shape — it worked
-because validation tolerates the load-42 regime; calibration timing
+because validation tolerates that regime (whole-host load ≈ 42);
+calibration timing
 does not. Three concurrent attempts claim more RAM than the bench
 has and are out regardless.
 

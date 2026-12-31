@@ -205,9 +205,13 @@ falling runs/hour means oversubscription — lower `--parallel`, do not
 raise it. Measured on the reference bench (12 cores, 4-CPU/5 GB
 containers, heavy test suites): sequential ≈ 8 runs/hour at load
 near the core count; `--parallel 2` ≈ 12 runs/hour; `--parallel 3`
-with uncapped runner workers ≈ 18 runs/hour at load ≈ 109 — faster
-on paper, flake-prone in practice; `--parallel 3` with workers
-capped at the container's CPUs ≈ **27 runs/hour at load ≈ 42**,
+with uncapped runner workers ≈ 18 runs/hour at whole-host load
+≈ 109 — faster on paper, flake-prone in practice; `--parallel 3`
+with workers capped at the container's CPUs ≈ **27 runs/hour at
+whole-host load ≈ 42** (load averages here are the shared host's,
+not the bench container's; host-side measurement found no CPU
+steal and minimal CPU queueing — see the correction in
+[CALIBRATION-PARALLELISM.md](CALIBRATION-PARALLELISM.md)),
 with each trial also shorter (≈ 9.5 → 6.6 min). The worker cap is
 the optimization; parallelism without it mostly buys contention.
 
@@ -541,8 +545,8 @@ be powerful, but it is sized by the code, not by taste:
   `--parallel`" above). If you set
   `ORL_PVE=user@hypervisor` (optional), calibration additionally
   refuses to start unless that host reports at least 13 GiB of
-  `MemAvailable` in `/proc/meminfo` — a guard for a bench that is a VM
-  on a shared host. Unset, the check is skipped.
+  `MemAvailable` in `/proc/meminfo` — a guard for a bench that is a
+  container or VM on a shared host. Unset, the check is skipped.
 - **Disk.** Task images (base image + target clone at the parent
   commit + installed dependencies), the prewarm tags over the same
   layers, the Harbor fetch, and job output accumulate on the bench.
@@ -816,7 +820,7 @@ for planning a first round:
 | Image build fails at the fetch/clone step | Base image has no `git` (e.g. `-slim` images), or the bench cannot reach the target repo / registry | Pick a base image containing git (see QUICKSTART §1), check bench egress |
 | `<name> is not in the vault` | Vault directory/module missing, or the entry name differs | Check `ORL_VAULT`, that `secrets.py` provides `get_raw`/`put`, and the entry names above (or your `ORL_*_VAULT_NAME` overrides); re-run `orl save-token` for the Claude token |
 | Round stops after infra failures, or attempts repeat | The model never answered / provider outage / sandbox never came up — classified infra, retried, then stopped after >2 in one invocation | The stop message names the last failure; check provider status and bench egress to `api.anthropic.com` / `radius.pi.dev`, then rerun the same command — it resumes |
-| `the host has too little memory available` | `ORL_PVE` is set and the hypervisor reports < 13 GiB `MemAvailable` | Free host memory, or unset `ORL_PVE` if the bench is not a VM on a shared host |
+| `the host has too little memory available` | `ORL_PVE` is set and the hypervisor reports < 13 GiB `MemAvailable` | Free host memory, or unset `ORL_PVE` if the bench is not a container/VM on a shared host |
 | `prewarm failed, no attempt started` | An image does not build (or a task folder/Dockerfile is missing); calibration stopped before reading credentials or spending quota | The message carries the build log's tail; fix the Dockerfile/context, rerun — unchanged images are `cached` no-ops, only the fixed one rebuilds |
 | A job seems stuck | Cold image build, or a validation job waiting on the bench lock behind a calibration attempt | On the bench: `systemctl --user status <job>` and `tail /srv/projects/agent-replay-evals/jobs/<job>/output.log`; locally the error message includes the last 3,000 characters of `output.log` when a job leaves no trial |
 | Rewards look wrong but nothing errored | The task, not the setup | `evidence/<task>/validate-<check>/…/output` holds each trial, including the verifier's `grade.json` problems list; `nop` failing means the fixed tests did not fail exactly as listed in `tests/expected.json` |

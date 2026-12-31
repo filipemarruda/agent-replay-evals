@@ -703,10 +703,17 @@ serving binds only private addresses, so the local panel is detailed
 by default — real task names, and with `--tasks DIR` the real title,
 symptom/expected sections, what the verifier checks (suite files and
 test names), how each attack tries to cheat, and where the task came
-from, on expand. The origin line names the real fix the task was
-mined from — "Mined from a real fix: <commit title> (<short hash>,
-<date>) · PR #N — the agent starts from the commit before it" — with
-links back to the commit and PR when the recorded repo is a web URL.
+from, on expand. The original commit is visible on the card face as
+one discreet line — "mined from <short hash> · <date> · PR #N",
+linked when the recorded repo is a web URL, commit title on hover —
+and the expanded detail spells it out: "Mined from a real fix:
+<commit title> (<short hash>, <date>) · PR #N — the agent starts
+from the commit before it". The first screen is deliberately calm:
+verdict and four numbers, what is running now, then the task cards;
+band/timing charts and recent attempts sit behind "Numbers in
+detail". (Layout principles adapted from public design references:
+ui-ux-pro-max-skill, cuellarfr/design-skills, Vercel's web design
+guidelines and emilkowalski/skills — principles only, no code.)
 It is read at runtime from local `task.toml` metadata
 (`repo`/`commit`/`parent`/`pull_request`, plus optional
 `commit_subject`/`commit_date`, which `orl scaffold` records for new

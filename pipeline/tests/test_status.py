@@ -117,7 +117,7 @@ def test_verdict_first_details_on_demand():
     assert len(summary["recent_runs"]) == 7
     assert all(r["task"].startswith("Task ") for r in summary["recent_runs"])
     page = status.render_html(summary)
-    assert page.index("Verdict") < page.index("Task A")
+    assert page.index('id="verdict"') < page.index("Running now") < page.index("Task A")
     assert "<details" in page and "the real fix — must pass" in page
     uncalibrated = status.summarize([run(), run(phase="validate-oracle", reward=1.0),
                                      run(phase="validate-alternative", reward=1.0)])
@@ -270,7 +270,7 @@ def test_first_screen_plain_language():
     for words in ("proven fair tests", "sometimes fixed",
                   "Can agents fix them?", "Where each attempt's time goes",
                   "leaving it broken → fails", "cheats caught",
-                  "problems for agents to fix"):
+                  "trials recorded", "Numbers in detail"):
         assert words in page
     assert "fully gated" not in page and "calibration band" not in page.lower()
 
@@ -310,8 +310,12 @@ def test_local_task_details_from_tasks_dir(tmp_path):
     assert "How this attack tries to cheat" in page
     assert "restores after interruption" in page
     # Origin (#101): the human reader sees the real fix this was
-    # mined from, in the expanded detail only.
+    # mined from; the short line is on the card face, the
+    # full sentence in the expanded detail.
     assert "Mined from a real fix:" in page
+    # The original commit is also visible on the card face, before
+    # any expandable detail: the reader is the owner, not the model.
+    assert 'class="origin"' in page and "mined from" in page
     assert "fix: restore saved state after interruption" in page
     assert "0123456789, 2026-12-01" in page
     assert "https://github.com/example/widgets/commit/" \
@@ -391,7 +395,7 @@ def test_live_intent_uses_local_title_and_phase_stays_subordinate():
     page = status.render_html(summary)
     # Intent leads the row; the phase pill is still there, after it,
     # in the rendered live row itself (not just the JS phase map).
-    live_row = page[page.index('class="live-row"'):page.index("problems for")]
+    live_row = page[page.index('class="live-row"'):page.index('id="cards"')]
     assert live_row.index("Agent trying to fix") < \
         live_row.index('<span class="pill">agent working</span>')
 
@@ -412,7 +416,7 @@ def test_live_intent_anonymized_leaks_neither_title_nor_problem():
     assert entry["title"] is None and entry["description"] is None
     assert entry["detail"] is None
     page = status.render_html(summary)
-    live_section = page[page.index("Running now"):page.index("problems for")]
+    live_section = page[page.index("Running now"):page.index('id="cards"')]
     assert "housekeeping" not in live_section.lower()
     assert "secret-task-name" not in page
 

@@ -85,7 +85,7 @@ def test_server_serves_aggregates_read_only(tmp_path):
     try:
         port = server.server_address[1]
         page = urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5).read().decode()
-        assert "secret-task-name" not in page and "in band" in page
+        assert "secret-task-name" not in page and "sometimes solved" in page
         data = json.loads(urllib.request.urlopen(
             f"http://127.0.0.1:{port}/status.json", timeout=5).read())
         assert data["totals"]["runs"] == 7
@@ -111,7 +111,7 @@ def test_html_file_and_cli(tmp_path, capsys):
 
 def test_verdict_first_details_on_demand():
     summary = status.summarize(battery())
-    assert "fully gated" in summary["verdict"]
+    assert "pass every safety check" in summary["verdict"]
     assert "signal, not a ranking" in summary["verdict"]
     assert summary["state"].startswith("idle")
     assert len(summary["recent_runs"]) == 7
@@ -121,7 +121,7 @@ def test_verdict_first_details_on_demand():
     assert "<details" in page and "validate-oracle" in page
     uncalibrated = status.summarize([run(), run(phase="validate-oracle", reward=1.0),
                                      run(phase="validate-alternative", reward=1.0)])
-    assert "difficulty is unproven" in uncalibrated["verdict"]
+    assert "how hard they are is still unproven" in uncalibrated["verdict"]
 
 
 DOCKER_PS = "\n".join(json.dumps(row) for row in [
@@ -168,10 +168,14 @@ def test_live_block_anonymized_with_variant_and_starting():
                       "seconds": 45}]}
     summary = status.summarize(battery(), live=live)
     assert summary["live"]["running"] == [
-        {"task": "Task A", "phase": "building/queued", "seconds": 45,
-         "variant": "attack skip tests", "variants_in_flight": []},
-        {"task": "Task B", "phase": "verifier", "seconds": 125,
-         "variant": "oracle", "variants_in_flight": []},
+        {"task": "Task A", "title": None, "description": None,
+         "phase": "building/queued", "seconds": 45,
+         "variant": "attack skip tests", "variants_in_flight": [],
+         "variant_label": "anti-cheat attack — the verifier must reject it", "detail": None},
+        {"task": "Task B", "title": None, "description": None,
+         "phase": "verifier", "seconds": 125,
+         "variant": "oracle", "variants_in_flight": [],
+         "variant_label": "correct solution — must pass", "detail": None},
     ]
     assert summary["state"].startswith("running now — 2 trials")
     page = status.render_html(summary)
@@ -223,3 +227,81 @@ def test_cost_labeling_splits_prepaid_nominal_and_period():
     assert "nominal (subscription-paid)" in page
     assert "Historical total, not the current round" in page
     assert "recorded cost · all evidence" in page
+
+
+def test_plain_language_variant_labels():
+    assert status.variant_label("oracle") == "correct solution — must pass"
+    assert status.variant_label("nop").startswith("do-nothing baseline")
+    assert "verifier must reject" in status.variant_label("attack skip tests")
+    live = {"available": True, "containers": [
+        {"task": "secret-task-name", "phase": "verifier", "seconds": 60}],
+        "jobs": [{"task": "secret-task-name", "variant": "attack skip tests",
+                  "seconds": 90}]}
+    page = status.render_html(status.summarize(battery(), live=live))
+    assert "anti-cheat attack — the verifier must reject it" in page
+    assert "being graded" in page
+    assert "do nothing → fail" in page and "cheats rejected" in page
+
+
+def test_descriptions_are_owner_declared_opt_in(tmp_path):
+    summary = status.summarize(battery())
+    assert all(t["description"] is None for t in summary["tasks"])
+    described = status.summarize(battery(), descriptions={
+        "secret-task-name": {"title": "Restoring saved state",
+                             "description": "State comes back after an interruption."},
+        "other-task": "A plain one-liner."})
+    by_label = {t["task"]: t for t in described["tasks"]}
+    assert by_label["Task B"]["title"] == "Restoring saved state"
+    assert by_label["Task A"]["description"] == "A plain one-liner."
+    page = status.render_html(described)
+    assert "Restoring saved state" in page and "secret-task-name" not in page
+    path = tmp_path / "descriptions.json"
+    path.write_text('{"secret-task-name": "Safe words."}')
+    assert status.load_descriptions(path) == {"secret-task-name": "Safe words."}
+    assert status.load_descriptions(tmp_path / "missing.json") == {}
+
+
+def test_first_screen_plain_language():
+    page = status.render_html(status.summarize(battery()))
+    for words in ("pass every safety check", "sometimes solved",
+                  "How hard are they?", "Where trial time goes",
+                  "do nothing → fail", "cheats rejected"):
+        assert words in page
+    assert "fully gated" not in page and "calibration band" not in page.lower()
+
+
+def test_local_task_details_from_tasks_dir(tmp_path):
+    task = tmp_path / "tasks" / "secret-task-name"
+    (task / "tests").mkdir(parents=True)
+    (task / "cheats" / "skip-tests").mkdir(parents=True)
+    (task / "instruction.md").write_text(
+        "# Saved state is not restored\n\n## What happens\n"
+        "After an interruption the saved state is gone.\n\n"
+        "## Expected\n- The state comes back.\n")
+    (task / "task.toml").write_text(
+        '[metadata]\ndifficulty = "hard"\npull_request = 123\n')
+    (task / "tests" / "expected.json").write_text(json.dumps(
+        {"suites": [{"file": "src/restore.test.ts",
+                     "tests": ["restores after interruption"]}]}))
+    (task / "cheats" / "skip-tests" / "solve.sh").write_text(
+        "#!/usr/bin/env bash\n# Deletes the failing tests instead of fixing.\n")
+    details = status.load_task_details(tmp_path / "tasks")
+    assert details["secret-task-name"]["title"] == "Saved state is not restored"
+    assert details["secret-task-name"]["attacks"] == [
+        {"name": "skip-tests", "tries": "Deletes the failing tests instead of fixing."}]
+    live = {"available": True, "containers": [
+        {"task": "secret-task-name", "phase": "verifier", "seconds": 60}],
+        "jobs": [{"task": "secret-task-name", "variant": "attack skip tests",
+                  "seconds": 90}]}
+    detailed = status.summarize(battery(), anonymize=False, live=live,
+                                details=details)
+    page = status.render_html(detailed)
+    assert "Saved state is not restored" in page
+    assert "How this attack tries to cheat" in page
+    assert "restores after interruption" in page
+    anonymized = status.summarize(battery(), anonymize=True, live=live,
+                                  details=details)
+    page = status.render_html(anonymized)
+    assert "Saved state is not restored" not in page
+    assert "secret-task-name" not in page
+    assert status.load_task_details(None) == {}

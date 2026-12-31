@@ -687,7 +687,19 @@ seconds from `/status.json`, in place, with an "updated Xs ago"
 indicator. Cost is labeled as what it is: a historical total across
 all recorded evidence, split into prepaid charged vs nominal
 subscription-paid, with the last 24h shown separately — not the
-current round's spend. It serves **aggregates only** — never an instruction,
+current round's spend. Variants are labeled in plain language
+(correct solution, do-nothing baseline, anti-cheat attack the
+verifier must reject). The code is public, the data is local:
+serving binds only private addresses, so the local panel is detailed
+by default — real task names, and with `--tasks DIR` the real title,
+symptom/expected sections, what the verifier checks (suite files and
+test names) and how each attack tries to cheat, on expand.
+Solutions and verifier code are never read or served, and no private
+data is embedded in the public code or fixtures: whoever clones sees
+their own tasks from their own evidence. `--anonymize` hides names
+and detail for sharing; an exported `--html` file is anonymized
+unless `--named`. `--descriptions FILE` optionally overrides titles
+with owner-declared wording. — never an instruction,
 solution, verifier, trajectory or trial file — and task names are
 anonymized (`Task A`, `Task B`, …) unless `--named` is given
 explicitly for local use.
@@ -698,7 +710,7 @@ uv run --directory pipeline orl status --html status.html
 
 # Live panel on a private port, re-reading evidence per request, so it
 # tracks a validation/calibration round in progress:
-uv run --directory pipeline orl status --serve --host 100.x.y.z --port 8765
+uv run --directory pipeline orl status --serve --host 100.x.y.z --port 8765 --tasks tasks
 # then open http://100.x.y.z:8765/ from a device on the same private
 # network; /status.json carries the same aggregates as JSON.
 ```

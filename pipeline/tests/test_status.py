@@ -432,10 +432,14 @@ def test_card_chip_has_its_own_line_above_the_title():
     page = status.render_html(status.summarize(battery()))
     card = page[page.index('<article class="card">'):]
     assert card.index('class="pill band-') < card.index("<h3>")
+    # Exactly one header rule, so no later override can undo the column.
+    assert page.count(".card header{") == 1
     assert ".card header{display:flex;flex-direction:column" in page
     assert ".card h3{margin:0;width:100%" in page
     js_card = page[page.index("function card(t)"):]
     assert js_card.index('class="pill band-') < js_card.index("</span><h3>")
+    # The refresh path renders cards through card(t), not a second copy.
+    assert 'setHtml("cards", s.tasks.map(card).join("")' in page
 
 
 def test_recent_attempts_say_what_was_tried():

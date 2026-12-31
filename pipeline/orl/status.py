@@ -22,8 +22,13 @@ import argparse
 import html
 import ipaddress
 import json
+import re
+import shutil
 import statistics
 import string
+import subprocess
+import threading
+import time
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -32,6 +37,175 @@ from orl import evidence
 from orl.evidence import Run
 
 GATES = ("nop", "oracle", "alternative")
+
+# Harbor names trial containers <task>__<rand>__<phase>__trial-main-1,
+# where phase is the task's environment/ (agent) or tests/ (verifier)
+# image. The egress sidecar (...__trial-harbor-...-sidecar-1) is not a
+# trial and never matches. This is the generic live source: it works
+# wherever the panel runs on the same machine as the trials, with no
+# orl-specific state. Variant (nop/oracle/attack/...) is not in the
+# container name; on an orl bench the detached job units encode it
+# (<task>-<variant>-<timestamp>.service), so those enrich the live
+# view when present and are simply absent elsewhere.
+_CONTAINER = re.compile(
+    r"^(?P<task>.+)__[a-z0-9]{5,}__"
+    r"(?P<phase>verifier|environment|env|agent)__trial-main(?:-\d+)?$")
+_LIVE_CACHE: dict = {"at": 0.0, "value": None}
+_LIVE_LOCK = threading.Lock()
+LIVE_CACHE_SECONDS = 5.0
+
+
+def parse_docker_ps(text: str, now: datetime | None = None) -> list[dict]:
+    """Trial containers from `docker ps --format '{{json .}}'` lines."""
+    now = now or datetime.now(UTC)
+    found = []
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        match = _CONTAINER.match(str(row.get("Names", "")).lstrip("/"))
+        if not match:
+            continue
+        seconds = None
+        created = str(row.get("CreatedAt", ""))
+        for fmt in ("%Y-%m-%d %H:%M:%S %z %Z", "%Y-%m-%d %H:%M:%S %z"):
+            try:
+                seconds = max(0.0, (now - datetime.strptime(created, fmt)).total_seconds())
+                break
+            except ValueError:
+                continue
+        found.append({
+            "task": match["task"],
+            "phase": "verifier" if match["phase"] == "verifier" else "agent",
+            "seconds": round(seconds) if seconds is not None else None,
+        })
+    return found
+
+
+def _variant_label(rest: str) -> str | None:
+    """Variant from an orl bench job name tail, or None if unrecognized."""
+    rest = re.sub(r"-\d{14,}$", "", rest)  # job creation timestamp
+    if rest in ("nop", "oracle", "alternative"):
+        return rest
+    if rest.startswith("cheat-"):
+        return "attack " + rest.removeprefix("cheat-").replace("-", " ")
+    if rest.startswith("calibrate"):
+        return "calibration"
+    return None
+
+
+def parse_job_units(text: str, known_tasks) -> list[dict]:
+    """Running orl bench jobs: [{task, variant, seconds}] from unit names.
+
+    Only units whose name starts with a task already in the evidence
+    are believed — anything else on the machine is not ours to show.
+    """
+    jobs = []
+    for line in text.splitlines():
+        unit = line.split()[0] if line.split() else ""
+        if not unit.endswith(".service"):
+            continue
+        name = unit.removesuffix(".service")
+        for task in sorted(known_tasks, key=len, reverse=True):
+            if not name.startswith(task + "-"):
+                continue
+            variant = _variant_label(name[len(task) + 1:])
+            if variant is None:
+                break
+            stamp = re.search(r"-(\d{14,})$", name)
+            seconds = None
+            if stamp:
+                try:
+                    started = datetime.strptime(stamp.group(1)[:14], "%Y%m%d%H%M%S")
+                    seconds = max(0, int(time.time() - started.replace(
+                        tzinfo=UTC).timestamp()))
+                except ValueError:
+                    pass
+            jobs.append({"task": task, "variant": variant, "seconds": seconds})
+            break
+    return jobs
+
+
+def _run(argv: list[str], timeout: float) -> str | None:
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True,
+                              timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def probe_live(known_tasks=()) -> dict:
+    """What is executing on this machine right now, cached a few seconds.
+
+    Never raises: no Docker, a slow daemon or a missing systemctl all
+    degrade to an honest unavailable/empty live block.
+    """
+    with _LIVE_LOCK:
+        if (_LIVE_CACHE["value"] is not None
+                and time.monotonic() - _LIVE_CACHE["at"] < LIVE_CACHE_SECONDS):
+            return _LIVE_CACHE["value"]
+    if not shutil.which("docker"):
+        live = {"available": False, "containers": [], "jobs": []}
+    else:
+        text = _run(["docker", "ps", "--format", "{{json .}}"], timeout=3.0)
+        if text is None:
+            live = {"available": False, "containers": [], "jobs": []}
+        else:
+            units = _run(["systemctl", "--user", "list-units",
+                          "--state=running", "--no-legend", "--plain"],
+                         timeout=2.0) or ""
+            live = {"available": True,
+                    "containers": parse_docker_ps(text),
+                    "jobs": parse_job_units(units, known_tasks)}
+    with _LIVE_LOCK:
+        _LIVE_CACHE.update(at=time.monotonic(), value=live)
+    return live
+
+
+def _live_summary(live: dict | None, labels: dict, anonymize: bool) -> dict:
+    """Anonymized live block for the page/JSON, same labels as the cards."""
+    if not live or not live.get("available"):
+        return {"available": False, "running": []}
+    extra: dict[str, str] = {}
+
+    def label(task: str) -> str:
+        if not anonymize:
+            return task
+        if task not in labels and task not in extra:
+            extra[task] = _label(len(labels) + len(extra))
+        return labels.get(task) or extra[task]
+
+    variants: dict[str, list[str]] = {}
+    for job in live.get("jobs", []):
+        variants.setdefault(job["task"], []).append(job["variant"])
+    running = []
+    containers_per_task: dict[str, int] = {}
+    for container in live.get("containers", []):
+        containers_per_task[container["task"]] = \
+            containers_per_task.get(container["task"], 0) + 1
+        in_flight = variants.get(container["task"], [])
+        running.append({
+            "task": label(container["task"]),
+            "phase": container["phase"],
+            "seconds": container.get("seconds"),
+            # One job for the task names the variant; several jobs mean
+            # the containers cannot be told apart, so say so honestly.
+            "variant": in_flight[0] if len(in_flight) == 1 else None,
+            "variants_in_flight": in_flight if len(in_flight) > 1 else [],
+        })
+    # A running job whose task has no container yet is building or
+    # queued. With some containers up, an excess job cannot be told
+    # from the ones already running, so it is not invented as starting.
+    for job in live.get("jobs", []):
+        if not containers_per_task.get(job["task"]):
+            running.append({"task": label(job["task"]), "phase": "starting",
+                            "seconds": job.get("seconds"),
+                            "variant": job["variant"],
+                            "variants_in_flight": []})
+    running.sort(key=lambda entry: (entry["task"], entry["phase"]))
+    return {"available": True, "running": running}
 
 
 def _label(index: int) -> str:
@@ -94,7 +268,8 @@ def _task(name: str, runs: list[Run]) -> dict:
     }
 
 
-def summarize(runs: list[Run], anonymize: bool = True) -> dict:
+def summarize(runs: list[Run], anonymize: bool = True,
+              live: dict | None = None) -> dict:
     """Aggregates only; anonymized labels unless names are asked for."""
     by_task: dict[str, list[Run]] = {}
     for run in runs:
@@ -111,9 +286,14 @@ def summarize(runs: list[Run], anonymize: bool = True) -> dict:
     last = max(ends) if ends else None
     age_minutes = ((datetime.now(UTC) - last).total_seconds() / 60
                    if last else None)
-    state = ("no evidence yet" if last is None else
-             "recent activity" if age_minutes is not None and age_minutes <= 20
-             else "idle — no run finished in the last 20 minutes")
+    live_block = _live_summary(live, labels, anonymize)
+    if live_block["running"]:
+        count = len(live_block["running"])
+        state = f"running now — {count} trial{'s' if count != 1 else ''} executing"
+    else:
+        state = ("no evidence yet" if last is None else
+                 "recent activity" if age_minutes is not None and age_minutes <= 20
+                 else "idle — no run finished in the last 20 minutes")
     gated = sum(1 for t in tasks if all(g["ok"] for g in t["gates"].values()))
     in_band = sum(1 for t in tasks if t["band"] == "in band")
     calibrated = sum(1 for t in tasks if t["band"] != "not run")
@@ -128,10 +308,30 @@ def summarize(runs: list[Run], anonymize: bool = True) -> dict:
                    f"{calibrated} calibrated tasks in the discriminating "
                    "band (neither 0% nor 100%). Small samples are a "
                    "signal, not a ranking.")
+    # Cost labeling: the total is historical, across all recorded
+    # evidence — not the current round. Split it the way the spend
+    # guard does (calibrate.py): radius/ models are prepaid and
+    # charged per run; anything else reports a nominal cost paid by
+    # subscription. "Recent" is the last 24h of evidence.
+    costed = [r for r in runs if r.cost_usd]
+    day_ago = datetime.now(UTC).timestamp() - 24 * 3600
+    cost = {
+        "total_usd": round(sum(r.cost_usd or 0.0 for r in costed), 4),
+        "prepaid_usd": round(sum(r.cost_usd or 0.0 for r in costed
+                                 if (r.model or "").startswith("radius/")), 4),
+        "nominal_usd": round(sum(r.cost_usd or 0.0 for r in costed
+                                 if not (r.model or "").startswith("radius/")), 4),
+        "since": min((r.started_at[:10] for r in costed), default=None),
+        "last_24h_usd": round(sum(
+            r.cost_usd or 0.0 for r in costed
+            if (t := evidence._instant(r.started_at)) and t.timestamp() >= day_ago), 4),
+    }
     return {
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "cost": cost,
         "state": state,
         "verdict": verdict,
+        "live": live_block,
         "recent_runs": [{
             "task": labels[r.task], "phase": r.phase, "agent": r.agent,
             "reward": r.reward, "failure": bool(r.failure),
@@ -167,6 +367,44 @@ def _bar(label: str, value: float, maximum: float, suffix: str) -> str:
     return (f'<div class="bar-row"><span>{html.escape(label)}</span>'
             f'<div class="bar"><i style="width:{width:.1f}%"></i></div>'
             f'<b>{value:g}{suffix}</b></div>')
+
+
+def _elapsed(seconds) -> str:
+    if seconds is None:
+        return ""
+    seconds = int(seconds)
+    return f"{seconds // 60}m {seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
+
+
+def _cost_note(cost: dict) -> str:
+    if not cost.get("total_usd"):
+        return "No cost recorded in the evidence yet."
+    return (f"Cost: US$ {cost['total_usd']:.2f} recorded across all evidence"
+            f"{' since ' + cost['since'] if cost.get('since') else ''} — "
+            f"US$ {cost['prepaid_usd']:.2f} prepaid charged, "
+            f"US$ {cost['nominal_usd']:.2f} nominal (subscription-paid); "
+            f"US$ {cost['last_24h_usd']:.2f} in the last 24h. "
+            "Historical total, not the current round.")
+
+
+def _live_rows(live: dict) -> str:
+    if not live.get("available"):
+        return ('<p class="muted">live view unavailable here — no Docker '
+                'on this machine, so only saved evidence is shown</p>')
+    if not live["running"]:
+        return '<p class="muted">nothing running right now</p>'
+    rows = []
+    for entry in live["running"]:
+        variant = entry["variant"] or (
+            " · ".join(entry["variants_in_flight"]) + " in flight"
+            if entry["variants_in_flight"] else "")
+        rows.append(
+            f'<div class="live-row"><i class="pulse"></i>'
+            f'<b>{html.escape(entry["task"])}</b>'
+            f'<span class="pill">{html.escape(entry["phase"])}</span>'
+            f'<span class="muted">{html.escape(variant)}</span>'
+            f'<span class="live-age">{_elapsed(entry["seconds"])}</span></div>')
+    return "".join(rows)
 
 
 def render_html(summary: dict) -> str:
@@ -216,7 +454,6 @@ def render_html(summary: dict) -> str:
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="30">
 <title>agent-replay-evals · status</title>
 <style>
 :root{{--bg:#f6f7f9;--card:#fff;--ink:#14181f;--muted:#667085;--line:#e4e7ec;
@@ -266,37 +503,161 @@ details.panel{{margin-top:1rem}}details summary{{cursor:pointer;font-weight:650}
 details table{{border-collapse:collapse;width:100%;margin-top:.8rem;font-size:.88rem}}
 details th,details td{{border-bottom:1px solid var(--line);padding:.35rem .5rem;text-align:left}}
 details th{{color:var(--muted);font-weight:600}}
+.live-row{{display:flex;align-items:center;gap:.7rem;padding:.45rem 0;
+border-bottom:1px solid var(--line)}}.live-row:last-child{{border-bottom:0}}
+.live-age{{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums}}
+.pulse{{width:.65rem;height:.65rem;border-radius:50%;background:var(--ok);flex:none;
+animation:pulse 1.6s ease-in-out infinite}}
+@keyframes pulse{{0%,100%{{opacity:1;transform:scale(1)}}50%{{opacity:.45;transform:scale(.8)}}}}
+@media(prefers-reduced-motion:reduce){{.pulse{{animation:none}}}}
+.updated{{float:right;font-size:.8rem;color:var(--muted);font-weight:400;
+text-transform:none;letter-spacing:0}}
 </style></head><body><main>
 <h1>agent-replay-evals <span>status</span></h1>
 <p class="sub">Validation gates, calibration band, timing and recorded cost,
 read from the saved evidence. Aggregates only — no instructions, solutions,
 verifiers or trial files.</p>
-<section class="panel verdict"><h2>Verdict · {html.escape(summary['state'])}</h2>
-<p>{html.escape(summary['verdict'])}</p></section>
-<section class="stats">
+<section class="panel verdict"><h2>Verdict · <span id="state">{html.escape(summary['state'])}</span>
+<span class="updated" id="updated"></span></h2>
+<p id="verdict">{html.escape(summary['verdict'])}</p>
+<p class="muted" id="cost-note" style="margin:.6rem 0 0">{_cost_note(summary.get('cost') or {})}</p></section>
+<section class="panel" style="margin-bottom:1rem"><h2>Running now</h2>
+<div id="live">{_live_rows(summary.get('live') or {})}</div></section>
+<section class="stats" id="stats">
 <div class="stat"><b>{totals['tasks']}</b><small>tasks</small></div>
 <div class="stat"><b>{totals['gated']}/{totals['tasks']}</b><small>fully gated</small></div>
 <div class="stat"><b>{totals['in_band']}</b><small>in calibration band</small></div>
 <div class="stat"><b>{totals['runs']}</b><small>evidence runs</small></div>
-<div class="stat"><b>US$ {totals['cost_usd']:.2f}</b><small>recorded cost</small></div>
+<div class="stat"><b>US$ {totals['cost_usd']:.2f}</b><small>recorded cost · all evidence</small></div>
 <div class="stat"><b>{throughput if throughput is not None else '—'}</b><small>runs/hour over span</small></div>
 </section>
 <section class="panels">
-<div class="panel"><h2>Calibration band</h2>{band_bars or '<p class="muted">no calibration yet</p>'}</div>
-<div class="panel"><h2>Phase medians</h2>{phase_bars or '<p class="muted">no phase timing recorded yet</p>'}</div>
+<div class="panel"><h2>Calibration band</h2><div id="band">{band_bars or '<p class="muted">no calibration yet</p>'}</div></div>
+<div class="panel"><h2>Phase medians</h2><div id="phases">{phase_bars or '<p class="muted">no phase timing recorded yet</p>'}</div></div>
 </section>
-<section class="grid">{''.join(cards) or '<div class="card empty">no evidence yet — run <code>orl validate</code> and refresh</div>'}</section>
+<section class="grid" id="cards">{''.join(cards) or '<div class="card empty">no evidence yet — run <code>orl validate</code> and refresh</div>'}</section>
 <details class="panel"><summary>Details — recent runs and full numbers</summary>
 <table><thead><tr><th>Task</th><th>Phase</th><th>Agent</th><th>Reward</th>
-<th>Duration</th><th>Finished (UTC)</th></tr></thead><tbody>
+<th>Duration</th><th>Finished (UTC)</th></tr></thead><tbody id="recent">
 {''.join(f"<tr><td>{html.escape(r['task'])}</td><td>{html.escape(r['phase'])}</td><td>{html.escape(r['agent'])}</td><td>{'infra' if r['failure'] else r['reward']}</td><td>{f"{r['seconds'] / 60:.1f} min" if r['seconds'] is not None else '—'}</td><td>{html.escape(r['finished_at'][:16].replace('T', ' '))}</td></tr>" for r in summary['recent_runs']) or '<tr><td colspan="6">no runs yet</td></tr>'}
 </tbody></table>
 <p class="muted">Phase medians and band distribution are above; per-task gates,
 attacks, calibration dots, median trial time and cost are on each card.
 Machine-readable aggregates: <code>/status.json</code>.</p></details>
 <p class="foot">{'Task names anonymized. ' if summary['anonymized'] else ''}Generated
-{html.escape(summary['generated_at'])} · refreshes every 30s · <code>orl status --serve</code></p>
-</main></body></html>
+<span id="generated">{html.escape(summary['generated_at'])}</span> ·
+updates itself every 12s · <code>orl status --serve</code></p>
+</main>
+<script>
+"use strict";
+const esc = s => String(s ?? "").replace(/[&<>"']/g,
+  c => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}}[c]));
+const elapsed = s => s == null ? "" :
+  (s >= 60 ? Math.floor(s/60) + "m " + String(s%60).padStart(2,"0") + "s" : s + "s");
+function liveRows(live) {{
+  if (!live || !live.available)
+    return '<p class="muted">live view unavailable here — no Docker on this machine, so only saved evidence is shown</p>';
+  if (!live.running.length) return '<p class="muted">nothing running right now</p>';
+  return live.running.map(e => {{
+    const variant = e.variant ||
+      (e.variants_in_flight.length ? e.variants_in_flight.join(" · ") + " in flight" : "");
+    return '<div class="live-row"><i class="pulse"></i><b>' + esc(e.task) +
+      '</b><span class="pill">' + esc(e.phase) + '</span><span class="muted">' +
+      esc(variant) + '</span><span class="live-age">' + elapsed(e.seconds) +
+      '</span></div>';
+  }}).join("");
+}}
+const mark = g => !g.runs ? '<span class="gate pending" title="not run yet">—</span>'
+  : '<span class="gate ' + (g.ok ? "ok" : "bad") + '">' + (g.ok ? "✓" : "✗") +
+    "<small>×" + g.runs + "</small></span>";
+const bar = (label, value, max, suffix) =>
+  '<div class="bar-row"><span>' + esc(label) + '</span><div class="bar"><i style="width:' +
+  (max <= 0 ? 0 : Math.max(2, 100*value/max)) + '%"></i></div><b>' + value + suffix + "</b></div>";
+function card(t) {{
+  let cal = Object.entries(t.calibration).sort().map(([agent, e]) =>
+    '<div class="cal"><span>' + esc(agent) + "</span>" +
+    Array.from({{length: e.scored}}, (_, i) =>
+      '<i class="dot ' + (i < e.passed ? "pass" : "fail") + '"></i>').join("") +
+    "<b>" + e.passed + "/" + e.scored + "</b></div>").join("");
+  if (!cal) cal = '<div class="cal muted">calibration not run</div>';
+  const done = Object.values(t.gates).filter(g => g.ok).length;
+  const progress = Math.round(100 * (done +
+    (t.attacks_blocked === t.attacks_tried && t.attacks_tried > 0)) / 4);
+  const median = t.median_trial_seconds;
+  return '<article class="card"><header><h3>' + esc(t.task) +
+    '</h3><span class="pill band-' + t.band.replace(/ /g, "-") + '">' + esc(t.band) +
+    '</span></header><div class="progress" title="validation progress"><i style="width:' +
+    progress + '%"></i></div><div class="gates">' +
+    "<div><small>nop = 0</small>" + mark(t.gates.nop) + "</div>" +
+    "<div><small>oracle = 1</small>" + mark(t.gates.oracle) + "</div>" +
+    "<div><small>alternative = 1</small>" + mark(t.gates.alternative) + "</div>" +
+    '<div><small>attacks blocked</small><span class="gate ' +
+    (t.attacks_tried && t.attacks_blocked === t.attacks_tried ? "ok" : "pending") +
+    '">' + t.attacks_blocked + "/" + t.attacks_tried + "</span></div></div>" + cal +
+    "<footer><span>" + t.runs + " runs</span><span>" +
+    (median != null ? "median " + (median/60).toFixed(1) + " min" : "no timing") +
+    "</span><span>US$ " + t.cost_usd.toFixed(2) + "</span><span>" +
+    esc((t.last_run_at || "—").slice(0, 16).replace("T", " ")) +
+    " UTC</span></footer></article>";
+}}
+let updatedAt = Date.now();
+function apply(s) {{
+  document.getElementById("state").textContent = s.state;
+  document.getElementById("verdict").textContent = s.verdict;
+  document.getElementById("live").innerHTML = liveRows(s.live);
+  const c = s.cost || {{}};
+  document.getElementById("cost-note").textContent = !c.total_usd
+    ? "No cost recorded in the evidence yet."
+    : "Cost: US$ " + c.total_usd.toFixed(2) + " recorded across all evidence" +
+      (c.since ? " since " + c.since : "") + " — US$ " + c.prepaid_usd.toFixed(2) +
+      " prepaid charged, US$ " + c.nominal_usd.toFixed(2) +
+      " nominal (subscription-paid); US$ " + c.last_24h_usd.toFixed(2) +
+      " in the last 24h. Historical total, not the current round.";
+  document.getElementById("generated").textContent = s.generated_at;
+  const t = s.totals;
+  document.getElementById("stats").innerHTML =
+    [[t.tasks, "tasks"], [t.gated + "/" + t.tasks, "fully gated"],
+     [t.in_band, "in calibration band"], [t.runs, "evidence runs"],
+     ["US$ " + t.cost_usd.toFixed(2), "recorded cost · all evidence"],
+     [t.runs_per_hour_over_span ?? "—", "runs/hour over span"]]
+    .map(([v, l]) => '<div class="stat"><b>' + esc(v) + "</b><small>" + l + "</small></div>")
+    .join("");
+  const bands = {{"in band":0, "too easy":0, "too hard":0, "not run":0}};
+  s.tasks.forEach(task => bands[task.band]++);
+  const bandMax = Math.max(0, ...Object.values(bands));
+  document.getElementById("band").innerHTML =
+    Object.entries(bands).filter(([, n]) => n)
+      .map(([b, n]) => bar(b, n, bandMax, "")).join("") ||
+    '<p class="muted">no calibration yet</p>';
+  const phases = Object.entries(s.phase_median_seconds).sort((a, b) => b[1] - a[1]);
+  const phaseMax = Math.max(0, ...phases.map(([, v]) => v));
+  document.getElementById("phases").innerHTML =
+    phases.map(([n, v]) => bar(n.replace(/_/g, " "), v, phaseMax, "s")).join("") ||
+    '<p class="muted">no phase timing recorded yet</p>';
+  document.getElementById("cards").innerHTML = s.tasks.map(card).join("") ||
+    '<div class="card empty">no evidence yet — run <code>orl validate</code> and refresh</div>';
+  document.getElementById("recent").innerHTML = s.recent_runs.map(r =>
+    "<tr><td>" + esc(r.task) + "</td><td>" + esc(r.phase) + "</td><td>" + esc(r.agent) +
+    "</td><td>" + (r.failure ? "infra" : esc(r.reward)) + "</td><td>" +
+    (r.seconds != null ? (r.seconds/60).toFixed(1) + " min" : "—") + "</td><td>" +
+    esc(r.finished_at.slice(0, 16).replace("T", " ")) + "</td></tr>").join("") ||
+    '<tr><td colspan="6">no runs yet</td></tr>';
+  updatedAt = Date.now();
+}}
+async function refresh() {{
+  try {{
+    const response = await fetch("/status.json", {{cache: "no-store"}});
+    if (response.ok) apply(await response.json());
+  }} catch (error) {{ /* static file or server gone: keep last render */ }}
+}}
+setInterval(refresh, 12000);
+setInterval(() => {{
+  const age = Math.round((Date.now() - updatedAt) / 1000);
+  document.getElementById("updated").textContent =
+    age <= 1 ? "updated just now" : "updated " + age + "s ago";
+}}, 1000);
+</script>
+</body></html>
 """
 
 
@@ -316,7 +677,7 @@ def private_bind(host: str) -> bool:
 
 
 def make_server(host: str, port: int, evidence_dir: Path,
-                anonymize: bool = True) -> ThreadingHTTPServer:
+                anonymize: bool = True, live: bool = True) -> ThreadingHTTPServer:
     if not private_bind(host):
         raise ValueError(
             f"refusing to bind {host!r}: the status panel has no auth of its "
@@ -328,7 +689,9 @@ def make_server(host: str, port: int, evidence_dir: Path,
             if self.path not in ("/", "/status.json"):
                 self.send_error(404)
                 return
-            summary = summarize(evidence.load_all(evidence_dir), anonymize)
+            runs = evidence.load_all(evidence_dir)
+            summary = summarize(runs, anonymize,
+                                probe_live({r.task for r in runs}) if live else None)
             if self.path == "/status.json":
                 body = (json.dumps(summary, indent=2) + "\n").encode()
                 kind = "application/json"
@@ -339,7 +702,9 @@ def make_server(host: str, port: int, evidence_dir: Path,
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+            self.send_header("Content-Security-Policy",
+                             "default-src 'none'; style-src 'unsafe-inline'; "
+                             "script-src 'unsafe-inline'; connect-src 'self'")
             self.end_headers()
             self.wfile.write(body)
 
@@ -363,20 +728,23 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--named", action="store_true",
                         help="show task names (local use only; default anonymizes)")
+    parser.add_argument("--no-live", action="store_true",
+                        help="skip the live 'running now' probe (Docker/systemctl)")
     args = parser.parse_args(argv)
-    if args.html:
-        page = render_html(summarize(evidence.load_all(args.evidence),
-                                     anonymize=not args.named))
-        args.html.write_text(page)
-        print(f"wrote {args.html}")
-        return
-    if not args.serve:
-        print(render_html(summarize(evidence.load_all(args.evidence),
-                                    anonymize=not args.named)))
+    if args.html or not args.serve:
+        runs = evidence.load_all(args.evidence)
+        page = render_html(summarize(
+            runs, anonymize=not args.named,
+            live=None if args.no_live else probe_live({r.task for r in runs})))
+        if args.html:
+            args.html.write_text(page)
+            print(f"wrote {args.html}")
+        else:
+            print(page)
         return
     try:
         server = make_server(args.host, args.port, args.evidence,
-                             anonymize=not args.named)
+                             anonymize=not args.named, live=not args.no_live)
     except ValueError as error:
         parser.exit(2, f"orl status: {error}\n")
     print(f"status panel on http://{args.host}:{args.port}/ "

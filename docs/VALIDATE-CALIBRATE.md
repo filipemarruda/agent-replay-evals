@@ -676,7 +676,18 @@ looks like it holds a secret.
 `orl status` renders the saved evidence as one page: per task, the
 nop/oracle/alternative gates, attacks blocked, calibration passes and
 band, run counts, median trial time, phase-segment medians and
-recorded cost. It serves **aggregates only** — never an instruction,
+recorded cost. A **Running now** section shows the trials executing
+at this moment — task (anonymized with the same labels), agent vs
+verifier phase, elapsed time, and the variant when it can be known —
+detected from Harbor's trial containers via the Docker CLI on the
+same machine, enriched by the bench's job units; without Docker it
+degrades to an honest "unavailable" and shows evidence only
+(`--no-live` skips the probe). The page updates itself every 12
+seconds from `/status.json`, in place, with an "updated Xs ago"
+indicator. Cost is labeled as what it is: a historical total across
+all recorded evidence, split into prepaid charged vs nominal
+subscription-paid, with the last 24h shown separately — not the
+current round's spend. It serves **aggregates only** — never an instruction,
 solution, verifier, trajectory or trial file — and task names are
 anonymized (`Task A`, `Task B`, …) unless `--named` is given
 explicitly for local use.

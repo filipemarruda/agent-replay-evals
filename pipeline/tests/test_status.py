@@ -168,7 +168,7 @@ def test_live_block_anonymized_with_variant_and_starting():
                       "seconds": 45}]}
     summary = status.summarize(battery(), live=live)
     assert summary["live"]["running"] == [
-        {"task": "Task A", "phase": "starting", "seconds": 45,
+        {"task": "Task A", "phase": "building/queued", "seconds": 45,
          "variant": "attack skip tests", "variants_in_flight": []},
         {"task": "Task B", "phase": "verifier", "seconds": 125,
          "variant": "oracle", "variants_in_flight": []},

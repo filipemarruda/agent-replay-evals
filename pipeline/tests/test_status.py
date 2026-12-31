@@ -315,7 +315,7 @@ def test_local_task_details_from_tasks_dir(tmp_path):
     assert "Mined from a real fix:" in page
     # The original commit is also visible on the card face, before
     # any expandable detail: the reader is the owner, not the model.
-    card = page[page.index('<article class="card">'):]
+    card = page[page.rindex("Saved state is not restored"):]
     card = card[:card.index("</article>")]
     assert 'class="origin"' in card and "mined from" in card
     assert card.index('class="origin"') < card.index("task-detail")

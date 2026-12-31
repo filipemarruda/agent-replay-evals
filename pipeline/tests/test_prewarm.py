@@ -88,7 +88,7 @@ class FakeBench:
             "task_name": "orca/a-task", "started_at": "2026-12-30T10:00:00Z",
             "finished_at": "2026-12-30T10:01:00Z", "exception_info": None,
             "agent_info": {"name": "pi", "version": "1",
-                           "model_info": {"name": "m", "provider": "radius"}},
+                           "model_info": {"name": "deepseek-v4.1-flash", "provider": "radius"}},
             "agent_result": {"cost_usd": 0.1},
             "verifier_result": {"rewards": {"reward": 1.0}}}))
 

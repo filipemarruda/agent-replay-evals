@@ -4,12 +4,20 @@ Every run is saved, so a round that stops goes on from where it was when started
 
 With ``--adaptive`` (opt-in, off by default) a task stops spending attempts
 once its band classification is decided, under the calibration guards in
-docs/METHODOLOGY.md section 5: exactly 2 agents x 3 scored attempts in the
-calibrate phase, no stop before 2 scored attempts per agent, and the only
-stop point is that 2+2 prefix (agents interleaved A, B, A, B so both reach
-the floor together). Past the 2+2 point without stopping, the task runs to
-the full 6; there is no stop at 5. With adaptive off, scheduling and
+docs/METHODOLOGY.md section 5: 2 or 3 agent+model pairs x 3 scored
+attempts in the calibrate phase, no stop before 2 scored attempts per
+pair, and the only stop point is that floor prefix (2+2, or 2+2+2 with
+three pairs; pairs interleaved round-robin so all reach the floor
+together). Past the floor point without stopping, the task runs to the
+full attempts; there is no later stop. With adaptive off, scheduling and
 evidence are exactly the fixed-attempts behaviour.
+
+The default round is the L-shaped design of #110: Claude Code + Sonnet,
+Pi + DeepSeek (Radius), Pi + Sonnet (Anthropic API direct). A pair is
+identified by its ``key`` (``pi+claude-sonnet-5-6``), never by harness
+name alone — two pairs share the ``pi`` harness, and counting by name
+would merge their attempts. Evidence runs match a pair by
+(agent, model), which is what Harbor records.
 """
 
 import argparse
@@ -34,11 +42,12 @@ LIMIT_USD = 5.0
 
 # The calibration guards (docs/METHODOLOGY.md section 5, "Calibration
 # guards"). These numbers are the documented definitions, not tuning
-# knobs: they assume exactly this shape and do not generalise to other
-# agent/attempt counts without re-deriving the floor and the risk table.
-GUARD_AGENTS = 2
-GUARD_ATTEMPTS = 3  # scored attempts per agent
-GUARD_FLOOR = 2  # scored attempts per agent before any classification or stop
+# knobs: the floor and the risk table are derived for 2 pairs and for
+# 3 pairs (the L-shaped design, #110) at 3 attempts each, and do not
+# generalise to other pair/attempt counts without re-deriving them.
+GUARD_PAIR_COUNTS = (2, 3)
+GUARD_ATTEMPTS = 3  # scored attempts per pair
+GUARD_FLOOR = 2  # scored attempts per pair before any classification or stop
 
 # The agent's own doing. Anything else that broke a run says nothing about the agent.
 AGENT_FAULTS = {"AgentTimeoutError", "OutputTokenExceededError", "ContextWindowExceededError", "AgentSafetyRefusalError"}
@@ -51,24 +60,73 @@ class Stop(Exception):
 
 @dataclass(frozen=True)
 class Agent:
+    """One calibration pair: a harness, a pinned model, and its route.
+
+    ``key`` is the pair's identity everywhere attempts are counted,
+    stopped, or reported; ``name`` alone does not identify a pair
+    (two pairs run the ``pi`` harness). ``billing`` decides the spend
+    guard: a ``prepaid`` pair's recorded cost is real money charged
+    per run and counts against the limit, a ``subscription`` pair's
+    reported cost is nominal and does not. ``reasoning_effort`` is
+    pinned explicitly for every pair — ``medium`` is each harness's
+    documented default for these models, so pinning it declares the
+    bundle without changing it; the level name is calibrated per
+    harness/model, so equal labels are a declaration, not proof of
+    equal reasoning tokens.
+    """
+
+    key: str
     name: str
     model: str
     version: str
     hosts: list[str]
     secrets: dict[str, str]  # variable the agent reads -> name in the vault
+    billing: str  # "prepaid" (guarded) or "subscription" (nominal cost)
+    reasoning_effort: str = "medium"
     extra: list[str] = field(default_factory=list)
 
     @property
     def options(self) -> list[str]:
-        return ["--agent-kwarg", f"version={self.version}", *self.extra]
+        return ["--agent-kwarg", f"version={self.version}",
+                "--agent-kwarg", f"reasoning_effort={self.reasoning_effort}",
+                *self.extra]
+
+    def matches(self, run: Run) -> bool:
+        """Whether a saved run is this pair's attempt.
+
+        Harbor records the harness name and the provider/model it ran;
+        that pair of fields is the evidence-side identity. A run with
+        no recorded model matches no pair and counts for none, rather
+        than being guessed into one of two same-harness pairs.
+        """
+        return run.agent == self.name and run.model == self.model
 
 
-CLAUDE = Agent("claude-code", "anthropic/claude-sonnet-5-6", "2.1.358", ["api.anthropic.com"],
-               {"CLAUDE_CODE_OAUTH_TOKEN": os.environ.get("ORL_CLAUDE_VAULT_NAME", "AGENT_REPLAY_EVALS_CLAUDE_TOKEN")})
+CLAUDE = Agent("claude-code+claude-sonnet-5-6", "claude-code",
+               "anthropic/claude-sonnet-5-6", "2.1.358", ["api.anthropic.com"],
+               {"CLAUDE_CODE_OAUTH_TOKEN": os.environ.get("ORL_CLAUDE_VAULT_NAME", "AGENT_REPLAY_EVALS_CLAUDE_TOKEN")},
+               billing="subscription")
 # Harbor does not know Radius, so it needs to be told to hand the key over. It keeps the ${...} form in its records.
-PI = Agent("pi", "radius/deepseek-v4.1-flash", "1.12.0", ["radius.pi.dev"], {"RADIUS_API_KEY": os.environ.get("ORL_RADIUS_VAULT_NAME", "AGENT_REPLAY_EVALS_RADIUS_KEY")},
-           ["--agent-env", "RADIUS_API_KEY=${RADIUS_API_KEY}"])
-AGENTS = [CLAUDE, PI]
+PI_DEEPSEEK = Agent("pi+deepseek-v4.1-flash", "pi", "radius/deepseek-v4.1-flash",
+                    "1.12.0", ["radius.pi.dev"],
+                    {"RADIUS_API_KEY": os.environ.get("ORL_RADIUS_VAULT_NAME", "AGENT_REPLAY_EVALS_RADIUS_KEY")},
+                    billing="prepaid",
+                    extra=["--agent-env", "RADIUS_API_KEY=${RADIUS_API_KEY}"])
+# The third cell of the L (#110): the same Sonnet model as the Claude
+# Code pair, inside Pi. Pi's anthropic provider is the pinnable route
+# (model id in Pi's shipped catalog, api.anthropic.com); the Radius
+# catalog is dynamic and account-overlaid, so a Radius Sonnet id could
+# not be pinned or declared honestly from public evidence. Anthropic
+# API billing is prepaid per token, so this pair is guarded like the
+# Radius pair — and it needs an Anthropic API key in the vault, which
+# the Claude subscription token and the Radius key do not substitute.
+PI_SONNET = Agent("pi+claude-sonnet-5-6", "pi", "anthropic/claude-sonnet-5-6",
+                  "1.12.0", ["api.anthropic.com"],
+                  {"ANTHROPIC_API_KEY": os.environ.get("ORL_ANTHROPIC_VAULT_NAME", "AGENT_REPLAY_EVALS_ANTHROPIC_KEY")},
+                  billing="prepaid",
+                  extra=["--agent-env", "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}"])
+PI = PI_DEEPSEEK  # the original Pi pair, kept for existing imports
+AGENTS = [CLAUDE, PI_DEEPSEEK, PI_SONNET]
 
 
 def classify(run: Run) -> Literal["pass", "fail", "infra"]:
@@ -87,13 +145,14 @@ class GuardDecision:
 
 
 def guards_apply(agents: list[Agent], attempts: int, phase: str) -> bool:
-    """The guards assume exactly 2 agents x 3 scored attempts, calibrate phase.
+    """The guards assume 2 or 3 pairs x 3 scored attempts, calibrate phase.
 
-    Any other shape (a single-agent subset, --attempts other than 3, the
-    pilot phase) runs fixed attempts and reports per-agent counts only.
+    Any other shape (a single-pair subset, --attempts other than 3, the
+    pilot phase) runs fixed attempts and reports per-pair counts only.
     """
     return phase == "calibrate" and attempts == GUARD_ATTEMPTS \
-        and len(agents) == GUARD_AGENTS and len({a.name for a in agents}) == GUARD_AGENTS
+        and len(agents) in GUARD_PAIR_COUNTS \
+        and len({a.key for a in agents}) == len(agents)
 
 
 def _split(per_agent: Mapping[str, tuple[int, int]]) -> bool:
@@ -105,13 +164,16 @@ def _split(per_agent: Mapping[str, tuple[int, int]]) -> bool:
 def guard_decision(per_agent: Mapping[str, tuple[int, int]]) -> GuardDecision | None:
     """The guard stop for per-agent (passed, scored) counts, or None.
 
-    Exactly one stop point exists: the 2+2 prefix. Below the floor
-    (either agent under 2 scored, however mixed) nothing is decided;
-    past it (either agent over 2, e.g. a resumed 3+1 or 3+2) the point
-    has passed and the task runs to the full 6 — there is no stop at 5.
-    Infra attempts are never in these counts: scored means pass or fail.
+    Exactly one stop point exists: the floor prefix (2+2 for two
+    pairs, 2+2+2 for three). Below the floor (any pair under 2
+    scored, however mixed) nothing is decided; past it (any pair over
+    2, e.g. a resumed 3+1 or 3+2+2) the point has passed and the task
+    runs to the full attempts — there is no later stop. Infra
+    attempts are never in these counts: scored means pass or fail.
+    The band is pooled across pairs, with per-pair counts reported
+    alongside (docs/METHODOLOGY.md section 5).
     """
-    if len(per_agent) != GUARD_AGENTS:
+    if len(per_agent) not in GUARD_PAIR_COUNTS:
         return None
     if any(not 0 <= passed <= scored for passed, scored in per_agent.values()):
         raise ValueError(f"passed must be within scored: {dict(per_agent)}")
@@ -121,7 +183,7 @@ def guard_decision(per_agent: Mapping[str, tuple[int, int]]) -> GuardDecision | 
     if passed == 0:
         # Only a candidate until the human Same-Wall Check concludes.
         return GuardDecision("hard-candidate-threshold", "out-of-band-hard-candidate", False)
-    if passed == GUARD_AGENTS * GUARD_FLOOR:
+    if passed == len(per_agent) * GUARD_FLOOR:
         return GuardDecision("too-easy-threshold", "too-easy-for-this-pair", False)
     return GuardDecision("decided-in-band", "in-band", _split(per_agent))
 
@@ -151,23 +213,24 @@ class AdaptiveSimulation:
 def simulate_adaptive(sequences: Iterable[Mapping[str, Sequence[str]]]) -> AdaptiveSimulation:
     """Dry-run the guards over synthetic scored sequences; spends nothing.
 
-    Each task maps the 2 agents to their 3 scored outcomes ("pass" /
-    "fail"; infra never counts and is rejected here rather than silently
-    dropped). Attempts are interleaved A, B, A, B and the guard is
-    evaluated after each scored attempt, exactly as a live adaptive
-    round schedules them, so the saving reported is the mechanism's.
+    Each task maps its 2 or 3 pairs to their 3 scored outcomes
+    ("pass" / "fail"; infra never counts and is rejected here rather
+    than silently dropped). Attempts are interleaved round-robin and
+    the guard is evaluated after each scored attempt, exactly as a
+    live adaptive round schedules them, so the saving reported is the
+    mechanism's.
     """
     tasks = fixed = adaptive = 0
     reasons: dict[str, int] = {}
     for sequence in sequences:
-        if len(sequence) != GUARD_AGENTS or any(len(outcomes) != GUARD_ATTEMPTS
-                                                 for outcomes in sequence.values()):
-            raise ValueError("each task needs exactly 2 agents x 3 scored outcomes")
+        if len(sequence) not in GUARD_PAIR_COUNTS or any(
+                len(outcomes) != GUARD_ATTEMPTS for outcomes in sequence.values()):
+            raise ValueError("each task needs 2 or 3 pairs x 3 scored outcomes")
         if any(outcome not in ("pass", "fail") for outcomes in sequence.values()
                for outcome in outcomes):
             raise ValueError('outcomes must be "pass" or "fail"; infra attempts never count')
         tasks += 1
-        fixed += GUARD_AGENTS * GUARD_ATTEMPTS
+        fixed += len(sequence) * GUARD_ATTEMPTS
         counts = {agent: (0, 0) for agent in sequence}
         decision = None
         for index in range(GUARD_FLOOR):
@@ -176,20 +239,41 @@ def simulate_adaptive(sequences: Iterable[Mapping[str, Sequence[str]]]) -> Adapt
                 counts[agent] = (passed + (outcomes[index] == "pass"), scored + 1)
                 adaptive += 1
                 decision = guard_decision(counts)
-        # At the 2+2 prefix every outcome stops: mixed, 4/4 or 0/4.
+        # At the floor prefix every outcome stops: mixed, all-pass,
+        # or all-fail.
         assert decision is not None
         reasons[decision.reason] = reasons.get(decision.reason, 0) + 1
     return AdaptiveSimulation(tasks, fixed, adaptive, fixed - adaptive, reasons)
 
 
+def is_prepaid(run: Run) -> bool:
+    """Whether a saved run's cost was real per-run money.
+
+    Decided by the pair that ran it (its declared billing), not by
+    the model string alone: Pi + Sonnet reports an ``anthropic/``
+    model like the subscription pair, but Anthropic API billing
+    charges per token. A run matching no configured pair (a fork's
+    pair, or evidence from before a pair was renamed) falls back to
+    the route: ``radius/`` models are prepaid, and so is Pi on the
+    Anthropic API; anything else reports a nominal subscription cost.
+    """
+    for agent in AGENTS:
+        if agent.matches(run):
+            return agent.billing == "prepaid"
+    model = run.model or ""
+    return model.startswith("radius/") or \
+        (run.agent == "pi" and model.startswith("anthropic/"))
+
+
 def _charged(runs: list[Run]) -> list[float]:
-    """Radius charges per run. Claude Code reports a cost too, but a subscription pays for it."""
+    """Prepaid charges per run. A subscription pair reports a cost too, but a flat subscription pays for it."""
     costs = []
     for run in runs:
-        if not (run.model or "").startswith("radius/") or run.failure in NEVER_REACHED_THE_MODEL:
+        if not is_prepaid(run) or run.failure in NEVER_REACHED_THE_MODEL:
             continue
         if run.cost_usd is None:
-            raise Stop(f"{run.task}, {run.started_at}: a Radius run has no recorded cost")
+            raise Stop(f"{run.task}, {run.started_at}: a prepaid run "
+                       f"({run.agent} + {run.model}) has no recorded cost")
         costs.append(run.cost_usd)
     return costs
 
@@ -239,10 +323,33 @@ def _check_idle() -> None:
         raise Stop(f"the host has too little memory available: {memory / 1024 / 1024:.1f} GB")
 
 
+def _job_prefix(task: Path, agent: Agent, phase: str, digest: str) -> str:
+    """Bench job prefix naming the pair, in job-name characters only.
+
+    The pair key (``pi+claude-sonnet-5-6``) carries ``+`` and ``.``,
+    which bench job names refuse; sanitised, it still separates the
+    two Pi pairs' jobs, which the harness name alone never could.
+    """
+    tag = "".join(c if c.isalnum() else "-" for c in agent.key)
+    return f"{task.name}-{phase}-{tag}-{digest[:12]}-"
+
+
+def _pending_jobs(task: Path, agent: Agent, phase: str, digest: str) -> list[str]:
+    left = bench.jobs(_job_prefix(task, agent, phase, digest))
+    if not left and agent.key in ("claude-code+claude-sonnet-5-6",
+                                   "pi+deepseek-v4.1-flash"):
+        # A job started before pair keys existed (#110) is named by
+        # harness alone; for these two pairs that name was unambiguous
+        # (the only Pi pair then), so a cut round still collects it
+        # instead of paying for the attempt twice.
+        left = bench.jobs(f"{task.name}-{phase}-{agent.name}-{digest[:12]}-")
+    return left
+
+
 def _attempt(task: Path, agent: Agent, phase: str, number: int, known: list[Run]) -> Run:
     digest = evidence.task_digest(task)
-    prefix = f"{task.name}-{phase}-{agent.name}-{digest[:12]}-"
-    left = bench.jobs(prefix)  # started by a round that was cut before it could collect the result
+    prefix = _job_prefix(task, agent, phase, digest)
+    left = _pending_jobs(task, agent, phase, digest)  # started by a round that was cut before it could collect the result
     if not left:
         _check_idle()
         bench.push(evidence.REPO)  # each time: a task may be edited while the round runs, and the digest is of the local files
@@ -261,7 +368,8 @@ def _attempt(task: Path, agent: Agent, phase: str, number: int, known: list[Run]
             raise bench.BenchError(f"{job} left {len(runs)} trials:\n{Path(temp, 'output.log').read_text()[-3000:]}")
         run = replace(runs[0], attempt=number)
         # A round can be cut after saving the result and before discarding the job.
-        if not any((r.task, r.agent, r.started_at) == (run.task, run.agent, run.started_at) for r in known):
+        if not any((r.task, r.agent, r.model, r.started_at)
+                   == (run.task, run.agent, run.model, run.started_at) for r in known):
             evidence.save(run, trials[0], evidence.EVIDENCE)
             known.append(run)
     bench.discard(job)
@@ -280,24 +388,38 @@ def _attempt_once(task: Path, agent: Agent, phase: str, attempts: int, limit_usd
     interleaving agents does not reset the existing retry/stop rule.
     """
     digest = evidence.task_digest(task)
-    mine = [r for r in every if (r.task, r.phase, r.agent, r.task_digest) == (task.name, phase, agent.name, digest)]
+    mine = [r for r in every if (r.task, r.phase, r.task_digest)
+            == (task.name, phase, digest) and agent.matches(r)]
     done = sum(classify(r) != "infra" for r in mine)
     if done >= attempts:
         return None
-    if agent.model.startswith("radius/"):
+    if agent.billing == "prepaid":
+        # The guard covers every prepaid pair from one pool: before a
+        # prepaid attempt, recorded prepaid spend plus the largest
+        # single prepaid charge so far (either pair's — the next
+        # attempt's charge is unknown, so the bound is conservative)
+        # must stay within the limit.
         costs = _charged(every)
         if sum(costs) + max(costs, default=0) > limit_usd:
             raise Stop(f"one more run could cross the limit of US$ {limit_usd}: {sum(costs):.2f} spent")
     run = _attempt(task, agent, phase, len(mine) + 1, every)
+    if not agent.matches(run):
+        # The attempt is saved, but it does not count toward this
+        # pair, so counting would loop spending attempts forever.
+        # Harbor recording a different agent/model than configured is
+        # a configuration break to fix, not a result to retry.
+        raise Stop(f"{agent.key}: Harbor recorded {run.agent} + {run.model}, "
+                   f"not the configured pair; stopping instead of "
+                   f"re-spending attempts that never count")
     result = classify(run)
-    print(f"{task.name:28} {agent.name:12} {done + 1}/{attempts} {result:5} {run.failure or ''} US$ {run.cost_usd}", flush=True)
+    print(f"{task.name:28} {agent.key:28} {done + 1}/{attempts} {result:5} {run.failure or ''} US$ {run.cost_usd}", flush=True)
     spent([run])  # stops here when the cost is missing
     if run.failure == "ApiUsageLimitError":
-        raise Stop(f"{agent.name}: the quota is over, start again when it renews")
-    key = (task.name, agent.name)
+        raise Stop(f"{agent.key}: the quota is over, start again when it renews")
+    key = (task.name, agent.key)
     infra[key] = infra.get(key, 0) + (result == "infra")
     if infra[key] > INFRA_REPEATS:
-        raise Stop(f"{task.name}, {agent.name}: {infra[key]} infrastructure failures, the last one {run.failure}")
+        raise Stop(f"{task.name}, {agent.key}: {infra[key]} infrastructure failures, the last one {run.failure}")
     return result
 
 
@@ -310,19 +432,20 @@ def _measure(task: Path, agent: Agent, phase: str, attempts: int, limit_usd: flo
 
 def _counts(task: Path, agents: list[Agent], phase: str, digest: str,
             every: list[Run]) -> dict[str, tuple[int, int]]:
-    """Per-agent (passed, scored) on this digest; infra never counts."""
+    """Per-pair (passed, scored) on this digest, keyed by pair key; infra never counts."""
     counts = {}
     for agent in agents:
         results = [classify(r) for r in every
-                   if (r.task, r.phase, r.agent, r.task_digest) == (task.name, phase, agent.name, digest)]
-        counts[agent.name] = (results.count("pass"), len(results) - results.count("infra"))
+                   if (r.task, r.phase, r.task_digest) == (task.name, phase, digest)
+                   and agent.matches(r)]
+        counts[agent.key] = (results.count("pass"), len(results) - results.count("infra"))
     return counts
 
 
 def _record_stop(task: Path, phase: str, digest: str, decision: GuardDecision,
                  counts: dict[str, tuple[int, int]], stops: list[CalibrationStop]) -> CalibrationStop:
     scored = sum(s for _, s in counts.values())
-    planned = GUARD_AGENTS * GUARD_ATTEMPTS
+    planned = len(counts) * GUARD_ATTEMPTS
     stop = evidence.save_stop(CalibrationStop(
         task=task.name, phase=phase, task_digest=digest,
         reason=decision.reason, classification=decision.classification, split=decision.split,
@@ -345,27 +468,34 @@ def _record_stop(task: Path, phase: str, digest: str, decision: GuardDecision,
 
 def _measure_adaptive(task: Path, agents: list[Agent], phase: str, limit_usd: float,
                       every: list[Run], stops: list[CalibrationStop]) -> None:
-    """Interleave A, B, A, B to the 2+2 guard point; stop there, or run full.
+    """Interleave pairs round-robin to the floor guard point; stop, or run full.
 
     The guard is evaluated before the next attempt is spent, which is
-    after each scored attempt and also on resume at exactly 2+2 (a round
-    cut after the fourth attempt still stops instead of spending a
-    fifth). Evidence already past 2+2 — a resumed 3+1, 3+2, … — runs to
-    the full 6 with no stop at 5, as the guards define. A recorded stop
-    for this digest is never re-run; a changed digest has no record and
-    restarts cleanly. Running with adaptive off afterwards is the way to
-    spend the remaining attempts deliberately (e.g. a Same-Wall Check
-    that came back unresolved).
+    after each scored attempt and also on resume at exactly the floor
+    prefix (a round cut after the last floor attempt still stops
+    instead of spending one more). Evidence already past the floor —
+    a resumed 3+1, 3+2, 3+2+2, … — runs to the full attempts with no
+    later stop, as the guards define. A recorded stop for this digest
+    is never re-run; a changed digest has no record and restarts
+    cleanly. Running with adaptive off afterwards is the way to spend
+    the remaining attempts deliberately (e.g. a Same-Wall Check that
+    came back unresolved).
     """
     infra: dict[tuple[str, str], int] = {}
     while True:
         digest = evidence.task_digest(task)
         counts = _counts(task, agents, phase, digest, every)
-        # A stop is this pair's decision on this digest: another pair's
-        # record (a fork that changed the agents) never stands in for it.
+        # A stop is this set of pairs' decision on this digest:
+        # another set's record (a fork that changed the pairs) never
+        # stands in for it. Records written before pair keys existed
+        # (#110) name pairs by harness; they match only when harness
+        # names are unambiguous in this set, which a three-pair round
+        # (two Pi pairs) never is.
         recorded = next((s for s in stops if (s.task, s.phase, s.task_digest)
                          == (task.name, phase, digest)
-                         and set(s.per_agent) == {a.name for a in agents}), None)
+                         and (set(s.per_agent) == {a.key for a in agents}
+                              or (len({a.name for a in agents}) == len(agents)
+                                  and set(s.per_agent) == {a.name for a in agents}))), None)
         if all(scored >= GUARD_ATTEMPTS for _, scored in counts.values()):
             if recorded is None:
                 _record_stop(task, phase, digest, _full_decision(counts), counts, stops)
@@ -374,21 +504,21 @@ def _measure_adaptive(task: Path, agents: list[Agent], phase: str, limit_usd: fl
             return  # stopped earlier on this digest; resume does not re-run it
         # An attempt already started on the bench (a round cut before
         # collecting it) is collected first, whichever agent it belongs
-        # to: stopping at 2+2 must not abandon a paid attempt or leave
+        # to: stopping at the floor must not abandon a paid attempt or leave
         # its job on the bench. Collecting it may move the counts past
         # the guard point, and then the task runs full, as defined.
-        pending = next((a for a in agents if counts[a.name][1] < GUARD_ATTEMPTS
-                        and bench.jobs(f"{task.name}-{phase}-{a.name}-{digest[:12]}-")), None)
+        pending = next((a for a in agents if counts[a.key][1] < GUARD_ATTEMPTS
+                        and _pending_jobs(task, a, phase, digest)), None)
         if pending is not None:
             _attempt_once(task, pending, phase, GUARD_ATTEMPTS, limit_usd, every, infra)
             continue
         if decision := guard_decision(counts):
             _record_stop(task, phase, digest, decision, counts, stops)
             return
-        # Fewest scored first (ties in agent order) is A, B, A, B from a
-        # fresh task, retries the same agent after an infra attempt
-        # (counts unchanged), and fills the short agent past the point.
-        agent = min(agents, key=lambda a: counts[a.name][1])
+        # Fewest scored first (ties in pair order) is round-robin from
+        # a fresh task, retries the same pair after an infra attempt
+        # (counts unchanged), and fills the short pair past the point.
+        agent = min(agents, key=lambda a: counts[a.key][1])
         _attempt_once(task, agent, phase, GUARD_ATTEMPTS, limit_usd, every, infra)
 
 
@@ -422,8 +552,8 @@ def _run_round(tasks: list[Path], attempts: int, limit_usd: float = LIMIT_USD, *
             _measure_adaptive(task, agents, phase, limit_usd, every, stops)
         return
     if adaptive:
-        print("adaptive stopping is off for this shape: the guards need exactly "
-              "2 agents x 3 attempts in the calibrate phase "
+        print("adaptive stopping is off for this shape: the guards need "
+              "2 or 3 pairs x 3 attempts in the calibrate phase "
               "(docs/METHODOLOGY.md section 5); running fixed attempts", flush=True)
     for task in tasks:
         for agent in agents:
@@ -447,7 +577,12 @@ def main() -> None:
     parser.add_argument("tasks", nargs="+")
     parser.add_argument("--attempts", type=int, default=3)
     parser.add_argument("--phase", choices=["pilot", "calibrate"], default="calibrate")
-    parser.add_argument("--agent", choices=[a.name for a in AGENTS], action="append")
+    parser.add_argument("--agent", action="append", metavar="PAIR",
+                        help="run only this pair (repeatable): one of "
+                             + ", ".join(a.key for a in AGENTS)
+                             + ". A harness name alone works only when it "
+                               "names one pair; 'pi' is ambiguous now that "
+                               "two pairs run Pi.")
     parser.add_argument("--prewarm", action="store_true",
                         help="build/warm every task image before the first attempt, "
                              "reported as setup, not attempt time (see orl prewarm)")
@@ -455,14 +590,24 @@ def main() -> None:
                         help="image builds sharing the bench at once with --prewarm "
                              "(default 2, or ORL_PREWARM_PARALLEL)")
     parser.add_argument("--adaptive", action=argparse.BooleanOptionalAction, default=None,
-                        help="stop a task at the 2+2 guard point once its band is decided "
-                             "(2 agents x 3 attempts, calibrate phase only; "
+                        help="stop a task at the floor guard point (2 scored "
+                             "attempts per pair) once its band is decided "
+                             "(2 or 3 pairs x 3 attempts, calibrate phase only; "
                              "docs/METHODOLOGY.md section 5). "
                              "Or set ORL_CALIBRATE_ADAPTIVE=1. Default off.")
     args = parser.parse_args()
     if args.prewarm_parallel is not None and not args.prewarm:
         parser.error("--prewarm-parallel needs --prewarm")
-    chosen = [a for a in AGENTS if not args.agent or a.name in args.agent]
+    chosen = AGENTS
+    if args.agent:
+        chosen = []
+        for wanted in args.agent:
+            matches = [a for a in AGENTS if wanted in (a.key, a.name)]
+            if len(matches) != 1:
+                parser.error(f"--agent {wanted!r} does not name one pair; "
+                             f"use a pair key: {', '.join(a.key for a in AGENTS)}")
+            if matches[0] not in chosen:
+                chosen.append(matches[0])
     try:
         run([evidence.REPO / "tasks" / t for t in args.tasks], args.attempts, phase=args.phase, agents=chosen,
             adaptive=_adaptive(args.adaptive),

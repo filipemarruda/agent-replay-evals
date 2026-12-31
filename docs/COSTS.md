@@ -308,11 +308,21 @@ The spend guard's semantics are in the code
 (`pipeline/orl/calibrate.py`, `LIMIT_USD = 5.0`) and summarized in
 [results](RESULTS.md):
 
-- The guard covers **only the prepaid-quota agent**. The subscription
-  agent reports a cost too, but a subscription pays for it, so it is
-  not charged against the guard — its marginal dollar cost is the
-  flat subscription, and its real cost is quota/time, **not
-  measured** here beyond the nominal figure above.
+- The guard covers **every prepaid pair, from one pool** — in batch
+  2 that was the Radius pair alone; since #110 the Pi + Sonnet pair
+  (Anthropic API billing, prepaid per token) is guarded from the
+  same pool, and the largest-previous-charge bound takes the
+  largest charge from either prepaid pair. The subscription pair
+  reports a cost too, but a subscription pays for it, so it is not
+  charged against the guard — its marginal dollar cost is the flat
+  subscription, and its real cost is quota/time, **not measured**
+  here beyond the nominal figure above. The Pi + Sonnet pair's
+  per-attempt charge is likewise **not measured** until its pilot
+  runs; the arithmetic below is batch 2's Radius rate and does not
+  transfer to it. A three-pair batch plans 36 prepaid attempts (two
+  prepaid pairs × 18), 24 with adaptive stopping at the floor, so
+  the same US$5 pool covers proportionally less of a batch than the
+  table below suggests for batch 2's shape.
 - The guard is **cumulative over all recorded evidence**, not per
   task or per batch: before starting each prepaid run, if recorded
   spend plus the largest previous charged run would cross US$5, it

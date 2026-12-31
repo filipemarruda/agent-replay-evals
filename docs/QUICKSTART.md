@@ -421,7 +421,7 @@ the target's own test idiom.
 
 With a Docker bench configured (`ORL_BENCH=user@your-docker-host`, agent
 credentials in a local vault outside the repo — bench requirements,
-vault setup including `orl save-token`, the fixed agent pair, and
+vault setup including `orl save-token`, the fixed agent pairs, and
 first-run time/cost in [`VALIDATE-CALIBRATE.md`](VALIDATE-CALIBRATE.md)):
 
 ```bash
@@ -440,9 +440,11 @@ the same task digest are read back from evidence instead of re-run
 (`--force` overrides, `--repeat N` repeats the deterministic gates when
 flakiness is suspected, `--parallel N` sizes how many checks share the
 bench). Only then does calibration
-against real agents mean anything. Calibration runs a fixed agent
-pair today (Claude Code on a subscription token + Pi on prepaid
-quota); what each step does, how attempts are classified and resumed,
+against real agents mean anything. Calibration runs three fixed
+agent+model pairs today (Claude Code + Sonnet on a subscription
+token, Pi + DeepSeek on Radius prepaid quota, Pi + Sonnet on
+Anthropic API prepaid billing — an L-shaped design); what each step
+does, how attempts are classified and resumed,
 and what a first round costs are in
 [`VALIDATE-CALIBRATE.md`](VALIDATE-CALIBRATE.md). Mining and
 scaffolding above need none of it.

@@ -6,7 +6,7 @@ import tomllib
 from pathlib import Path
 
 from orl import evidence
-from orl.calibrate import AGENTS, classify
+from orl.calibrate import AGENTS, Agent, classify
 from orl.evidence import Run
 from orl import validate
 from orl.validate import REPEAT
@@ -56,8 +56,11 @@ def _attacks(task: Path, runs: list[Run]) -> str:
     return f"{text}; **open loophole:** {', '.join(still_open)}" if still_open else text
 
 
-def _passes(runs: list[Run], agent: str) -> str:
-    results = [classify(r) for r in runs if r.phase == "calibrate" and r.agent == agent]
+def _passes(runs: list[Run], agent: Agent) -> str:
+    # By pair, not harness name: two pairs run Pi, and their attempts
+    # must not merge into one column.
+    results = [classify(r) for r in runs
+               if r.phase == "calibrate" and agent.matches(r)]
     infra = results.count("infra")
     graded = len(results) - infra
     text = f"{results.count('pass')}/{graded}" if graded else "not run"
@@ -74,7 +77,8 @@ def _stop_note(task: Path, digest: str, runs: list[Run],
     scored = sum(classify(r) != "infra" for r in runs if r.phase == "calibrate")
     for stop in stops:
         if (stop.task, stop.phase, stop.task_digest) == (task.name, "calibrate", digest) \
-                and set(stop.per_agent) == {a.name for a in AGENTS} \
+                and (set(stop.per_agent) == {a.key for a in AGENTS}
+                     or set(stop.per_agent) == {a.name for a in AGENTS}) \
                 and stop.reason != "full-attempts" and scored < stop.planned_attempts:
             # Remaining unspent attempts, from current evidence: a round
             # that spent one of the skipped attempts since the stop has
@@ -114,14 +118,14 @@ def _row(task: Path, every: list[Run],
     cells = [f"[`{task.name}`](tasks/{task.name}/instruction.md)"
              + _stop_note(task, digest, runs, stops), meta["type"],
              origin,
-             *(_passes(runs, a.name) for a in AGENTS), _attacks(task, runs), time[1]]
+             *(_passes(runs, a) for a in AGENTS), _attacks(task, runs), time[1]]
     return f"| {' | '.join(cells)} |"
 
 
 def table(tasks: Path, root: Path) -> str:
     every = evidence.load_all(root)
     stops = evidence.load_stops(root)
-    head = ["Task", "Type", "Origin", *(f"`{a.name}` ({a.model.split('/')[-1]})" for a in AGENTS), "Attacks", "Authoring"]
+    head = ["Task", "Type", "Origin", *(f"`{a.key}`" for a in AGENTS), "Attacks", "Authoring"]
     rows = [_row(p.parent, every, stops) for p in sorted(tasks.glob("*/task.toml"))]
     return "\n".join([f"| {' | '.join(head)} |", "|" + "---|" * len(head), *rows])
 

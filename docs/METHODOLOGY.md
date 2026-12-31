@@ -44,6 +44,7 @@ The instruction is the most delicate part: it has to contain every requirement t
 
 No task measures an agent before proving it measures something. `orl.validate` runs:
 
+0. **The coupling gate** (local, before any bench run): the hidden tests must not reference a symbol that only the golden patch introduces and the instruction does not declare. Such a task measures whether the agent guesses the golden patch's internal names, not whether it fixes the bug — the batch-2 Same-Wall Check quarantined tasks for exactly this, after calibration had already spent attempts on them. The gate is lexical (definition-shaped lines in the golden patch vs references in the suites and probe/structure scripts, with the parent side approximated from the patch hunks), so it cannot see re-exported or dynamically accessed names or behaviour-only coupling; a name the parent provides outside the hunks is allowlisted in `coupling-allowlist.json` with a recorded reason, and stale allowlist entries fail. An `alternative/` that applies the golden patch is refused for the same reason: it is not a second solution. The Same-Wall Check below remains the human backstop for everything lexical analysis cannot see.
 1. **Do nothing**, 3 times → score 0 every time. If it scores 1, the verifier is broken.
 2. **The original solution**, 3 times → score 1 every time. If it fails, the task is impossible or flaky.
 3. **A second correct solution**, written a different way → score 1. Proves the verifier accepts the behavior, not the exact patch.

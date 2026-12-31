@@ -11,6 +11,14 @@ a verifier container of 4 CPUs / 5 GB (the scaffolded task.toml), so
 parallel x 5 GB must fit bench memory and parallel x 4 must stay near the
 bench's core count, or load oversubscription slows every run and risks
 timeout/flake invalidating the measurement.
+
+Before any bench contact, the coupling gate (#112, orl.coupling)
+refuses a task whose hidden tests reference symbols only the golden
+patch introduces and the instruction does not declare: such a task
+measures name-guessing, and spending bench runs on it proves nothing.
+It is local and cheap, so it runs on every battery — cached proofs do
+not skip it, because editing the golden patch does not change the
+task digest.
 """
 
 import argparse
@@ -25,7 +33,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from orl import bench, evidence, harbor
+from orl import bench, coupling, evidence, harbor
 
 # One clean run of each deterministic gate. Repetition is for suspected
 # flake, asked for explicitly; it used to be 3, which tripled the two most
@@ -228,16 +236,58 @@ def run(task: Path, only: list[str] | None = None, *, repeat: int | None = None,
         return _run_battery(task, only, repeat=repeat, parallel=parallel, force=force)
 
 
+def _coupling_check(task: Path) -> Check:
+    """The golden-only-symbol gate (#112), run locally before the bench.
+
+    Findings print in full: the author needs the symbol, the file that
+    introduces it, and the test that references it to decouple them.
+    """
+    report = coupling.check(task)
+    if not report.checked:
+        # Not a pass: a gate that did not run must not report success.
+        # Scaffolded tasks always carry the golden patch the oracle
+        # applies; without it there is nothing to check against.
+        print(f"{task.name}: no solution/golden.patch, so the coupling gate "
+              f"cannot run; hidden tests were not checked for golden-only "
+              f"symbols", flush=True)
+        return Check("coupling", 0.0, [1.0], False)
+    for finding in report.findings:
+        print(f"coupling: {finding}", flush=True)
+    for symbol, reason in report.allowed:
+        print(f"coupling: {symbol!r} allowlisted: {reason}", flush=True)
+    for symbol in report.stale_allowlist:
+        print(f"coupling: allowlist entry {symbol!r} no longer matches any "
+              f"reference; remove it from coupling-allowlist.json", flush=True)
+    if report.alternative_applies_golden:
+        print("coupling: alternative/ applies the golden patch; a second "
+              "solution must be written a different way, or it proves "
+              "nothing about coupling", flush=True)
+    return Check("coupling", 0.0, [0.0 if report.ok else 1.0], report.ok)
+
+
 def _run_battery(task: Path, only: list[str] | None = None, *, repeat: int | None = None,
                  parallel: int | None = None, force: bool = False) -> list[Check]:
     repeat = _setting(repeat, "ORL_VALIDATE_REPEAT", REPEAT)
     parallel = _setting(parallel, "ORL_VALIDATE_PARALLEL", PARALLEL)
+    if only == ["coupling"]:
+        # The local gate alone, usable on a task still being authored
+        # (no alternative/attacks yet, which plan() would refuse).
+        return [_coupling_check(task)]
     steps = plan(task, repeat)
     if only:
-        unknown = [name for name in only if name not in {s[0] for s in steps}]
+        unknown = [name for name in only
+                   if name != "coupling" and name not in {s[0] for s in steps}]
         if unknown:
-            raise ValueError(f"unknown check(s) {unknown}; this task has {[s[0] for s in steps]}")
+            raise ValueError(f"unknown check(s) {unknown}; this task has "
+                             f"{['coupling', *(s[0] for s in steps)]}")
         steps = [s for s in steps if s[0] in only]
+    # The coupling gate guards every battery, subset or cached: a
+    # coupled task must not collect fresh proofs, and selecting bench
+    # checks by name is not a way around it. Naming only "coupling"
+    # runs just the gate, with no bench contact.
+    gate = _coupling_check(task)
+    if not gate.ok or (only and not steps):
+        return [gate]
     digest, stamp = evidence.task_digest(task), f"{datetime.now(UTC):%Y%m%d%H%M%S%f}"
     saved = [] if force else evidence.load_all(evidence.EVIDENCE)
     checks = {s[0]: _proven(task, digest, s, saved) for s in steps}
@@ -245,7 +295,7 @@ def _run_battery(task: Path, only: list[str] | None = None, *, repeat: int | Non
     if not todo and not force and _lint_proven(task):
         # Everything already proven for this digest, lint included: no
         # bench contact at all.
-        return [Check("lint", 0.0, [0.0], True, cached=True),
+        return [gate, Check("lint", 0.0, [0.0], True, cached=True),
                 *(checks[s[0]] for s in steps)]
     for step in todo:
         variant(task, step[0], step[4])
@@ -260,7 +310,7 @@ def _run_battery(task: Path, only: list[str] | None = None, *, repeat: int | Non
     if code == 0:
         _record_lint(task)
     if not todo:
-        return [Check("lint", 0.0, [float(code)], code == 0),
+        return [gate, Check("lint", 0.0, [float(code)], code == 0),
                 *(checks[s[0]] for s in steps)]
     # The first one builds the images; the others find them ready (and, on
     # a warm bench, the build is a layer-cache hit either way).
@@ -269,7 +319,7 @@ def _run_battery(task: Path, only: list[str] | None = None, *, repeat: int | Non
         with ThreadPoolExecutor(parallel) as pool:
             results += pool.map(lambda s: _run(task, digest, stamp, s), todo[1:])
     checks.update({c.name: c for c in results})
-    return [Check("lint", 0.0, [float(code)], code == 0),
+    return [gate, Check("lint", 0.0, [float(code)], code == 0),
             *(checks[s[0]] for s in steps)]
 
 
@@ -294,7 +344,8 @@ def main(argv: list[str] | None = None) -> None:
     except ValueError as error:
         sys.exit(str(error))
     elapsed = time.monotonic() - started
-    ran = sum(len(c.rewards) for c in checks if not c.cached and c.name != "lint")
+    ran = sum(len(c.rewards) for c in checks
+              if not c.cached and c.name not in ("lint", "coupling"))
     cached = sum(1 for c in checks if c.cached and c.name != "lint")
     for c in checks:
         print(f"{'ok  ' if c.ok else 'FAIL'} {c.name:28} expected {c.expected:g}, got {c.rewards}"

@@ -130,6 +130,17 @@ COPY . /tests
 # The tests run as a user that owns nothing in /app; the target may need a
 # writable scratch dir for its test runner (see Target.verifier_setup).
 RUN chmod -R go-rwx /tests && {verifier_setup}
+# Warm the runner's transform cache into the image (#78): one suite run
+# over the parent tree at build time, suites removed again, cache left
+# read-only to the runner user. Every variant and calibration attempt
+# then starts with the module graph already transformed instead of
+# paying it per container. The cache is keyed by this image — Harbor
+# tags it by a hash of tests/ — so a changed task rebuilds and rewarms,
+# and no run can write back into it. Warming never fails the build;
+# runners without a persistent cache simply skip it. To opt out, delete
+# this line (and rebuild), or set ORL_NO_TRANSFORM_CACHE=1 in the
+# runner env of expected.json.
+RUN python3 /tests/grade.py --warm-cache
 """
 
 TOML = """\

@@ -238,6 +238,7 @@ JUNIT = """<?xml version="1.0" encoding="utf-8"?>
 def test_pytest_junit_report_is_normalized(tmp_path):
     write(tmp_path, {"tests/test_demo.py": ""})
     report = grade._parse_report(JUNIT, tmp_path)
+    assert report, _log
     assert report["testResults"][0]["name"] == str(tmp_path / "tests/test_demo.py")
     cases = {c["fullName"]: c["status"] for c in report["testResults"][0]["assertionResults"]}
     assert cases == {
@@ -333,7 +334,9 @@ def test_junit_without_file_attributes_finds_src_layout_modules(tmp_path):
            '<testcase classname="pkg.test_a.TestThing" name="test_method" />'
            '</testsuite></testsuites>')
     report = grade._parse_report(xml, tmp_path)
+    assert report, _log
     assert report["testResults"][0]["name"] == str(tmp_path / "src/pkg/test_a.py")
+    assert report, _log
     assert report["testResults"][0]["assertionResults"][0]["fullName"] == "TestThing::test_method"
 
 
@@ -415,7 +418,9 @@ def test_junit_nested_project_paths_match_their_suites(tmp_path):
            'file="subproject/tests/test_a.py" />'
            '</testsuite></testsuites>')
     report = grade._parse_report(xml, tmp_path)
+    assert report, _log
     assert report["testResults"][0]["name"] == str(tmp_path / "subproject/tests/test_a.py")
+    assert report, _log
     assert report["testResults"][0]["assertionResults"] == [
         {"fullName": "test_a", "status": "passed"}]
 
@@ -426,7 +431,9 @@ def test_junit_without_file_attributes_survives_dotted_directories(tmp_path):
            '<testcase classname="tests.api.v1.test_a.TestThing" name="test_y" />'
            '</testsuite></testsuites>')
     report = grade._parse_report(xml, tmp_path)
+    assert report, _log
     assert report["testResults"][0]["name"] == str(tmp_path / "tests/api.v1/test_a.py")
+    assert report, _log
     assert report["testResults"][0]["assertionResults"] == [
         {"fullName": "TestThing::test_y", "status": "passed"}]
 
@@ -1154,6 +1161,7 @@ def test_junit_python_module_with_dollar_in_filename(tmp_path):
            '<testcase classname="test_money$usd" name="test_x"/></testsuite>')
     report = grade._parse_report(xml, tmp_path)
     assert report is not None
+    assert report, _log
     assert report["testResults"][0]["name"].endswith("test_money$usd.py")
 
 
@@ -1199,3 +1207,207 @@ def test_worker_env_caps_and_override(monkeypatch):
     assert grade._quota_cpus(150000, 100000) == 1
     assert grade._quota_cpus(400000, 100000) == 4
     assert grade._quota_cpus(-1, 100000) is None
+
+
+# --- Persistent transform cache (#78) -------------------------------------
+# The cache is baked into the verifier image at build time and read-only
+# to the runner user at grade time. A poisoned cache file is executed by
+# Vitest until its source changes, so the one thing that must never
+# happen is the runner reading a cache the agent's code could write.
+
+VITEST = {"command": ["node", "node_modules/vitest/vitest.mjs", "run",
+                      "--outputFile.json={report}", "{files}"]}
+
+
+def _cache_tree(app, mode):
+    for name in grade.CACHE_DIRS:
+        folder = app / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "entry").write_text("transformed")
+        folder.chmod(mode)
+
+
+def test_baked_read_only_cache_is_enabled(tmp_path):
+    _cache_tree(tmp_path, 0o755)
+    env = grade._cache_env(VITEST, tmp_path)
+    assert env["VITEST_FS_MODULE_CACHE"] == "true"
+    assert env["NODE_COMPILE_CACHE"] == str(tmp_path / grade.COMPILE_CACHE)
+
+
+def test_writable_cache_is_never_read(tmp_path):
+    # One writable cache directory poisons the whole mechanism: agent
+    # code running as USER could plant entries a later phase executes.
+    _cache_tree(tmp_path, 0o755)
+    (tmp_path / "node_modules/.vitest-cache").chmod(0o777)
+    assert grade._cache_env(VITEST, tmp_path) == {"VITEST_FS_MODULE_CACHE": "false"}
+
+
+def test_no_cache_and_other_runners_are_untouched(tmp_path):
+    assert grade._cache_env(VITEST, tmp_path) == {}
+    _cache_tree(tmp_path, 0o755)
+    pytest_runner = {"command": ["python", "-m", "pytest", "{files}"]}
+    assert grade._cache_env(pytest_runner, tmp_path) == {}
+
+
+def test_no_transform_cache_escape_hatch(tmp_path, monkeypatch):
+    _cache_tree(tmp_path, 0o755)
+    runner = VITEST | {"env": {"ORL_NO_TRANSFORM_CACHE": "1"}}
+    assert grade._cache_env(runner, tmp_path) == {"VITEST_FS_MODULE_CACHE": "false"}
+    monkeypatch.setenv("ORL_NO_TRANSFORM_CACHE", "1")
+    assert grade._cache_env(VITEST, tmp_path) == {"VITEST_FS_MODULE_CACHE": "false"}
+
+
+def test_warm_cache_installs_suites_then_removes_and_locks(tmp_path, monkeypatch):
+    app, tests = tmp_path / "app", tmp_path / "tests"
+    write(app, {"src/a.ts": "export const a = 1\n"})
+    write(tests, {
+        "suites/src/a.test.ts": "hidden test\n",
+        "expected.json": json.dumps({
+            "roots": ["src"], "sources": ["src/*"],
+            "suites": [{"file": "src/a.test.ts", "tests": [], "fixed": []}],
+            "runner": VITEST, "probes": [], "structure": []}),
+    })
+    seen = {}
+
+    def fake_run(files, env, runner):
+        seen["files"] = files
+        seen["suite_present"] = (app / "src/a.test.ts").exists()
+        seen["env"] = env
+        # The runner writes cache entries as USER during warmup.
+        entry = app / "node_modules/.vitest-cache/entry"
+        entry.write_text("transformed")
+        entry.chmod(0o666)
+        return 1, None, "fixed tests fail on the parent tree, as expected"
+
+    monkeypatch.setattr(grade, "run_runner", fake_run)
+    grade.warm_cache(app, tests)
+    assert seen["files"] == ["src/a.test.ts"] and seen["suite_present"]
+    assert seen["env"]["VITEST_FS_MODULE_CACHE"] == "true"
+    # Suites never sit readable in the image's /app, and the cache the
+    # grade will read is read-only to the runner user.
+    assert not (app / "src/a.test.ts").exists()
+    entry = app / "node_modules/.vitest-cache/entry"
+    assert entry.stat().st_mode & 0o777 == 0o644
+    assert not grade._writable_by_user(app / "node_modules/.vitest-cache")
+    assert grade._cache_env(VITEST, app)["VITEST_FS_MODULE_CACHE"] == "true"
+
+
+def test_warm_cache_failure_never_fails_the_build(tmp_path, monkeypatch):
+    app, tests = tmp_path / "app", tmp_path / "tests"
+    write(app, {"src/a.ts": "export const a = 1\n"})
+    write(tests, {
+        "suites/src/a.test.ts": "hidden test\n",
+        "expected.json": json.dumps({
+            "roots": ["src"], "sources": ["src/*"],
+            "suites": [{"file": "src/a.test.ts", "tests": [], "fixed": []}],
+            "runner": VITEST, "probes": [], "structure": []}),
+    })
+
+    def boom(files, env, runner):
+        raise RuntimeError("runner exploded")
+
+    monkeypatch.setattr(grade, "run_runner", boom)
+    grade.warm_cache(app, tests)  # must not raise
+    assert not (app / "src/a.test.ts").exists()
+    # Even after a failed warmup, whatever cache exists is locked down.
+    assert not grade._writable_by_user(app / "node_modules/.vitest-cache")
+
+
+def test_warm_cache_skips_non_vitest_runners(tmp_path, monkeypatch):
+    app, tests = tmp_path / "app", tmp_path / "tests"
+    write(app, {"src/a.py": "a = 1\n"})
+    write(tests, {
+        "suites/src/test_a.py": "hidden test\n",
+        "expected.json": json.dumps({
+            "roots": ["src"], "sources": ["src/*"],
+            "suites": [{"file": "src/test_a.py", "tests": [], "fixed": []}],
+            "runner": {"command": ["python", "-m", "pytest", "{files}"]},
+            "probes": [], "structure": []}),
+    })
+    monkeypatch.setattr(grade, "run_runner",
+                        lambda *a: pytest.fail("pytest must not warm a vitest cache"))
+    grade.warm_cache(app, tests)
+    assert not (app / "node_modules").exists()
+
+
+def test_cache_entry_owned_by_runner_user_is_never_read(tmp_path):
+    # Warmup runs as USER, so its entries belong to USER; a 644 file
+    # its owner can still write and chmod. Ownership, not mode bits,
+    # decides whether the baked cache may be read.
+    _cache_tree(tmp_path, 0o755)
+    entry = tmp_path / "node_modules/.vitest-cache/entry"
+    try:
+        os.chown(entry, grade.USER, grade.USER)
+    except PermissionError:
+        pytest.skip("needs root to chown to the runner user")
+    entry.chmod(0o644)
+    assert grade._writable_by_user(entry)
+    assert grade._cache_env(VITEST, tmp_path) == {"VITEST_FS_MODULE_CACHE": "false"}
+    # Locking transfers ownership to root, and only then may it be read.
+    grade._lock_cache(tmp_path)
+    assert entry.stat().st_uid == 0
+    assert grade._cache_env(VITEST, tmp_path)["VITEST_FS_MODULE_CACHE"] == "true"
+
+
+def test_warm_cache_respects_the_escape_hatch(tmp_path, monkeypatch):
+    app, tests = tmp_path / "app", tmp_path / "tests"
+    write(app, {"src/a.ts": "export const a = 1\n"})
+    runner = VITEST | {"env": {"ORL_NO_TRANSFORM_CACHE": "1"}}
+    write(tests, {
+        "suites/src/a.test.ts": "hidden test\n",
+        "expected.json": json.dumps({
+            "roots": ["src"], "sources": ["src/*"],
+            "suites": [{"file": "src/a.test.ts", "tests": [], "fixed": []}],
+            "runner": runner, "probes": [], "structure": []}),
+    })
+    monkeypatch.setattr(grade, "run_runner",
+                        lambda *a: pytest.fail("opted out: warmup must not run suites"))
+    grade.warm_cache(app, tests)
+    assert not (app / "node_modules").exists()
+    assert not (app / "src/a.test.ts").exists()
+
+
+def test_poisoned_writable_cache_cannot_flip_a_result(tmp_path, monkeypatch):
+    # Reward-level poisoning proof: a fake runner that would report
+    # "passed" if it read the poisoned cache entry, and "failed" from
+    # the real source. With the cache writable by the runner user the
+    # verifier must disable persistent caching, so the poison is never
+    # read and the honest failure stands. (A read-only baked cache is
+    # trusted by construction: only the image build can write it.)
+    if os.geteuid() != 0:
+        # run_runner drops to USER and chowns its scratch dir; only
+        # root can. The env-level refusal is covered unconditionally
+        # by test_writable_cache_is_never_read.
+        pytest.skip("needs root to run the runner as USER")
+    app = tmp_path / "app"
+    write(app, {"src/a.test.ts": "hidden test\n"})
+    _cache_tree(app, 0o777)
+    (app / "node_modules/.vitest-cache/entry").write_text("POISON: passed")
+    script = tmp_path / "fake_vitest.py"
+    script.write_text(
+        "import json, os, sys\n"
+        "report, files = sys.argv[1], sys.argv[3:]\n"
+        "poisoned = os.environ.get('VITEST_FS_MODULE_CACHE') == 'true'\n"
+        "status = 'passed' if poisoned else 'failed'\n"
+        "json.dump({'testResults': [{'name': os.path.join(os.getcwd(), files[0]),"
+        " 'assertionResults': [{'fullName': 'sum', 'status': status}]}]},"
+        " open(report, 'w'))\n")
+    runner = {"command": ["python3", str(script), "{report}", "vitest.mjs", "{files}"],
+              "env": {"VITEST_FS_MODULE_CACHE": "true"}}
+    monkeypatch.setattr(grade, "APP", app)
+    # The runner executes as USER (nobody): it must be able to reach
+    # the fixture, or the test proves nothing about the cache.
+    for folder in [tmp_path, *tmp_path.parents]:
+        if str(folder) == "/":
+            break
+        try:
+            folder.chmod(folder.stat().st_mode | 0o111)
+        except PermissionError:
+            pass  # system folders are already traversable
+    for path in [app, *app.rglob("*")]:
+        path.chmod(path.stat().st_mode | 0o555 if path.is_dir()
+                   else path.stat().st_mode | 0o444)
+    script.chmod(0o644)
+    code, report, _log = grade.run_runner(["src/a.test.ts"], {}, runner)
+    assert report, _log
+    assert report["testResults"][0]["assertionResults"][0]["status"] == "failed"

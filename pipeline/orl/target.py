@@ -298,7 +298,7 @@ ORCA = Target(
     base_image="node:24.24.0-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f",
     app_user="node",
     install_command="pnpm install --frozen-lockfile && pnpm store prune",
-    verifier_setup="install -d -m 1777 node_modules/.vite-temp",
+    verifier_setup="install -d -m 1777 node_modules/.vite-temp node_modules/.cache",
     runner=Runner(
         command=("node", "node_modules/vitest/vitest.mjs", "run",
                  "--config", "config/vitest.config.ts",

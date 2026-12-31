@@ -391,3 +391,16 @@ def test_editing_a_task_during_the_push_fails_the_preflight(monkeypatch, tmp_pat
     with pytest.raises(prewarm.PrewarmError, match="changed while prewarming"):
         prewarm.warm([task])
     assert fake.order == []  # no build ran against a stale plan
+
+
+def test_a_failed_mirror_is_a_clean_prewarm_failure(monkeypatch, tmp_path):
+    task = make_task(tmp_path)
+    fake = FakeBench(monkeypatch, tmp_path)
+
+    def push(repo):
+        raise bench.BenchError("rsync connection refused")
+
+    monkeypatch.setattr(bench, "push", push)
+    with pytest.raises(prewarm.PrewarmError, match="could not mirror.*connection refused"):
+        prewarm.warm([task])
+    assert fake.order == []  # no build started against an unmirrored bench

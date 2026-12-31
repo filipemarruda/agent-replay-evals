@@ -149,7 +149,7 @@ def probe_live(known_tasks=()) -> dict:
     if not shutil.which("docker"):
         live = {"available": False, "containers": [], "jobs": []}
     else:
-        text = _run(["docker", "ps", "--format", "{{json .}}"], timeout=3.0)
+        text = _run(["docker", "ps", "--format", "{{json .}}"], timeout=5.0)
         if text is None:
             live = {"available": False, "containers": [], "jobs": []}
         else:
@@ -196,11 +196,11 @@ def _live_summary(live: dict | None, labels: dict, anonymize: bool) -> dict:
             "variants_in_flight": in_flight if len(in_flight) > 1 else [],
         })
     # A running job whose task has no container yet is building or
-    # queued. With some containers up, an excess job cannot be told
+    # queued (image build or bench lock). With some containers up, an excess job cannot be told
     # from the ones already running, so it is not invented as starting.
     for job in live.get("jobs", []):
         if not containers_per_task.get(job["task"]):
-            running.append({"task": label(job["task"]), "phase": "starting",
+            running.append({"task": label(job["task"]), "phase": "building/queued",
                             "seconds": job.get("seconds"),
                             "variant": job["variant"],
                             "variants_in_flight": []})

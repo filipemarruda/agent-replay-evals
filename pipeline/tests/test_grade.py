@@ -1440,7 +1440,7 @@ def test_planted_timing_is_replaced_not_believed(bed):
     # The agent shares the verifier folder's mount: a planted
     # timing.json (or a symlink wearing its name) is not a measurement.
     (bed.out / "timing.json").write_text('{"grade_started_at": "2020-01-01T00:00:00Z"}')
-    grade.main(bed.sent, bed.app, bed.tests, bed.out)
+    assert bed.run() == []
     timing = json.loads((bed.out / "timing.json").read_text())
     assert timing["grade_started_at"] > "2020-01-01"
     (bed.out / "timing.json").unlink()
@@ -1448,3 +1448,9 @@ def test_planted_timing_is_replaced_not_believed(bed):
     bed.run()
     assert not (bed.out / "timing.json").is_symlink()
     assert "export const revert" in (bed.app / TARGET).read_text()
+    # main() unlinks a planted file before grading even starts.
+    (bed.out / "timing.json").write_text('{"grade_started_at": "2020-01-01T00:00:00Z"}')
+    shutil.rmtree(bed.sent)
+    with pytest.raises(grade.NoSubmission):
+        grade.main(bed.sent, bed.app, bed.tests, bed.out)
+    assert json.loads((bed.out / "timing.json").read_text())["grade_started_at"] > "2020-01-01"

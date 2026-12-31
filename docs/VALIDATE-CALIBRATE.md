@@ -671,6 +671,46 @@ secret values, plus secret-shaped patterns) before anything is saved
 locally, and the evidence saver refuses to save output that still
 looks like it holds a secret.
 
+## Watching a round: the status panel
+
+`orl status` renders the saved evidence as one page: per task, the
+nop/oracle/alternative gates, attacks blocked, calibration passes and
+band, run counts, median trial time, phase-segment medians and
+recorded cost. It serves **aggregates only** — never an instruction,
+solution, verifier, trajectory or trial file — and task names are
+anonymized (`Task A`, `Task B`, …) unless `--named` is given
+explicitly for local use.
+
+```bash
+# Static page, e.g. to open or share as an aggregate:
+uv run --directory pipeline orl status --html status.html
+
+# Live panel on a private port, re-reading evidence per request, so it
+# tracks a validation/calibration round in progress:
+uv run --directory pipeline orl status --serve --host 100.x.y.z --port 8765
+# then open http://100.x.y.z:8765/ from a device on the same private
+# network; /status.json carries the same aggregates as JSON.
+```
+
+The panel has no authentication of its own, so it refuses wildcard
+and public binds: `--host` must be loopback, an RFC1918 address, or a
+tailnet CGNAT address (`100.64.0.0/10`, e.g. the bench's Tailscale
+IP). The private network is the access boundary. On the bench it can
+run as a detached user service next to validation — it only reads
+`run.json` records, one directory scan per page load:
+
+```bash
+systemd-run --user --unit=orl-status --working-directory="$PWD" \
+  uv run --directory pipeline orl status --serve --host <tailnet-ip> --port 8765
+```
+
+Harbor ships its own viewer (`harbor view <jobs-dir>`, default
+`127.0.0.1:8080`–`8089`), which is excellent for inspecting one
+trial's trajectory and files locally. It is not a substitute here: it
+browses raw trial files and carries write endpoints (new run,
+summarize, delete), so do not leave it bound to a network interface
+on a bench holding private tasks.
+
 ## Time and cost of a first run
 
 Published aggregates live in [`COSTS.md`](COSTS.md); the short version

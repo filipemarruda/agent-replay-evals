@@ -153,8 +153,9 @@ agents share a true per-attempt pass probability `p` and attempts are
 independent, purely to make the arithmetic legible; with different
 agents the all-pass prefix probability is `p_A² · p_B²` (and
 `(1−p_A)² · (1−p_B)²` for all-fail), so a split pair (say
-`p_A = 0.9`, `p_B = 0.1`) produces an all-pass or all-fail prefix
-only 0.81% of the time and is decided in band almost always.
+`p_A = 0.9`, `p_B = 0.1`) produces an all-pass prefix 0.81% of the
+time and an all-fail prefix 0.81% of the time (1.62% for either)
+and is decided in band almost always.
 
 | True `p` (both agents) | P(4/4 pass prefix) | P(0/4 pass prefix) | P(6/6 pass, full round) | P(guard says too easy, full round would be in band) |
 |---:|---:|---:|---:|---:|
@@ -217,9 +218,13 @@ different prefix length.
   stopped, state attempts actually scored (not the planned 3 per
   task), and not be read against full-round rows as if the
   denominators matched. If the reporting format cannot express that,
-  the row is not published as a full-round equivalent. Mean cost and
-  wall time *per scored attempt* remain comparable; totals do not.
-  See [`LEADERBOARD.md`](LEADERBOARD.md).
+  the row is not published as a full-round equivalent. Even mean
+  cost and wall time *per scored attempt* are not automatically
+  comparable: stopped tasks contribute fewer attempts, so tasks are
+  reweighted in the mean (a batch whose cheap tasks stop early
+  averages dearer per attempt than the same batch run in full).
+  Totals are not comparable either. See
+  [`LEADERBOARD.md`](LEADERBOARD.md).
 - **Failure transcripts.** Fewer attempts means fewer failures to
   read, and in-band tasks — where failures are most informative —
   may stop with a single failing transcript. The qualitative output

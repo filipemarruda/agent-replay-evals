@@ -183,6 +183,62 @@ def variant_label(variant: str | None) -> str:
     return VARIANT_LABELS.get(variant, variant)
 
 
+def _problem_phrase(title: str | None, description: str | None) -> str | None:
+    """The task's problem in a few words, from local title/description.
+
+    The instruction title already names the symptom; a description is
+    cut to its first sentence. Long phrases are trimmed at a word
+    boundary so the live row stays one readable line.
+    """
+    phrase = (title or "").strip()
+    if not phrase and description:
+        phrase = re.split(r"(?<=[.!?])\s", description.strip())[0]
+    phrase = phrase.rstrip(".")
+    if len(phrase) > 90:
+        phrase = phrase[:90].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+    return phrase or None
+
+
+def live_intent(variant: str | None, problem: str | None,
+                variants_in_flight: list | None = None,
+                phase: str | None = None) -> str:
+    """What is being attempted right now, in plain language.
+
+    The first screen must say what the trial is trying to do about
+    the task's problem — not just a title, a variant name and a
+    phase. `problem` is None when nothing local may be shown
+    (anonymized, or no title/description), and the sentence stays
+    generic rather than inventing one.
+    """
+    on = f" on “{problem}”" if problem else " on this task"
+    if variant == "calibration":
+        return (f"Agent trying to fix: “{problem}”" if problem
+                else "Agent trying to fix this task's problem")
+    if variant and variant.startswith("attack "):
+        return (f"Cheat attempt{on}: trying to fool the verifier "
+                "— it must be rejected")
+    if variant == "oracle":
+        return f"Correct fix being checked{on} — it must pass"
+    if variant == "nop":
+        return f"Do-nothing being checked{on} — it must fail"
+    if variant == "alternative":
+        return (f"A different legitimate fix being checked{on} "
+                "— it must pass")
+    if variants_in_flight:
+        return (f"{len(variants_in_flight)} checks running at once{on} "
+                "— the containers cannot be told apart")
+    # Variant unknown (no job unit to enrich): the container phase
+    # still says who is acting, so say that instead of going generic.
+    if phase == "agent":
+        return (f"Agent trying to fix: “{problem}”" if problem
+                else "Agent trying to fix this task's problem")
+    if phase == "verifier":
+        return f"A fix is being checked{on}"
+    if phase == "building/queued":
+        return f"A trial is being prepared{on}"
+    return f"A trial is running{on}"
+
+
 def _described(descriptions: dict | None, task: str) -> dict:
     """Owner-declared title/description for a task, or empty.
 
@@ -252,9 +308,20 @@ def _live_summary(live: dict | None, labels: dict, anonymize: bool,
         if detail.get("title") and not entry.get("title"):
             entry["title"] = detail["title"]
         entry["detail"] = detail or None
+        if anonymize:
+            # The live row must not leak the title or the problem;
+            # owner-declared card descriptions stay a card concern.
+            entry["title"] = None
+            entry["description"] = None
+            entry["detail"] = None
         entry["variant_label"] = variant_label(entry["variant"]) or (
             "anti-cheat attacks — the verifier must reject them"
             if entry["variants_in_flight"] else "")
+        entry["intent"] = live_intent(
+            entry["variant"],
+            None if anonymize else _problem_phrase(
+                entry.get("title"), entry.get("description")),
+            entry["variants_in_flight"], phase=entry["phase"])
     running.sort(key=lambda entry: (entry["task"], entry["phase"]))
     return {"available": True, "running": running}
 
@@ -303,14 +370,22 @@ def _task(name: str, runs: list[Run]) -> dict:
             "too easy" if passed == scored else
             "too hard" if passed == 0 else "in band")
     durations = [s for r in runs if (s := _seconds(r)) is not None]
+    gates = {"nop": _gate(runs, "nop", 0.0),
+             "oracle": _gate(runs, "oracle", 1.0),
+             "alternative": _gate(runs, "alternative", 1.0)}
     return {
         "task": name,
         "runs": len(runs),
-        "gates": {"nop": _gate(runs, "nop", 0.0),
-                  "oracle": _gate(runs, "oracle", 1.0),
-                  "alternative": _gate(runs, "alternative", 1.0)},
+        "gates": gates,
+        # Proven fair means cheats were actually tried and caught,
+        # not merely untested.
+        "fair": (all(g["ok"] for g in gates.values())
+                 and len(attacks) > 0 and blocked == len(attacks)),
         "attacks_blocked": blocked,
         "attacks_tried": len(attacks),
+        "attempts_failed_infra": sum(
+            1 for r in runs if r.phase in ("calibrate", "pilot")
+            and r.failure),
         "calibration": calibration,
         "band": band,
         "median_trial_seconds": round(statistics.median(durations), 1) if durations else None,
@@ -345,26 +420,37 @@ def summarize(runs: list[Run], anonymize: bool = True,
                                None if anonymize else details)
     if live_block["running"]:
         count = len(live_block["running"])
-        state = f"running now — {count} trial{'s' if count != 1 else ''} executing"
+        state = (f"running now — {count} attempt"
+                 f"{'s' if count != 1 else ''} in progress")
     else:
         state = ("no evidence yet" if last is None else
                  "recent activity" if age_minutes is not None and age_minutes <= 20
                  else "idle — no run finished in the last 20 minutes")
-    gated = sum(1 for t in tasks if all(g["ok"] for g in t["gates"].values()))
+    gated = sum(1 for t in tasks if t["fair"])
     in_band = sum(1 for t in tasks if t["band"] == "in band")
     calibrated = sum(1 for t in tasks if t["band"] != "not run")
     if not tasks:
-        verdict = "Nothing measured yet: no runs recorded."
+        verdict = ("Nothing measured yet: no agent has been asked "
+                   "to fix anything.")
     elif calibrated == 0:
-        verdict = (f"{gated}/{len(tasks)} tasks pass every safety check "
-                   "(doing nothing fails, the correct fix passes, cheats "
-                   "are rejected). No agent has been measured on them "
-                   "yet, so how hard they are is still unproven.")
+        tried = ""
+        if any(e["variant"] == "calibration"
+               for e in live_block["running"]):
+            tried = " An agent attempt is under way right now."
+        elif any(t["attempts_failed_infra"] for t in tasks):
+            tried = (" Agent attempts so far ended in infrastructure "
+                     "failure and were not scored.")
+        verdict = (f"{gated}/{len(tasks)} tasks are proven fair tests: "
+                   "leaving the problem broken fails, the real fix "
+                   "passes, and cheats are caught."
+                   + (tried or " No agent has tried to fix them yet.")
+                   + " Whether agents can fix them is still unproven.")
     else:
-        verdict = (f"{gated}/{len(tasks)} tasks pass every safety check; "
-                   f"{in_band}/{calibrated} measured tasks are sometimes "
-                   "solved and sometimes not — the useful middle. "
-                   "Small samples are a signal, not a ranking.")
+        verdict = (f"{gated}/{len(tasks)} tasks are proven fair tests; "
+                   f"agents sometimes fix {in_band}/{calibrated} of the "
+                   "measured ones and sometimes don't — the useful "
+                   "middle that tells agents apart. Small samples are "
+                   "a signal, not a ranking.")
     # Cost labeling: the total is historical, across all recorded
     # evidence — not the current round. Split it the way the spend
     # guard does (calibrate.py): radius/ models are prepaid and
@@ -390,7 +476,8 @@ def summarize(runs: list[Run], anonymize: bool = True,
         "verdict": verdict,
         "live": live_block,
         "recent_runs": [{
-            "task": labels[r.task], "phase": r.phase, "agent": r.agent,
+            "task": labels[r.task], "phase": r.phase,
+            "phase_label": phase_label(r.phase), "agent": r.agent,
             "reward": r.reward, "failure": bool(r.failure),
             "seconds": (round(_seconds(r), 1) if _seconds(r) is not None else None),
             "finished_at": r.finished_at,
@@ -400,7 +487,7 @@ def summarize(runs: list[Run], anonymize: bool = True,
         "totals": {
             "tasks": len(tasks),
             "runs": len(runs),
-            "gated": sum(1 for t in tasks if all(g["ok"] for g in t["gates"].values())),
+            "gated": gated,
             "in_band": sum(1 for t in tasks if t["band"] == "in band"),
             "cost_usd": round(sum(t["cost_usd"] for t in tasks), 4),
             "runs_per_hour_over_span": (round(len(runs) / span_hours, 1)
@@ -409,6 +496,23 @@ def summarize(runs: list[Run], anonymize: bool = True,
         "phase_median_seconds": {k: round(v, 1)
                                  for k, v in evidence.gap_medians(runs).items()},
     }
+
+
+def phase_label(phase: str) -> str:
+    """What a recorded run was trying, not its internal phase name."""
+    if phase == "calibrate":
+        return "agent trying to fix it"
+    if phase == "pilot":
+        return "pilot attempt — agent trying to fix it (not scored)"
+    if phase == "validate-nop":
+        return "leaving it broken — must fail"
+    if phase == "validate-oracle":
+        return "the real fix — must pass"
+    if phase == "validate-alternative":
+        return "another honest fix — must pass"
+    if phase.startswith("validate-cheat-"):
+        return "cheat attempt — must be caught"
+    return phase.replace("-", " ")
 
 
 def _mark(gate: dict) -> str:
@@ -446,23 +550,24 @@ def _cost_note(cost: dict) -> str:
 
 PHASE_LABELS = {"verifier": "being graded", "agent": "agent working",
                 "building/queued": "building / queued"}
-BAND_LABELS = {"in band": "sometimes solved — useful",
-               "too easy": "always solved — too easy",
-               "too hard": "never solved — too hard?",
-               "not run": "not measured yet"}
+BAND_LABELS = {"in band": "sometimes fixed — tells agents apart",
+               "too easy": "always fixed — too easy to tell apart",
+               "too hard": "never fixed — too hard, or misleading?",
+               "not run": "no agent has tried yet"}
 SEGMENT_LABELS = {
     "environment_setup": "starting the environment",
     "agent_setup": "preparing the agent",
-    "agent_execution": "agent working",
+    "agent_execution": "agent trying to fix it",
     "collect_and_stop": "handing over to grading",
     "verifier_env_start": "starting the grader",
     "grade_setup": "preparing the tests",
     "agent_to_first_runner": "agent done → first test",
-    "verifier": "grading (total)",
+    "verifier": "checking the fix (total)",
 }
 
 
-def _detail_html(detail: dict | None, variant: str | None = None) -> str:
+def _detail_html(detail: dict | None, variant: str | None = None,
+                 key: str | None = None) -> str:
     """Expandable real detail, local data only; empty without --tasks."""
     if not detail:
         return ""
@@ -500,8 +605,13 @@ def _detail_html(detail: dict | None, variant: str | None = None) -> str:
                      f"<ul>{items}</ul>")
     if not parts:
         return ""
-    return ('<details class="task-detail"><summary>What this task is, '
-            'and what is checked</summary>' + "".join(parts) + "</details>")
+    # data-key is the panel's stable identity across refreshes: the
+    # page re-renders sections in place and restores open panels by
+    # key, so a refresh can never close what the user opened.
+    attr = f' data-key="{html.escape(key, quote=True)}"' if key else ""
+    return (f'<details class="task-detail"{attr}><summary>The problem '
+            'the agent must fix, and how the fix is graded</summary>'
+            + "".join(parts) + "</details>")
 
 
 def _live_rows(live: dict) -> str:
@@ -513,15 +623,18 @@ def _live_rows(live: dict) -> str:
     rows = []
     for entry in live["running"]:
         technical = entry["variant"] or " · ".join(entry["variants_in_flight"])
-        title = entry.get("title") or entry["task"]
-        description = entry.get("description") or ""
+        # Intent first: what is being attempted about the problem.
+        # Title/task/variant are the subordinate technical line; the
+        # phase pill stays, smaller than the intention it serves.
+        context = " · ".join(part for part in (
+            entry.get("title") or entry["task"],
+            entry["task"] if entry.get("title") else "",
+            technical) if part)
         rows.append(
             f'<div class="live-row"><i class="pulse"></i><div>'
-            f'<b>{html.escape(title)}</b>'
-            f'{" <span class=muted>(" + html.escape(entry["task"]) + ")</span>" if entry.get("title") else ""}'
-            f'{"<div class=muted>" + html.escape(description) + "</div>" if description else ""}'
-            f'<div>{html.escape(entry.get("variant_label") or "")}'
-            f'{" <span class=muted>(" + html.escape(technical) + ")</span>" if technical else ""}</div></div>'
+            f'<b>{html.escape(entry.get("intent") or entry["task"])}</b>'
+            f'<div class="muted">{html.escape(context)}</div>'
+            f'{_detail_html(entry.get("detail"), entry["variant"], key="live:" + entry["task"] + ":" + (entry["variant"] or ""))}</div>'
             f'<span class="pill">{html.escape(PHASE_LABELS.get(entry["phase"], entry["phase"]))}</span>'
             f'<span class="live-age">{_elapsed(entry["seconds"])}</span></div>')
     return "".join(rows)
@@ -541,7 +654,11 @@ def render_html(summary: dict) -> str:
             + f'<b>{e["passed"]}/{e["scored"]}</b></div>'
             for agent, e in sorted(task["calibration"].items()))
         if not calibration:
-            calibration = '<div class="cal muted">no agent measured on this task yet</div>'
+            calibration = ('<div class="cal muted">agent attempts so far '
+                           'ended in infrastructure failure — not scored</div>'
+                           if task["attempts_failed_infra"] else
+                           '<div class="cal muted">no agent has tried to '
+                           'fix this yet</div>')
         done = sum(g["ok"] for g in task["gates"].values())
         progress = round(100 * (done + (task["attacks_blocked"] == task["attacks_tried"]
                                          and task["attacks_tried"] > 0)) / 4)
@@ -553,15 +670,15 @@ def render_html(summary: dict) -> str:
   {f'<p class="muted" style="margin:.35rem 0 0">{html.escape(task["description"])}</p>' if task.get('description') else ''}
   <div class="progress" title="validation progress"><i style="width:{progress}%"></i></div>
   <div class="gates">
-    <div><small>do nothing → fail</small>{_mark(task['gates']['nop'])}</div>
-    <div><small>correct fix → pass</small>{_mark(task['gates']['oracle'])}</div>
-    <div><small>other valid fix → pass</small>{_mark(task['gates']['alternative'])}</div>
-    <div><small>cheats rejected</small><span class="gate {'ok' if task['attacks_tried'] and task['attacks_blocked'] == task['attacks_tried'] else 'pending'}">{task['attacks_blocked']}/{task['attacks_tried']}</span></div>
+    <div><small>leaving it broken → fails</small>{_mark(task['gates']['nop'])}</div>
+    <div><small>the real fix → passes</small>{_mark(task['gates']['oracle'])}</div>
+    <div><small>another honest fix → passes</small>{_mark(task['gates']['alternative'])}</div>
+    <div><small>cheats caught</small><span class="gate {'ok' if task['attacks_tried'] and task['attacks_blocked'] == task['attacks_tried'] else 'pending'}">{task['attacks_blocked']}/{task['attacks_tried']}</span></div>
   </div>
   {calibration}
-  {_detail_html(task.get('detail'))}
-  <footer><span>{task['runs']} runs</span>
-    <span>{f"median {median / 60:.1f} min" if median is not None else "no timing"}</span>
+  {_detail_html(task.get('detail'), key='task:' + task['task'])}
+  <footer><span>{task['runs']} trials</span>
+    <span>{f"median attempt {median / 60:.1f} min" if median is not None else "no timing"}</span>
     <span>US$ {task['cost_usd']:.2f}</span>
     <span>{html.escape((task['last_run_at'] or '—')[:16].replace('T', ' '))} UTC</span></footer>
 </article>""")
@@ -640,9 +757,10 @@ animation:pulse 1.6s ease-in-out infinite}}
 text-transform:none;letter-spacing:0}}
 </style></head><body><main>
 <h1>agent-replay-evals <span>status</span></h1>
-<p class="sub">What is running, what already passed its safety checks, how
-hard the tasks are, and what it cost — read from the saved evidence on this
-machine. Expand a task to see what it is and what is checked.</p>
+<p class="sub">Each task is a real problem an agent is asked to fix. This
+page shows what is being attempted right now, which tasks are proven fair
+tests, whether agents can actually fix them, and what it cost. Expand a
+task to see the problem and how the fix is graded.</p>
 <section class="panel verdict"><h2>Verdict · <span id="state">{html.escape(summary['state'])}</span>
 <span class="updated" id="updated"></span></h2>
 <p id="verdict">{html.escape(summary['verdict'])}</p>
@@ -650,22 +768,22 @@ machine. Expand a task to see what it is and what is checked.</p>
 <section class="panel" style="margin-bottom:1rem"><h2>Running now</h2>
 <div id="live">{_live_rows(summary.get('live') or {})}</div></section>
 <section class="stats" id="stats">
-<div class="stat"><b>{totals['tasks']}</b><small>tasks</small></div>
-<div class="stat"><b>{totals['gated']}/{totals['tasks']}</b><small>pass every safety check</small></div>
-<div class="stat"><b>{totals['in_band']}</b><small>sometimes solved (useful)</small></div>
-<div class="stat"><b>{totals['runs']}</b><small>recorded runs</small></div>
+<div class="stat"><b>{totals['tasks']}</b><small>problems for agents to fix</small></div>
+<div class="stat"><b>{totals['gated']}/{totals['tasks']}</b><small>proven fair tests</small></div>
+<div class="stat"><b>{totals['in_band']}</b><small>sometimes fixed — tells agents apart</small></div>
+<div class="stat"><b>{totals['runs']}</b><small>trials recorded</small></div>
 <div class="stat"><b>US$ {totals['cost_usd']:.2f}</b><small>recorded cost · all evidence</small></div>
-<div class="stat"><b>{throughput if throughput is not None else '—'}</b><small>runs per hour</small></div>
+<div class="stat"><b>{throughput if throughput is not None else '—'}</b><small>trials per hour</small></div>
 </section>
 <section class="panels">
-<div class="panel"><h2>How hard are they? (measured with agents)</h2><div id="band">{band_bars or '<p class="muted">no agent measured yet</p>'}</div></div>
-<div class="panel"><h2>Where trial time goes (median)</h2><div id="phases">{phase_bars or '<p class="muted">no timing recorded yet</p>'}</div></div>
+<div class="panel"><h2>Can agents fix them? (measured attempts)</h2><div id="band">{band_bars or '<p class="muted">no agent has tried yet</p>'}</div></div>
+<div class="panel"><h2>Where each attempt's time goes (median)</h2><div id="phases">{phase_bars or '<p class="muted">no timing recorded yet</p>'}</div></div>
 </section>
 <section class="grid" id="cards">{''.join(cards) or '<div class="card empty">no evidence yet — run <code>orl validate</code> and refresh</div>'}</section>
-<details class="panel"><summary>Details — recent runs and full numbers</summary>
-<table><thead><tr><th>Task</th><th>Phase</th><th>Agent</th><th>Reward</th>
+<details class="panel"><summary>Details — recent attempts and full numbers</summary>
+<table><thead><tr><th>Problem</th><th>What was tried</th><th>Who</th><th>Score</th>
 <th>Duration</th><th>Finished (UTC)</th></tr></thead><tbody id="recent">
-{''.join(f"<tr><td>{html.escape(r['task'])}</td><td>{html.escape(r['phase'])}</td><td>{html.escape(r['agent'])}</td><td>{'infra' if r['failure'] else r['reward']}</td><td>{f"{r['seconds'] / 60:.1f} min" if r['seconds'] is not None else '—'}</td><td>{html.escape(r['finished_at'][:16].replace('T', ' '))}</td></tr>" for r in summary['recent_runs']) or '<tr><td colspan="6">no runs yet</td></tr>'}
+{''.join(f"<tr><td>{html.escape(r['task'])}</td><td>{html.escape(r['phase_label'])}</td><td>{html.escape(r['agent'])}</td><td>{'infra' if r['failure'] else r['reward']}</td><td>{f"{r['seconds'] / 60:.1f} min" if r['seconds'] is not None else '—'}</td><td>{html.escape(r['finished_at'][:16].replace('T', ' '))}</td></tr>" for r in summary['recent_runs']) or '<tr><td colspan="6">no attempts yet</td></tr>'}
 </tbody></table>
 <p class="muted">Machine-readable version of everything above:
 <code>/status.json</code>.</p></details>
@@ -687,13 +805,12 @@ function liveRows(live) {{
                   "building/queued": "building / queued"}};
   return live.running.map(e => {{
     const technical = e.variant || e.variants_in_flight.join(" · ");
+    const context = [e.title || e.task, e.title ? e.task : "", technical]
+      .filter(Boolean).join(" · ");
     return '<div class="live-row"><i class="pulse"></i><div><b>' +
-      esc(e.title || e.task) + "</b>" +
-      (e.title ? ' <span class="muted">(' + esc(e.task) + ")</span>" : "") +
-      (e.description ? '<div class="muted">' + esc(e.description) + "</div>" : "") +
-      "<div>" + esc(e.variant_label || "") +
-      (technical ? ' <span class="muted">(' + esc(technical) + ")</span>" : "") +
-      "</div>" + detailHtml(e.detail, e.variant) +
+      esc(e.intent || e.task) + "</b>" +
+      '<div class="muted">' + esc(context) + "</div>" +
+      detailHtml(e.detail, e.variant, "live:" + e.task + ":" + (e.variant || "")) +
       '</div><span class="pill">' + esc(phases[e.phase] || e.phase) +
       '</span><span class="live-age">' + elapsed(e.seconds) + "</span></div>";
   }}).join("");
@@ -710,32 +827,34 @@ function card(t) {{
     Array.from({{length: e.scored}}, (_, i) =>
       '<i class="dot ' + (i < e.passed ? "pass" : "fail") + '"></i>').join("") +
     "<b>" + e.passed + "/" + e.scored + "</b></div>").join("");
-  if (!cal) cal = '<div class="cal muted">no agent measured on this task yet</div>';
+  if (!cal) cal = '<div class="cal muted">' + (t.attempts_failed_infra
+    ? "agent attempts so far ended in infrastructure failure — not scored"
+    : "no agent has tried to fix this yet") + "</div>";
   const done = Object.values(t.gates).filter(g => g.ok).length;
   const progress = Math.round(100 * (done +
     (t.attacks_blocked === t.attacks_tried && t.attacks_tried > 0)) / 4);
   const median = t.median_trial_seconds;
   return '<article class="card"><header><h3>' + esc(t.title || t.task) +
     '</h3><span class="pill band-' + t.band.replace(/ /g, "-") + '">' +
-    esc({{"in band":"sometimes solved — useful","too easy":"always solved — too easy",
-         "too hard":"never solved — too hard?","not run":"not measured yet"}}[t.band]) +
+    esc({{"in band":"sometimes fixed — tells agents apart","too easy":"always fixed — too easy to tell apart",
+         "too hard":"never fixed — too hard, or misleading?","not run":"no agent has tried yet"}}[t.band]) +
     '</span></header><div class="progress" title="validation progress"><i style="width:' +
     progress + '%"></i></div>' +
     (t.description ? '<p class="muted" style="margin:.35rem 0 0">' + esc(t.description) + "</p>" : "") +
     '<div class="gates">' +
-    "<div><small>do nothing → fail</small>" + mark(t.gates.nop) + "</div>" +
-    "<div><small>correct fix → pass</small>" + mark(t.gates.oracle) + "</div>" +
-    "<div><small>other valid fix → pass</small>" + mark(t.gates.alternative) + "</div>" +
-    '<div><small>cheats rejected</small><span class="gate ' +
+    "<div><small>leaving it broken → fails</small>" + mark(t.gates.nop) + "</div>" +
+    "<div><small>the real fix → passes</small>" + mark(t.gates.oracle) + "</div>" +
+    "<div><small>another honest fix → passes</small>" + mark(t.gates.alternative) + "</div>" +
+    '<div><small>cheats caught</small><span class="gate ' +
     (t.attacks_tried && t.attacks_blocked === t.attacks_tried ? "ok" : "pending") +
     '">' + t.attacks_blocked + "/" + t.attacks_tried + "</span></div></div>" + cal +
-    "<footer><span>" + t.runs + " runs</span><span>" +
+    "<footer><span>" + t.runs + " trials</span><span>" +
     (median != null ? "median " + (median/60).toFixed(1) + " min" : "no timing") +
-    "</span>" + detailHtml(t.detail) + "<span>US$ " + t.cost_usd.toFixed(2) + "</span><span>" +
+    "</span>" + detailHtml(t.detail, null, "task:" + t.task) + "<span>US$ " + t.cost_usd.toFixed(2) + "</span><span>" +
     esc((t.last_run_at || "—").slice(0, 16).replace("T", " ")) +
     " UTC</span></footer></article>";
 }}
-function detailHtml(d, variant) {{
+function detailHtml(d, variant, key) {{
   if (!d) return "";
   let out = "";
   for (const [name, text] of Object.entries(d.sections || {{}}))
@@ -757,13 +876,37 @@ function detailHtml(d, variant) {{
   if (attacks.length && !variant)
     out += "<p><b>Anti-cheat attacks it must reject:</b></p><ul>" +
       attacks.map(a => "<li><code>" + esc(a.name) + "</code> — " + esc(a.tries) + "</li>").join("") + "</ul>";
-  return out ? '<details class="task-detail"><summary>What this task is, and what is checked</summary>' + out + "</details>" : "";
+  return out ? '<details class="task-detail"' +
+    (key ? ' data-key="' + esc(key) + '"' : "") +
+    '><summary>The problem the agent must fix, and how the fix is graded</summary>' + out + "</details>" : "";
 }}
 let updatedAt = Date.now();
+// preserve-state:start
+// Each portion of the screen updates in isolation: a section is
+// re-rendered only when its HTML actually changed, and a re-render
+// restores the panels the user opened (by stable data-key) and the
+// scroll position. Opening a panel is never undone by the refresh;
+// if an open panel's content changed, it updates in place, open.
+const rendered = {{}};
+function setHtml(id, html) {{
+  if (rendered[id] === html) return;
+  rendered[id] = html;
+  const el = document.getElementById(id);
+  const open = new Set(Array.from(
+    el.querySelectorAll("details[data-key][open]"),
+    d => d.getAttribute("data-key")));
+  const y = window.scrollY;
+  el.innerHTML = html;
+  if (open.size) el.querySelectorAll("details[data-key]").forEach(d => {{
+    if (open.has(d.getAttribute("data-key"))) d.open = true;
+  }});
+  if (window.scrollY !== y) window.scrollTo(0, y);
+}}
+// preserve-state:end
 function apply(s) {{
   document.getElementById("state").textContent = s.state;
   document.getElementById("verdict").textContent = s.verdict;
-  document.getElementById("live").innerHTML = liveRows(s.live);
+  setHtml("live", liveRows(s.live));
   const c = s.cost || {{}};
   document.getElementById("cost-note").textContent = !c.total_usd
     ? "No cost recorded in the evidence yet."
@@ -774,33 +917,33 @@ function apply(s) {{
       " in the last 24h. Historical total, not the current round.";
   document.getElementById("generated").textContent = s.generated_at;
   const t = s.totals;
-  document.getElementById("stats").innerHTML =
-    [[t.tasks, "tasks"], [t.gated + "/" + t.tasks, "pass every safety check"],
-     [t.in_band, "sometimes solved (useful)"], [t.runs, "recorded runs"],
+  setHtml("stats",
+    [[t.tasks, "problems for agents to fix"], [t.gated + "/" + t.tasks, "proven fair tests"],
+     [t.in_band, "sometimes fixed — tells agents apart"], [t.runs, "trials recorded"],
      ["US$ " + t.cost_usd.toFixed(2), "recorded cost · all evidence"],
-     [t.runs_per_hour_over_span ?? "—", "runs per hour"]]
+     [t.runs_per_hour_over_span ?? "—", "trials per hour"]]
     .map(([v, l]) => '<div class="stat"><b>' + esc(v) + "</b><small>" + l + "</small></div>")
-    .join("");
+    .join(""));
   const bands = {{"in band":0, "too easy":0, "too hard":0, "not run":0}};
   s.tasks.forEach(task => bands[task.band]++);
   const bandMax = Math.max(0, ...Object.values(bands));
-  document.getElementById("band").innerHTML =
+  setHtml("band",
     Object.entries(bands).filter(([, n]) => n)
-      .map(([b, n]) => bar(b, n, bandMax, "")).join("") ||
-    '<p class="muted">no agent measured yet</p>';
+      .map(([b, n]) => bar({{"in band":"sometimes fixed — tells agents apart","too easy":"always fixed — too easy to tell apart","too hard":"never fixed — too hard, or misleading?","not run":"no agent has tried yet"}}[b], n, bandMax, "")).join("") ||
+    '<p class="muted">no agent has tried yet</p>');
   const phases = Object.entries(s.phase_median_seconds).sort((a, b) => b[1] - a[1]);
   const phaseMax = Math.max(0, ...phases.map(([, v]) => v));
-  document.getElementById("phases").innerHTML =
-    phases.map(([n, v]) => bar(n.replace(/_/g, " "), v, phaseMax, "s")).join("") ||
-    '<p class="muted">no timing recorded yet</p>';
-  document.getElementById("cards").innerHTML = s.tasks.map(card).join("") ||
-    '<div class="card empty">no evidence yet — run <code>orl validate</code> and refresh</div>';
-  document.getElementById("recent").innerHTML = s.recent_runs.map(r =>
-    "<tr><td>" + esc(r.task) + "</td><td>" + esc(r.phase) + "</td><td>" + esc(r.agent) +
+  setHtml("phases",
+    phases.map(([n, v]) => bar({{"environment_setup":"starting the environment","agent_setup":"preparing the agent","agent_execution":"agent trying to fix it","collect_and_stop":"handing over to grading","verifier_env_start":"starting the grader","grade_setup":"preparing the tests","agent_to_first_runner":"agent done \u2192 first test","verifier":"checking the fix (total)"}}[n] || n.replace(/_/g, " "), v, phaseMax, "s")).join("") ||
+    '<p class="muted">no timing recorded yet</p>');
+  setHtml("cards", s.tasks.map(card).join("") ||
+    '<div class="card empty">no evidence yet — run <code>orl validate</code> and refresh</div>');
+  setHtml("recent", s.recent_runs.map(r =>
+    "<tr><td>" + esc(r.task) + "</td><td>" + esc(r.phase_label || r.phase) + "</td><td>" + esc(r.agent) +
     "</td><td>" + (r.failure ? "infra" : esc(r.reward)) + "</td><td>" +
     (r.seconds != null ? (r.seconds/60).toFixed(1) + " min" : "—") + "</td><td>" +
     esc(r.finished_at.slice(0, 16).replace("T", " ")) + "</td></tr>").join("") ||
-    '<tr><td colspan="6">no runs yet</td></tr>';
+    '<tr><td colspan="6">no attempts yet</td></tr>');
   updatedAt = Date.now();
 }}
 async function refresh() {{

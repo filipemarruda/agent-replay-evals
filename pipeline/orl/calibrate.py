@@ -253,16 +253,16 @@ def is_prepaid(run: Run) -> bool:
     the model string alone: Pi + Sonnet reports an ``anthropic/``
     model like the subscription pair, but Anthropic API billing
     charges per token. A run matching no configured pair (a fork's
-    pair, or evidence from before a pair was renamed) falls back to
-    the route: ``radius/`` models are prepaid, and so is Pi on the
-    Anthropic API; anything else reports a nominal subscription cost.
+    pair, or evidence from before a pair was renamed) falls back
+    conservatively: every Pi pair is prepaid, so any Pi run counts —
+    including one Harbor recorded under an unexpected model string,
+    which may still have charged a prepaid account — as does any
+    ``radius/``-routed run. Only the subscription harness is nominal.
     """
     for agent in AGENTS:
         if agent.matches(run):
             return agent.billing == "prepaid"
-    model = run.model or ""
-    return model.startswith("radius/") or \
-        (run.agent == "pi" and model.startswith("anthropic/"))
+    return run.agent == "pi" or (run.model or "").startswith("radius/")
 
 
 def _charged(runs: list[Run]) -> list[float]:
@@ -376,6 +376,24 @@ def _attempt(task: Path, agent: Agent, phase: str, number: int, known: list[Run]
     return run
 
 
+def _commanded_pair(run: Run) -> str | None:
+    """The pair a run's recorded command was configured for, if any.
+
+    The command carries the harness (``-a``) and model (``-m``) the
+    calibrator asked Harbor for, which identifies the intended pair
+    even when Harbor recorded the result under different names.
+    """
+    command = run.command or []
+
+    def value(flag: str) -> str | None:
+        return command[command.index(flag) + 1] if flag in command[:-1] else None
+
+    for pair in AGENTS:
+        if value("-a") == pair.name and value("-m") == pair.model:
+            return pair.key
+    return None
+
+
 def _attempt_once(task: Path, agent: Agent, phase: str, attempts: int, limit_usd: float,
                   every: list[Run], infra: dict[tuple[str, str], int]) -> str | None:
     """One attempt for this agent, or None when it already has `attempts` scored.
@@ -388,6 +406,17 @@ def _attempt_once(task: Path, agent: Agent, phase: str, attempts: int, limit_usd
     interleaving agents does not reset the existing retry/stop rule.
     """
     digest = evidence.task_digest(task)
+    for run in every:
+        if (run.task, run.phase, run.task_digest) == (task.name, phase, digest) \
+                and not agent.matches(run) and _commanded_pair(run) == agent.key:
+            # An earlier invocation already spent an attempt on this
+            # pair and Harbor recorded it under a different agent or
+            # model, so it never counted. Spending again would repeat
+            # the same configuration failure; a human fixes the
+            # recording (or removes the quarantined evidence) first.
+            raise Stop(f"{agent.key}: an earlier attempt was recorded as "
+                       f"{run.agent} + {run.model}, not the configured "
+                       f"pair; fix the recording before spending again")
     mine = [r for r in every if (r.task, r.phase, r.task_digest)
             == (task.name, phase, digest) and agent.matches(r)]
     done = sum(classify(r) != "infra" for r in mine)
@@ -488,14 +517,16 @@ def _measure_adaptive(task: Path, agents: list[Agent], phase: str, limit_usd: fl
         # A stop is this set of pairs' decision on this digest:
         # another set's record (a fork that changed the pairs) never
         # stands in for it. Records written before pair keys existed
-        # (#110) name pairs by harness; they match only when harness
-        # names are unambiguous in this set, which a three-pair round
-        # (two Pi pairs) never is.
+        # (#110) name pairs by harness; a legacy {claude-code, pi}
+        # record is the original two-pair round and matches only that
+        # exact set — Claude + Pi-Sonnet shares those harness names
+        # but is a different measurement.
         recorded = next((s for s in stops if (s.task, s.phase, s.task_digest)
                          == (task.name, phase, digest)
                          and (set(s.per_agent) == {a.key for a in agents}
-                              or (len({a.name for a in agents}) == len(agents)
-                                  and set(s.per_agent) == {a.name for a in agents}))), None)
+                              or (set(s.per_agent) == {"claude-code", "pi"}
+                                  and {a.key for a in agents}
+                                  == {CLAUDE.key, PI_DEEPSEEK.key}))), None)
         if all(scored >= GUARD_ATTEMPTS for _, scored in counts.values()):
             if recorded is None:
                 _record_stop(task, phase, digest, _full_decision(counts), counts, stops)

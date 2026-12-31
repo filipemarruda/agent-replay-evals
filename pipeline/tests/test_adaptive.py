@@ -419,7 +419,7 @@ def test_evidence_same_second_other_agent_does_not_collide(tmp_path):
     out.mkdir()
     first = evidence.save(replace(BASE, agent="claude-code"), out, root=tmp_path / "ev")
     second = evidence.save(replace(BASE, agent="pi"), out, root=tmp_path / "ev")
-    assert first != second and second.name.endswith("-pi")
+    assert first != second and "-pi-" in second.name
     assert {r.agent for r in evidence.load_all(tmp_path / "ev")} == {"claude-code", "pi"}
     with pytest.raises(FileExistsError):  # same agent again: still refused
         evidence.save(replace(BASE, agent="pi"), out, root=tmp_path / "ev")
@@ -590,3 +590,65 @@ def test_evidence_same_second_same_harness_other_model_does_not_collide(tmp_path
     assert first != second and second.name.endswith("-pi-claude-sonnet-5-6")
     assert {r.model for r in evidence.load_all(tmp_path / "ev")} == {
         "radius/deepseek-v4.1-flash", "anthropic/claude-sonnet-5-6"}
+
+
+def test_a_legacy_stop_does_not_stop_claude_plus_pi_sonnet(monkeypatch, tmp_path):
+    # {claude-code, pi} harness names also describe Claude + Pi-Sonnet;
+    # the legacy record belongs to the original pair set only.
+    from orl.calibrate import PI_SONNET
+    fake = FakeBench(monkeypatch, tmp_path, [PASS] * 8)
+    evidence.save_stop(evidence.CalibrationStop(
+        task="a-task", phase="calibrate",
+        task_digest=evidence.task_digest(fake.task),
+        reason="too-easy-threshold", classification="too-easy-for-this-pair",
+        split=False,
+        per_agent={"claude-code": {"passed": 2, "scored": 2},
+                   "pi": {"passed": 2, "scored": 2}},
+        scored_attempts=4, planned_attempts=6, skipped_attempts=2,
+        recorded_at="2026-12-31T00:00:00Z"), evidence.EVIDENCE)
+    calibrate.run([fake.task], 3, adaptive=True, agents=[CLAUDE, PI_SONNET])
+    assert len(order()) == 4  # measured to its own floor, not stopped
+    assert len(stops()) == 2
+
+
+def test_evidence_three_pairs_same_second_do_not_collide(tmp_path):
+    from test_calibrate import BASE
+    out = tmp_path / "out"
+    out.mkdir()
+    folders = {
+        evidence.save(replace(BASE, agent="claude-code",
+                              model="anthropic/claude-sonnet-5-6"),
+                      out, root=tmp_path / "ev"),
+        evidence.save(replace(BASE), out, root=tmp_path / "ev"),
+        evidence.save(replace(BASE, model="anthropic/claude-sonnet-5-6"),
+                      out, root=tmp_path / "ev"),
+    }
+    assert len(folders) == 3
+    assert len(evidence.load_all(tmp_path / "ev")) == 3
+
+
+def test_report_discloses_a_subset_stop_and_ignores_other_pairs(tmp_path):
+    # A two-pair stop inside the three-pair configuration is still
+    # disclosed, and the third pair's runs do not rewrite its skip
+    # arithmetic.
+    from pathlib import Path
+
+    from test_calibrate import BASE
+    task = Path("tasks/a-task")
+    stop = evidence.CalibrationStop(
+        task="a-task", phase="calibrate", task_digest="d",
+        reason="decided-in-band", classification="in-band", split=True,
+        per_agent={CLAUDE.key: {"passed": 2, "scored": 2},
+                   PI.key: {"passed": 0, "scored": 2}},
+        scored_attempts=4, planned_attempts=6, skipped_attempts=2,
+        recorded_at="2026-12-31T00:00:00Z")
+    runs = [replace(BASE, task="a-task", agent="claude-code",
+                    model="anthropic/claude-sonnet-5-6"),
+            replace(BASE, task="a-task", agent="claude-code",
+                    model="anthropic/claude-sonnet-5-6"),
+            replace(BASE, task="a-task"), replace(BASE, task="a-task"),
+            # Third pair measured later: must not change the note.
+            replace(BASE, task="a-task", model="anthropic/claude-sonnet-5-6"),
+            replace(BASE, task="a-task", model="anthropic/claude-sonnet-5-6")]
+    note = report._stop_note(task, "d", runs, [stop])
+    assert note == " (early stop: decided-in-band, 2 skipped, split)"

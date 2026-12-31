@@ -291,7 +291,7 @@ def test_the_third_pair_is_pinned_and_declared():
     assert PI_SONNET.hosts == ["api.anthropic.com"]
     assert PI_SONNET.billing == "prepaid"
     assert set(PI_SONNET.secrets) == {"ANTHROPIC_API_KEY"}
-    assert "--agent-env" in PI_SONNET.extra
+    assert PI_SONNET.extra == ["--agent-env", "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}"]
     for agent in AGENTS:
         assert agent.reasoning_effort == "medium"
         assert "reasoning_effort=medium" in agent.options
@@ -306,6 +306,9 @@ def test_prepaid_is_decided_by_pair_not_model_string():
     subscription = replace(BASE, agent="claude-code",
                            model="anthropic/claude-sonnet-5-6", cost_usd=9.0)
     assert calibrate.is_prepaid(BASE)  # Pi + DeepSeek via Radius
+    # A Pi run recorded under an unexpected model string may still
+    # have charged a prepaid account: it counts against the guard.
+    assert calibrate.is_prepaid(replace(BASE, model="mystery/model"))
     assert calibrate.is_prepaid(pi_sonnet)
     assert not calibrate.is_prepaid(subscription)
     assert calibrate.spent([BASE, pi_sonnet, subscription]) == pytest.approx(0.50)
@@ -382,3 +385,39 @@ def test_a_recorded_model_that_is_not_the_pair_stops_the_round(monkeypatch, tmp_
     with pytest.raises(Stop, match="not the configured pair"):
         calibrate.run([fake.task], 1, agents=[PI])
     assert len(fake.secrets) == 1  # one attempt spent, then stopped
+
+
+def test_a_mismatched_attempt_is_not_respawned_on_rerun(monkeypatch, tmp_path):
+    # The mismatch stops one invocation; the next must not spend
+    # another attempt on the same configuration failure.
+    fake = FakeBench(monkeypatch, tmp_path, [{}, {}])
+    fetch = fake.fetch
+
+    def wrong_model(job, dest):
+        fetch(job, dest)
+        result = dest / "harbor/a-task__1/result.json"
+        data = json.loads(result.read_text())
+        data["agent_info"]["model_info"] = {"name": "other", "provider": "radius"}
+        result.write_text(json.dumps(data))
+
+    monkeypatch.setattr(bench, "fetch", wrong_model)
+    with pytest.raises(Stop, match="not the configured pair"):
+        calibrate.run([fake.task], 1, agents=[PI])
+    with pytest.raises(Stop, match="fix the recording"):
+        calibrate.run([fake.task], 1, agents=[PI])
+    assert len(fake.secrets) == 1  # still only the one spent attempt
+
+
+def test_a_pending_pi_job_is_not_adopted_by_the_other_pi_pair(monkeypatch, tmp_path):
+    # Bench jobs are named per pair: a pending Pi + DeepSeek job must
+    # not be collected as a Pi + Sonnet attempt (or vice versa).
+    from orl.calibrate import PI_SONNET
+    fake = FakeBench(monkeypatch, tmp_path, [{}, {}])
+    digest = evidence.task_digest(fake.task)
+    pending = calibrate._job_prefix(fake.task, PI, "calibrate", digest) + "20261231"
+    fake.jobs[pending] = ["harbor", "run"]
+    calibrate.run([fake.task], 1, agents=[PI_SONNET])
+    assert pending in fake.jobs  # not adopted, not discarded
+    assert len(fake.secrets) == 1  # Sonnet paid for its own attempt
+    runs = evidence.load_all(evidence.EVIDENCE)
+    assert [r.model for r in runs] == ["anthropic/claude-sonnet-5-6"]

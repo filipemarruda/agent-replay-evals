@@ -259,9 +259,23 @@ def save(run: Run, output: Path, root: Path = EVIDENCE) -> Path:
         except (OSError, ValueError):
             other = None
         if other is not None and other != (run.agent, run.model):
-            suffix = run.agent if other[0] != run.agent else \
-                f"{run.agent}-{(run.model or '').split('/')[-1]}"
+            suffix = f"{run.agent}-{(run.model or '').split('/')[-1]}"
             folder = root / run.task / run.phase / f"{stamp}-{run.attempt}-{suffix}"
+            counter = 2
+            while folder.exists():
+                # A third pair in the same second: keep going until an
+                # unused folder, unless it is this pair again (a
+                # duplicate, refused by mkdir below).
+                try:
+                    recorded = json.loads((folder / "run.json").read_text())
+                    other = (recorded.get("agent"), recorded.get("model"))
+                except (OSError, ValueError):
+                    other = None
+                if other == (run.agent, run.model):
+                    break
+                folder = root / run.task / run.phase / \
+                    f"{stamp}-{run.attempt}-{suffix}-{counter}"
+                counter += 1
     folder.mkdir(parents=True)
     shutil.copytree(output, folder / "output")
     (folder / "run.json").write_text(json.dumps(asdict(run), indent=2) + "\n")

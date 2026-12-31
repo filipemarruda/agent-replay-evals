@@ -34,7 +34,7 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from orl import evidence
+from orl import calibrate, evidence
 from orl.calibrate import is_prepaid
 from orl.evidence import Run
 
@@ -362,7 +362,9 @@ def _task(name: str, runs: list[Run]) -> dict:
     for run in runs:
         if run.phase != "calibrate" or run.failure:
             continue
-        entry = calibration.setdefault(run.agent, {"passed": 0, "scored": 0})
+        pair = next((a.key for a in calibrate.AGENTS if a.matches(run)),
+                    run.agent if not run.model else f"{run.agent}+{run.model}")
+        entry = calibration.setdefault(pair, {"passed": 0, "scored": 0})
         entry["scored"] += 1
         entry["passed"] += run.reward == 1.0
     scored = sum(e["scored"] for e in calibration.values())

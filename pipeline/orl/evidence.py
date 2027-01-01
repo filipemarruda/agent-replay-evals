@@ -278,7 +278,7 @@ def save(run: Run, output: Path, root: Path = EVIDENCE) -> Path:
                 counter += 1
     folder.mkdir(parents=True)
     shutil.copytree(output, folder / "output")
-    (folder / "run.json").write_text(json.dumps(asdict(run), indent=2) + "\n", encoding="utf-8")
+    (folder / "run.json").write_text(json.dumps(asdict(run), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return folder
 
 

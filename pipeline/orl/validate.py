@@ -92,7 +92,7 @@ def variant(task: Path, name: str, solution: Path | None) -> Path:
 def fails_as_expected(trial: Path, expected: dict) -> bool:
     """A 0 on the parent commit only counts if the tests ran and the fixed ones failed."""
     try:
-        problems = json.loads((trial / "verifier/grade.json").read_text())["problems"]
+        problems = json.loads((trial / "verifier/grade.json").read_text(encoding="utf-8"))["problems"]
     except (OSError, ValueError):
         return False
     text = "\n".join(problems)
@@ -158,7 +158,7 @@ def _proven(task: Path, digest: str, step: tuple, runs: list) -> Check | None:
     if len(recent) < attempts or any(r.failure is not None or r.reward != expected for r in recent):
         return None
     if name == "nop":
-        expected_json = json.loads((task / "tests/expected.json").read_text())
+        expected_json = json.loads((task / "tests/expected.json").read_text(encoding="utf-8"))
         if not all(_saved_grade_fails_as_expected(r, expected_json) for r in recent):
             return None
     return Check(name, expected, [expected] * attempts, True, cached=True)
@@ -185,13 +185,13 @@ def _run(task: Path, digest: str, stamp: str, step: tuple) -> Check:
         runs = harbor.read_trials(Path(temp, "harbor"), phase=f"validate-{name}", task_digest=digest,
                                   command=command, variant_digest=digest_of_variant)
         if not runs:
-            raise bench.BenchError(f"{job} left no trial:\n{Path(temp, 'output.log').read_text()[-3000:]}")
+            raise bench.BenchError(f"{job} left no trial:\n{Path(temp, 'output.log').read_text(encoding='utf-8', errors='replace')[-3000:]}")
         for trial, run in zip(trials, runs):
             evidence.save(run, trial)
         rewards = [run.reward for run in runs]
         ok = rewards == [expected] * attempts
         if name == "nop":
-            ok = ok and all(fails_as_expected(t, json.loads((task / "tests/expected.json").read_text())) for t in trials)
+            ok = ok and all(fails_as_expected(t, json.loads((task / "tests/expected.json").read_text(encoding="utf-8"))) for t in trials)
     bench.discard(job)
     return Check(name, expected, rewards, ok)
 
@@ -210,7 +210,7 @@ def _lint_proven(task: Path) -> bool:
     never report lint success from cache.
     """
     try:
-        marker = json.loads(_lint_marker(task).read_text())
+        marker = json.loads(_lint_marker(task).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     return (marker.get("task_folder_digest") == evidence.folder_digest(task)
@@ -305,7 +305,7 @@ def _run_battery(task: Path, only: list[str] | None = None, *, repeat: int | Non
     code = bench.wait(lint, every=3)
     with tempfile.TemporaryDirectory() as temp:
         bench.fetch(lint, Path(temp))
-        print(Path(temp, "output.log").read_text())
+        print(Path(temp, "output.log").read_text(encoding="utf-8", errors="replace"))
     bench.discard(lint)
     if code == 0:
         _record_lint(task)

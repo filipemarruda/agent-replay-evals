@@ -309,20 +309,20 @@ The spend guard's semantics are in the code
 [results](RESULTS.md):
 
 - The guard covers **every prepaid pair, from one pool** — in batch
-  2 that was the Radius pair alone; since #110 the Pi + Sonnet pair
-  (Anthropic API billing, prepaid per token) is guarded from the
-  same pool, and the largest-previous-charge bound takes the
-  largest charge from either prepaid pair. The subscription pair
-  reports a cost too, but a subscription pays for it, so it is not
-  charged against the guard — its marginal dollar cost is the flat
-  subscription, and its real cost is quota/time, **not measured**
-  here beyond the nominal figure above. The Pi + Sonnet pair's
-  per-attempt charge is likewise **not measured** until its pilot
-  runs; the arithmetic below is batch 2's Radius rate and does not
-  transfer to it. A three-pair batch plans 36 prepaid attempts (two
-  prepaid pairs × 18), 24 with adaptive stopping at the floor, so
-  the same US$5 pool covers proportionally less of a batch than the
-  table below suggests for batch 2's shape.
+  2 that was the Radius pair alone, and it still is: the Pi + Sonnet
+  pair added in #110 runs on an Anthropic subscription OAuth
+  credential (#116), so its reported cost is nominal like the
+  Claude Code pair's and is not charged against the guard. Both
+  subscription pairs report a cost, but a subscription pays for it;
+  their marginal dollar cost is the flat subscription, and their
+  real cost is quota/time, **not measured** here beyond the nominal
+  figures (the Pi + Sonnet pilot recorded a nominal US$0.31 for its
+  single attempt). The arithmetic below is batch 2's Radius rate
+  and does not transfer to the subscription pairs. A three-pair
+  batch still plans 18 prepaid attempts (one prepaid pair × 18),
+  12 with adaptive stopping at the floor, so the US$5 pool covers
+  the same share of a batch as the table below suggests for batch
+  2's shape.
 - The guard is **cumulative over all recorded evidence**, not per
   task or per batch: before starting each prepaid run, if recorded
   spend plus the largest previous charged run would cross US$5, it

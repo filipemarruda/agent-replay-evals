@@ -285,35 +285,43 @@ def test_the_third_pair_is_pinned_and_declared():
         "claude-code+claude-sonnet-5-6", "pi+deepseek-v4.1-flash",
         "pi+claude-sonnet-5-6"]
     # Same model as the Claude Code pair, same Pi version as the other
-    # Pi pair, Anthropic API route, prepaid billing, effort pinned.
+    # Pi pair, direct Anthropic route on a subscription OAuth
+    # credential (#116), effort pinned.
     assert PI_SONNET.model == CLAUDE.model == "anthropic/claude-sonnet-5-6"
     assert PI_SONNET.version == PI.version
     assert PI_SONNET.hosts == ["api.anthropic.com"]
-    assert PI_SONNET.billing == "prepaid"
+    assert PI_SONNET.billing == "subscription"
     assert set(PI_SONNET.secrets) == {"ANTHROPIC_API_KEY"}
     assert PI_SONNET.extra == ["--agent-env", "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}"]
     for agent in AGENTS:
         assert agent.reasoning_effort == "medium"
         assert "reasoning_effort=medium" in agent.options
-    assert [a.billing for a in AGENTS] == ["subscription", "prepaid", "prepaid"]
+    assert [a.billing for a in AGENTS] == ["subscription", "prepaid", "subscription"]
 
 
-def test_prepaid_is_decided_by_pair_not_model_string():
-    # Pi + Sonnet reports an anthropic/ model like the subscription
-    # pair, but Anthropic API billing charges per token.
+def test_prepaid_is_decided_by_pair_not_harness_or_model_string():
+    # The two Pi pairs bill differently (#116): Pi + DeepSeek is
+    # prepaid through Radius; Pi + Sonnet runs on a subscription
+    # OAuth credential, so its reported cost is nominal like the
+    # Claude Code pair's, despite sharing the pi harness with the
+    # prepaid pair and the anthropic/ model with the subscription one.
     pi_sonnet = replace(BASE, agent="pi", model="anthropic/claude-sonnet-5-6",
                         cost_usd=0.40)
     subscription = replace(BASE, agent="claude-code",
                            model="anthropic/claude-sonnet-5-6", cost_usd=9.0)
     assert calibrate.is_prepaid(BASE)  # Pi + DeepSeek via Radius
-    # A Pi run recorded under an unexpected model string may still
-    # have charged a prepaid account: it counts against the guard.
+    # A Pi run recorded under an unexpected model string may still be
+    # the prepaid Radius pair: it counts against the guard.
     assert calibrate.is_prepaid(replace(BASE, model="mystery/model"))
-    assert calibrate.is_prepaid(pi_sonnet)
+    assert not calibrate.is_prepaid(pi_sonnet)
     assert not calibrate.is_prepaid(subscription)
-    assert calibrate.spent([BASE, pi_sonnet, subscription]) == pytest.approx(0.50)
+    # Only the Radius charge is real money; neither nominal figure is.
+    assert calibrate.spent([BASE, pi_sonnet, subscription]) == pytest.approx(0.10)
+    # A nominal run with no recorded cost does not stop the round;
+    # a prepaid one does.
+    assert calibrate.spent([replace(pi_sonnet, cost_usd=None)]) == 0
     with pytest.raises(Stop, match="prepaid run"):
-        calibrate.spent([replace(pi_sonnet, cost_usd=None)])
+        calibrate.spent([replace(BASE, cost_usd=None)])
 
 
 def test_the_two_pi_pairs_are_counted_separately(monkeypatch, tmp_path):
@@ -332,16 +340,21 @@ def test_the_two_pi_pairs_are_counted_separately(monkeypatch, tmp_path):
     assert fake.outcomes == []
 
 
-def test_the_spend_guard_covers_the_pi_sonnet_pair(monkeypatch, tmp_path):
+def test_the_spend_guard_does_not_charge_the_pi_sonnet_pair(monkeypatch, tmp_path):
     from orl.calibrate import PI_SONNET
-    # Pi+DeepSeek charges US$0.30; a Pi+Sonnet attempt is then refused
-    # under a US$0.50 limit, because the guard pool and its bound
-    # cover every prepaid pair, not only Radius.
-    fake = FakeBench(monkeypatch, tmp_path, [{"cost": 0.3}, {}])
+    # Pi+DeepSeek charges US$0.30 of prepaid money. Under a US$0.50
+    # limit the guard then refuses another prepaid attempt (0.30 spent
+    # + 0.30 largest charge crosses it), but a Pi+Sonnet attempt still
+    # runs: its cost is nominal subscription money (#116), and even a
+    # large nominal figure recorded for it must not enter the pool or
+    # its largest-charge bound.
+    fake = FakeBench(monkeypatch, tmp_path, [{"cost": 0.3}, {"cost": 4.9}, {}])
     calibrate.run([fake.task], 1, limit_usd=0.5, agents=[PI])
+    calibrate.run([fake.task], 1, limit_usd=0.5, agents=[PI_SONNET])
+    assert len(fake.outcomes) == 1  # the nominal attempt ran
     with pytest.raises(Stop, match="limit"):
-        calibrate.run([fake.task], 1, limit_usd=0.5, agents=[PI_SONNET])
-    assert len(fake.outcomes) == 1
+        calibrate.run([fake.task], 2, limit_usd=0.5, agents=[PI])
+    assert len(fake.outcomes) == 1  # refused before spending
 
 
 def test_agent_selection_names_pairs(monkeypatch):

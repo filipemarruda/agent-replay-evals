@@ -1,10 +1,13 @@
 """Runs jobs on the shared Docker bench, detached from the SSH session."""
 
 import hashlib
+import io
 import os
 import re
 import shlex
+import shutil
 import subprocess
+import tarfile
 import tempfile
 import time
 from contextlib import contextmanager
@@ -88,7 +91,16 @@ class BenchError(Exception):
 
 def _ssh(script: str, args: list[str], stdin: str = "") -> subprocess.CompletedProcess:
     remote = shlex.join(["bash", "-c", script, "bench", *args])
-    return subprocess.run([*SSH, HOST, remote], input=stdin, capture_output=True, text=True)
+    # The bench speaks UTF-8; decoding with the local locale (cp1252
+    # on a default Windows orchestrator) corrupts or crashes on
+    # non-ASCII output (#118).
+    return subprocess.run([*SSH, HOST, remote], input=stdin, capture_output=True,
+                          text=True, encoding="utf-8", errors="replace")
+
+
+def _ssh_bytes(script: str, stdin: bytes) -> subprocess.CompletedProcess:
+    remote = shlex.join(["bash", "-c", script, "bench"])
+    return subprocess.run([*SSH, HOST, remote], input=stdin, capture_output=True)
 
 
 def _check_name(job: str) -> None:
@@ -153,11 +165,43 @@ def _push(repo: Path) -> bool:
         return False
     skip = [f"--exclude={name}" for name in ("/jobs", "/evidence", "/tasks/*/AUTHORING.md", ".git", ".venv",
                                               ".superpowers", "__pycache__", ".pytest_cache", f"/{PUSH_MARKER}")]
-    subprocess.run(["rsync", "-az", "--delete", *skip, "-e", shlex.join(SSH), f"{repo}/", f"{HOST}:{PROJECT}/"], check=True)
+    if shutil.which("rsync"):
+        subprocess.run(["rsync", "-az", "--delete", *skip, "-e", shlex.join(SSH), f"{repo}/", f"{HOST}:{PROJECT}/"], check=True)
+    else:
+        _push_tar(repo, skip)
     written = _ssh(f"mkdir -p {PROJECT} && cat > {PROJECT}/{PUSH_MARKER}", [], digest + "\n")
     if written.returncode:
         raise BenchError(f"pushed, but could not record the push digest: {written.stderr.strip()}")
     return True
+
+
+def _push_tar(repo: Path, skip: list[str]) -> None:
+    """push() without a local rsync (stock Windows has none, #118).
+
+    Streams a tarball of exactly the mirrored tree — the set
+    repo_digest covers — over SSH stdin. The bench extracts it into
+    a staging folder under jobs/ (excluded from the mirror, so the
+    staging copy can neither be deleted by nor leak into the mirror)
+    and mirrors it into place with its own rsync --delete and the
+    same exclusions, so stale files still disappear and the digest
+    marker keeps its meaning: it is written by the caller only after
+    this returns.
+    """
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for rel, path in _mirrored(repo):
+            tar.add(path, arcname=rel, recursive=False)
+    script = f"""
+set -eu
+stage={PROJECT}/jobs/.orl-push-staging-$$
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage"
+tar xzf - -C "$stage"
+rsync -a --delete {shlex.join(skip)} "$stage"/ {PROJECT}/
+"""
+    done = _ssh_bytes(script, buffer.getvalue())
+    if done.returncode:
+        raise BenchError(f"push failed: {done.stderr.decode(errors='replace').strip()}")
 
 
 def push(repo: Path) -> bool:
@@ -217,7 +261,23 @@ def fetch(job: str, dest: Path) -> None:
     """Leaves out the agent's whole source tree: the verifier keeps its diff."""
     _check_name(job)
     dest.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["rsync", "-az", "--exclude=/harbor/*/artifacts/submission", "-e", shlex.join(SSH), f"{HOST}:{PROJECT}/jobs/{job}/", f"{dest}/"], check=True)
+    if shutil.which("rsync"):
+        subprocess.run(["rsync", "-az", "--exclude=/harbor/*/artifacts/submission", "-e", shlex.join(SSH), f"{HOST}:{PROJECT}/jobs/{job}/", f"{dest}/"], check=True)
+        return
+    # No local rsync (stock Windows, #118): the bench streams a
+    # tarball with the same submission exclusion. Job contents are
+    # agent-written, so extraction uses tarfile's data filter, which
+    # refuses absolute or traversing members instead of writing them.
+    done = subprocess.run(
+        [*SSH, HOST, f"tar czf - --exclude='harbor/*/artifacts/submission' -C {PROJECT}/jobs/{job} ."],
+        capture_output=True)
+    if done.returncode:
+        raise BenchError(f"fetch {job} failed: {done.stderr.decode(errors='replace').strip()}")
+    try:
+        with tarfile.open(fileobj=io.BytesIO(done.stdout), mode="r:gz") as tar:
+            tar.extractall(dest, filter="data")
+    except tarfile.TarError as error:
+        raise BenchError(f"fetch {job} failed: {error}") from error
 
 
 def discard(job: str) -> None:

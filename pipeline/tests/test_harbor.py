@@ -173,3 +173,11 @@ def test_grade_markers_without_a_verifier_phase_are_not_believed(tmp_path):
     [run] = read(tmp_path)
     assert "grade_started_at" not in run.timing
     assert run.timing["agent_execution_finished_at"] == "2026-12-28T10:00:30Z"
+
+
+def test_command_uses_forward_slashes_for_a_windows_task_path():
+    # The argv runs on the Linux bench; an orchestrator on Windows
+    # must not hand Harbor a backslash path (#118).
+    from pathlib import PureWindowsPath
+    c = harbor.command(PureWindowsPath("tasks") / "x", "pi", 1, "j")
+    assert c[c.index("-p") + 1] == "tasks/x"

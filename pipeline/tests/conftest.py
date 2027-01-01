@@ -28,5 +28,6 @@ def fake_ssh(monkeypatch):
         return subprocess.CompletedProcess(argv, code, out, "")
 
     monkeypatch.setattr(bench.subprocess, "run", run)
+    monkeypatch.setattr(bench.shutil, "which", lambda _: "/usr/bin/rsync")
     monkeypatch.setattr(bench.time, "sleep", lambda _: None)
     return seen

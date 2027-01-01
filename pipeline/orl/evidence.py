@@ -254,7 +254,7 @@ def save(run: Run, output: Path, root: Path = EVIDENCE) -> Path:
         # the same (two pairs run Pi). The same pair again is a
         # duplicate and still refused below, never replaced.
         try:
-            recorded = json.loads((folder / "run.json").read_text())
+            recorded = json.loads((folder / "run.json").read_text(encoding="utf-8"))
             other = (recorded.get("agent"), recorded.get("model"))
         except (OSError, ValueError):
             other = None
@@ -267,7 +267,7 @@ def save(run: Run, output: Path, root: Path = EVIDENCE) -> Path:
                 # unused folder, unless it is this pair again (a
                 # duplicate, refused by mkdir below).
                 try:
-                    recorded = json.loads((folder / "run.json").read_text())
+                    recorded = json.loads((folder / "run.json").read_text(encoding="utf-8"))
                     other = (recorded.get("agent"), recorded.get("model"))
                 except (OSError, ValueError):
                     other = None
@@ -278,12 +278,12 @@ def save(run: Run, output: Path, root: Path = EVIDENCE) -> Path:
                 counter += 1
     folder.mkdir(parents=True)
     shutil.copytree(output, folder / "output")
-    (folder / "run.json").write_text(json.dumps(asdict(run), indent=2) + "\n")
+    (folder / "run.json").write_text(json.dumps(asdict(run), indent=2) + "\n", encoding="utf-8")
     return folder
 
 
 def load_all(root: Path = EVIDENCE) -> list[Run]:
-    return [Run(**json.loads(p.read_text())) for p in sorted(root.glob("*/*/*/run.json"))]
+    return [Run(**json.loads(p.read_text(encoding="utf-8"))) for p in sorted(root.glob("*/*/*/run.json"))]
 
 
 STOP_REASONS = frozenset({"decided-in-band", "too-easy-threshold",
@@ -332,7 +332,7 @@ def save_stop(stop: CalibrationStop, root: Path = EVIDENCE) -> CalibrationStop:
 
 
 def _load_stop(path: Path) -> CalibrationStop:
-    stop = CalibrationStop(**json.loads(path.read_text()))
+    stop = CalibrationStop(**json.loads(path.read_text(encoding="utf-8")))
     # The path is part of the record: a file copied under another task,
     # phase or digest must not silently stop that task instead.
     if (stop.task, stop.phase) != (path.parent.parent.name, path.parent.name) \

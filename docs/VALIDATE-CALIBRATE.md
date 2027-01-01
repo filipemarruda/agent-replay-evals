@@ -572,8 +572,13 @@ be powerful, but it is sized by the code, not by taste:
   prompt — a password-only login fails), a 10 s connect timeout, and
   default host-key checking, so the bench's host key must already be
   in your `known_hosts` before the first run (connect once by hand and
-  verify the fingerprint). Your local machine needs `ssh` and `rsync`
-  clients.
+  verify the fingerprint). Your local machine needs an `ssh` client;
+  a local `rsync` is used when present, and without one (stock
+  Windows) push/fetch stream a tarball over SSH instead (#118), so
+  orchestrating from Windows needs no extra transport tooling. The
+  orchestrator may be Windows while the bench stays Linux: paths
+  handed to the bench use forward slashes and text crossing between
+  the two is decoded as UTF-8, not the local locale.
 - **Docker, usable by the SSH user** without `sudo`. No Docker
   version is pinned or tested by this repository — Harbor drives
   Docker, so a current stable Docker Engine is the assumption; the

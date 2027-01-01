@@ -173,3 +173,23 @@ def test_grade_markers_without_a_verifier_phase_are_not_believed(tmp_path):
     [run] = read(tmp_path)
     assert "grade_started_at" not in run.timing
     assert run.timing["agent_execution_finished_at"] == "2026-12-28T10:00:30Z"
+
+
+def test_command_uses_forward_slashes_for_a_windows_task_path():
+    # The argv runs on the Linux bench; an orchestrator on Windows
+    # must not hand Harbor a backslash path (#118).
+    from pathlib import PureWindowsPath
+    c = harbor.command(PureWindowsPath("tasks") / "x", "pi", 1, "j")
+    assert c[c.index("-p") + 1] == "tasks/x"
+
+
+def test_reads_a_utf8_result_json(tmp_path):
+    # Harbor writes UTF-8; reading with the orchestrator's locale
+    # (cp1252 on Windows) would corrupt non-ASCII fields (#118).
+    write_trial(tmp_path, "t1")
+    result = tmp_path / "t1/result.json"
+    data = json.loads(result.read_text(encoding="utf-8"))
+    data["exception_info"] = {"exception_type": "NãoRespondeu"}
+    result.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    [run] = read(tmp_path)
+    assert run.failure == "NãoRespondeu"

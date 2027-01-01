@@ -159,7 +159,7 @@ def _folder_digest(folder: Path) -> str:
 
 def _build_timeout(task: Path, section: tuple[str, ...]) -> int:
     try:
-        config = tomllib.loads((task / "task.toml").read_text())
+        config = tomllib.loads((task / "task.toml").read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as error:
         raise PrewarmError(f"{task.name}: cannot read task.toml: {error}") from error
     node = config
@@ -225,7 +225,7 @@ def _build(image: Image, stamp: str) -> Result:
         # only complete build log, and deleting it would force a
         # rebuild just to see why the first one failed.
         bench.fetch(job, Path(temp))
-        log = Path(temp, "output.log").read_text(errors="replace")
+        log = Path(temp, "output.log").read_text(encoding="utf-8", errors="replace")
     bench.discard(job)
     seconds = time.monotonic() - started
     marker = next((line.split()[1] for line in log.splitlines()

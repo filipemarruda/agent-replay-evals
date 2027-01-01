@@ -433,3 +433,19 @@ def test_a_pending_pi_job_is_not_adopted_by_the_other_pi_pair(monkeypatch, tmp_p
     assert len(fake.secrets) == 1  # Sonnet paid for its own attempt
     runs = evidence.load_all(evidence.EVIDENCE)
     assert [r.model for r in runs] == ["anthropic/claude-sonnet-5-6"]
+
+
+def test_ssh_and_vault_captures_pin_utf8(monkeypatch):
+    # Bench output and vault values are UTF-8; locale decoding on a
+    # Windows orchestrator (cp1252) must not corrupt them (#118).
+    import subprocess
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(kwargs)
+        return subprocess.CompletedProcess(argv, 0, "olá", "")
+
+    monkeypatch.setattr(calibrate.subprocess, "run", run)
+    assert calibrate._ssh("host", "true") == "olá"
+    assert calibrate.vault("ENTRY") == "olá"
+    assert all(k["encoding"] == "utf-8" for k in seen)

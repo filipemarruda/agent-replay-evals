@@ -289,7 +289,8 @@ def spent(runs: list[Run]) -> float:
 
 
 def _ssh(host: str, command: str) -> str:
-    return subprocess.run([*bench.SSH, host, command], check=True, capture_output=True, text=True).stdout
+    return subprocess.run([*bench.SSH, host, command], check=True, capture_output=True,
+                          text=True, encoding="utf-8", errors="replace").stdout
 
 
 def containers() -> str:
@@ -304,7 +305,10 @@ def host_memory_kb() -> int:
 
 def vault(name: str) -> str:
     code = f"import sys; sys.path.insert(0, {str(VAULT)!r}); import secrets; sys.stdout.write(secrets.get_raw({name!r}))"
-    value = subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True).stdout.strip()
+    # -X utf8: the child must also emit UTF-8, or a non-ASCII value
+    # leaves it in the locale encoding and the decode above fails.
+    value = subprocess.run([sys.executable, "-X", "utf8", "-c", code], check=True,
+                           capture_output=True, text=True, encoding="utf-8").stdout.strip()
     if not value:
         raise Stop(f"{name} is not in the vault")
     return value
@@ -371,7 +375,7 @@ def _attempt(task: Path, agent: Agent, phase: str, number: int, known: list[Run]
         trials = harbor.trial_dirs(Path(temp, "harbor"))
         runs = harbor.read_trials(Path(temp, "harbor"), phase=phase, task_digest=digest, command=command)
         if len(runs) != 1:
-            raise bench.BenchError(f"{job} left {len(runs)} trials:\n{Path(temp, 'output.log').read_text()[-3000:]}")
+            raise bench.BenchError(f"{job} left {len(runs)} trials:\n{Path(temp, 'output.log').read_text(encoding='utf-8', errors='replace')[-3000:]}")
         run = replace(runs[0], attempt=number)
         # A round can be cut after saving the result and before discarding the job.
         if not any((r.task, r.agent, r.model, r.started_at)

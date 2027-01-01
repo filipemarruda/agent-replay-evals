@@ -1,10 +1,13 @@
 """Runs jobs on the shared Docker bench, detached from the SSH session."""
 
 import hashlib
+import io
 import os
 import re
 import shlex
+import shutil
 import subprocess
+import tarfile
 import tempfile
 import time
 from contextlib import contextmanager
@@ -88,7 +91,18 @@ class BenchError(Exception):
 
 def _ssh(script: str, args: list[str], stdin: str = "") -> subprocess.CompletedProcess:
     remote = shlex.join(["bash", "-c", script, "bench", *args])
-    return subprocess.run([*SSH, HOST, remote], input=stdin, capture_output=True, text=True)
+    # Bytes on the wire, decoded explicitly: the bench speaks UTF-8,
+    # and locale decoding (cp1252 on a default Windows orchestrator)
+    # corrupts or crashes on non-ASCII output. Text-mode stdin would
+    # also translate the secret payload's newlines to CRLF on
+    # Windows, and the bench would source values with trailing
+    # carriage returns (#118).
+    done = subprocess.run([*SSH, HOST, remote], input=stdin.encode("utf-8"),
+                          capture_output=True)
+    return subprocess.CompletedProcess(
+        done.args, done.returncode,
+        done.stdout.decode("utf-8", errors="replace"),
+        done.stderr.decode("utf-8", errors="replace"))
 
 
 def _check_name(job: str) -> None:
@@ -119,8 +133,36 @@ def _mirrored(repo: Path):
             yield rel.as_posix(), path
 
 
-def repo_digest(repo: Path) -> str:
-    """Content fingerprint of the mirrored tree (path, mode, bytes)."""
+def _mode(rel: str, path: Path, normalize_sh: bool = False) -> int:
+    """The mode one transport installs for an entry.
+
+    Shell scripts are executable by convention in this pipeline
+    (solve.sh, test.sh, cheats), but a Windows checkout records no
+    executable bit, so the tar transport normalises *.sh to +x or
+    it would install them non-executable. The rsync transport
+    installs actual modes, so its digest keeps them: normalising
+    there would hide a later chmod +x from the skip check (#118).
+    """
+    mode = path.lstat().st_mode & 0o777
+    return mode | 0o111 if normalize_sh and rel.endswith(".sh") else mode
+
+
+def _digest_entry(digest, rel: str, kind: str, mode: int, data: bytes) -> None:
+    # Kind too: an empty file and an empty directory with the same
+    # mode must not fingerprint alike, or replacing one with the
+    # other would skip the push that mirrors the change.
+    content = hashlib.sha256(data).hexdigest()
+    digest.update(f"{rel}\0{kind}\0{oct(mode)}\0{content}\n".encode())
+
+
+def repo_digest(repo: Path, normalize_sh: bool = False) -> str:
+    """Content fingerprint of the mirrored tree (path, mode, bytes).
+
+    With normalize_sh, the fingerprint of the tree as the tar
+    transport installs it (scripts +x); without, actual modes, as
+    rsync installs them. A marker left by either transport must
+    match one of the two for the tree to count as unchanged.
+    """
     digest = hashlib.sha256()
     for rel, path in _mirrored(repo):
         # A symlink mirrors as a symlink (rsync -a), so its target is the
@@ -128,11 +170,7 @@ def repo_digest(repo: Path) -> str:
         kind = "link" if path.is_symlink() else "dir" if path.is_dir() else "file"
         data = (os.readlink(path).encode() if path.is_symlink()
                 else b"" if path.is_dir() else path.read_bytes())
-        content = hashlib.sha256(data).hexdigest()
-        # Kind too: an empty file and an empty directory with the same
-        # mode must not fingerprint alike, or replacing one with the
-        # other would skip the push that mirrors the change.
-        digest.update(f"{rel}\0{kind}\0{oct(path.lstat().st_mode & 0o777)}\0{content}\n".encode())
+        _digest_entry(digest, rel, kind, _mode(rel, path, normalize_sh), data)
     return digest.hexdigest()
 
 
@@ -149,16 +187,75 @@ def _push(repo: Path) -> bool:
     """
     digest = repo_digest(repo)
     marker = _ssh(f"cat {PROJECT}/{PUSH_MARKER} 2>/dev/null || true", [])
-    if marker.returncode == 0 and marker.stdout.strip() == digest:
+    if marker.returncode == 0 and marker.stdout.strip() in (
+            digest, repo_digest(repo, normalize_sh=True)):
         return False
     skip = [f"--exclude={name}" for name in ("/jobs", "/evidence", "/tasks/*/AUTHORING.md", ".git", ".venv",
                                               ".superpowers", "__pycache__", ".pytest_cache", f"/{PUSH_MARKER}")]
-    subprocess.run(["rsync", "-az", "--delete", *skip, "-e", shlex.join(SSH), f"{repo}/", f"{HOST}:{PROJECT}/"], check=True)
+    if shutil.which("rsync"):
+        subprocess.run(["rsync", "-az", "--delete", *skip, "-e", shlex.join(SSH), f"{repo}/", f"{HOST}:{PROJECT}/"], check=True)
+    else:
+        # The marker must name the snapshot actually sent, which the
+        # tar transport digests as it builds it.
+        digest = _push_tar(repo, skip)
     written = _ssh(f"mkdir -p {PROJECT} && cat > {PROJECT}/{PUSH_MARKER}", [], digest + "\n")
     if written.returncode:
         raise BenchError(f"pushed, but could not record the push digest: {written.stderr.strip()}")
     return True
 
+
+def _push_tar(repo: Path, skip: list[str]) -> str:
+    """push() without a local rsync (stock Windows has none, #118).
+
+    Builds a tarball of exactly the mirrored tree — the set
+    repo_digest covers — in a temp file (streamed to the bench, not
+    buffered in memory), digesting each entry from the same bytes
+    that go into the tarball, so the returned digest names the
+    snapshot sent even if the live tree is edited mid-push. The
+    bench extracts into a fresh staging folder under jobs/
+    (excluded from the mirror, so staging can neither be deleted by
+    nor leak into the mirror) and mirrors it into place with its
+    own rsync --delete and the same exclusions, so stale files
+    still disappear. The caller writes the digest marker only after
+    this returns.
+    """
+    digest = hashlib.sha256()
+    with tempfile.TemporaryFile() as snapshot:
+        with tarfile.open(fileobj=snapshot, mode="w:gz") as tar:
+            for rel, path in _mirrored(repo):
+                kind = "link" if path.is_symlink() else "dir" if path.is_dir() else "file"
+                data = (os.readlink(path).encode() if path.is_symlink()
+                        else b"" if path.is_dir() else path.read_bytes())
+                _digest_entry(digest, rel, kind, _mode(rel, path, normalize_sh=True), data)
+                info = tar.gettarinfo(path, arcname=rel)
+                info.mode = _mode(rel, path, normalize_sh=True)
+                if kind == "file":
+                    # Size from the captured bytes, not the live file:
+                    # an edit between read and addfile must not
+                    # truncate or pad the snapshot the digest names.
+                    info.size = len(data)
+                tar.addfile(info, io.BytesIO(data) if kind == "file" else None)
+        snapshot.seek(0)
+        script = f"""
+set -eu
+stage=$(mktemp -d {PROJECT}/jobs/.orl-push-staging-XXXXXX)
+trap 'rm -rf "$stage"' EXIT
+tar xzf - -C "$stage"
+rsync -a --delete {shlex.join(skip)} "$stage"/ {PROJECT}/
+"""
+        remote = shlex.join(["bash", "-c", script, "bench"])
+        with tempfile.TemporaryFile() as errors:
+            proc = subprocess.Popen([*SSH, HOST, remote], stdin=subprocess.PIPE,
+                                    stdout=subprocess.DEVNULL, stderr=errors)
+            try:
+                shutil.copyfileobj(snapshot, proc.stdin)
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass  # the bench side failed; its stderr says why
+            if proc.wait():
+                errors.seek(0)
+                raise BenchError(f"push failed: {errors.read().decode(errors='replace').strip()}")
+    return digest.hexdigest()
 
 def push(repo: Path) -> bool:
     """_push under the local lock: rsync and marker must not interleave."""
@@ -217,7 +314,33 @@ def fetch(job: str, dest: Path) -> None:
     """Leaves out the agent's whole source tree: the verifier keeps its diff."""
     _check_name(job)
     dest.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["rsync", "-az", "--exclude=/harbor/*/artifacts/submission", "-e", shlex.join(SSH), f"{HOST}:{PROJECT}/jobs/{job}/", f"{dest}/"], check=True)
+    if shutil.which("rsync"):
+        subprocess.run(["rsync", "-az", "--exclude=/harbor/*/artifacts/submission", "-e", shlex.join(SSH), f"{HOST}:{PROJECT}/jobs/{job}/", f"{dest}/"], check=True)
+        return
+    # No local rsync (stock Windows, #118): the bench streams a
+    # tarball with the same submission exclusion. Job contents are
+    # agent-written, so extraction uses tarfile's data filter, which
+    # refuses absolute or traversing members instead of writing them.
+    # Both spellings of the exclusion: GNU tar matches the bare
+    # pattern against ./-prefixed members, other tars may not.
+    remote = (f"tar czf - --exclude='harbor/*/artifacts/submission' "
+              f"--exclude='./harbor/*/artifacts/submission' -C {PROJECT}/jobs/{job} .")
+    with tempfile.TemporaryFile() as errors:
+        proc = subprocess.Popen([*SSH, HOST, remote], stdout=subprocess.PIPE,
+                                stderr=errors)
+        try:
+            with tarfile.open(fileobj=proc.stdout, mode="r|gz") as tar:
+                tar.extractall(dest, filter="data")
+        except tarfile.TarError as error:
+            proc.kill()
+            proc.wait()
+            errors.seek(0)
+            detail = errors.read().decode(errors="replace").strip()
+            raise BenchError(f"fetch {job} failed: {error}"
+                             + (f" ({detail})" if detail else "")) from error
+        if proc.wait():
+            errors.seek(0)
+            raise BenchError(f"fetch {job} failed: {errors.read().decode(errors='replace').strip()}")
 
 
 def discard(job: str) -> None:

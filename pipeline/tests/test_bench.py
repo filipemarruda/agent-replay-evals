@@ -135,3 +135,186 @@ def test_local_lock_windows_fallback(monkeypatch):
     with bench.local_lock("test-windows"):
         pass
     assert calls == [1, 2]
+
+
+def _tarball(members):
+    import io
+    import tarfile
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def _no_rsync(monkeypatch):
+    monkeypatch.setattr(bench.shutil, "which", lambda _: None)
+
+
+class _FakePopen:
+    """Stands for the ssh subprocess: canned stdout, records stdin."""
+
+    def __init__(self, stdout=b"", returncode=0, stderr=b""):
+        import io
+
+        class _Stdin(io.BytesIO):
+            def close(self):  # the code closes it; keep the bytes readable
+                pass
+
+        self.stdout = io.BytesIO(stdout)
+        self.stdin = _Stdin()
+        self._returncode, self._stderr = returncode, stderr
+        self.argv = None
+
+    def __call__(self, argv, stdin=None, stdout=None, stderr=None):
+        self.argv = argv
+        if stderr is not None and self._stderr:
+            stderr.write(self._stderr)
+        return self
+
+    def wait(self):
+        return self._returncode
+
+    def kill(self):
+        pass
+
+
+def test_fetch_without_rsync_streams_a_tarball(monkeypatch, tmp_path):
+    _no_rsync(monkeypatch)
+    fake = _FakePopen(_tarball({"./output.log": "olá\n".encode(),
+                                 "./harbor/t1/result.json": b"{}"}))
+    monkeypatch.setattr(bench.subprocess, "Popen", fake)
+    bench.fetch("job-1", tmp_path / "dest")
+    assert (tmp_path / "dest/output.log").read_text(encoding="utf-8") == "olá\n"
+    assert (tmp_path / "dest/harbor/t1/result.json").exists()
+    remote = fake.argv[-1]
+    assert "tar czf -" in remote
+    assert "--exclude='harbor/*/artifacts/submission'" in remote
+    assert "--exclude='./harbor/*/artifacts/submission'" in remote
+
+
+def test_fetch_without_rsync_refuses_a_traversing_member(monkeypatch, tmp_path):
+    _no_rsync(monkeypatch)
+    fake = _FakePopen(_tarball({"../escape.txt": b"pwned", "./ok.txt": b"ok"}))
+    monkeypatch.setattr(bench.subprocess, "Popen", fake)
+    with pytest.raises(bench.BenchError):
+        bench.fetch("job-1", tmp_path / "dest")
+    assert not (tmp_path / "escape.txt").exists()
+
+
+def test_fetch_without_rsync_reports_a_bench_failure(monkeypatch, tmp_path):
+    _no_rsync(monkeypatch)
+    # A valid empty tarball, then a failing exit: the stderr surfaces.
+    fake = _FakePopen(_tarball({}), returncode=2, stderr="tar: não achei".encode())
+    monkeypatch.setattr(bench.subprocess, "Popen", fake)
+    with pytest.raises(bench.BenchError, match="não achei"):
+        bench.fetch("job-1", tmp_path / "dest")
+
+
+def test_push_without_rsync_streams_exactly_the_mirrored_tree(monkeypatch, tmp_path):
+    import io
+    import subprocess
+    import tarfile
+    _no_rsync(monkeypatch)
+    (tmp_path / "tasks/t").mkdir(parents=True)
+    (tmp_path / "tasks/t/instruction.md").write_text("fix it")
+    (tmp_path / "tasks/t/AUTHORING.md").write_text("notes")
+    (tmp_path / "tasks/t/solve.sh").write_text("#!/bin/sh\n")
+    (tmp_path / "evidence").mkdir()
+    (tmp_path / "evidence/run.json").write_text("{}")
+    (tmp_path / "jobs").mkdir()
+    for cache in (".git", ".venv", "__pycache__", ".pytest_cache"):
+        (tmp_path / cache).mkdir()
+        (tmp_path / cache / "junk").write_text("junk")
+    calls = []
+    fake = _FakePopen()
+
+    def run(argv, input=None, **kwargs):
+        calls.append((argv, input))
+        out = "stale\n" if len(calls) == 1 else ""
+        return subprocess.CompletedProcess(argv, 0, out.encode(), b"")
+
+    monkeypatch.setattr(bench.subprocess, "run", run)
+    monkeypatch.setattr(bench.subprocess, "Popen", fake)
+    assert bench.push(tmp_path) is True
+    assert len(calls) == 2  # marker read, marker write; tar went via Popen
+    payload = fake.stdin.getvalue()
+    with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as tar:
+        members = {m.name: m for m in tar.getmembers()}
+    assert "tasks/t/instruction.md" in members
+    assert not any("AUTHORING" in n or n.startswith(
+        ("evidence", "jobs", ".git", ".venv", "__pycache__", ".pytest_cache"))
+        for n in members)
+    # A Windows checkout has no executable bit; scripts still land +x.
+    assert members["tasks/t/solve.sh"].mode & 0o111
+    script = fake.argv[-1]
+    assert "mktemp -d" in script and "rsync -a --delete" in script
+    assert "--exclude=/jobs" in script and "--exclude=/evidence" in script
+    assert bench.repo_digest(tmp_path, normalize_sh=True).encode() in calls[1][1]
+
+
+def test_push_without_rsync_writes_no_marker_on_failure(monkeypatch, tmp_path):
+    import subprocess
+    _no_rsync(monkeypatch)
+    (tmp_path / "a.txt").write_text("new")
+    calls = []
+
+    def run(argv, input=None, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, b"stale\n", b"")
+
+    monkeypatch.setattr(bench.subprocess, "run", run)
+    monkeypatch.setattr(bench.subprocess, "Popen",
+                        _FakePopen(returncode=1, stderr=b"rsync: boom"))
+    with pytest.raises(bench.BenchError, match="boom"):
+        bench.push(tmp_path)
+    assert len(calls) == 1  # marker read only; no marker write
+
+
+def test_ssh_sends_bytes_and_decodes_utf8(monkeypatch):
+    import subprocess
+    seen = {}
+
+    def run(argv, input=None, **kwargs):
+        seen["input"] = input
+        return subprocess.CompletedProcess(argv, 0, "olá\n".encode(), b"")
+
+    monkeypatch.setattr(bench.subprocess, "run", run)
+    # Bytes on the wire: no locale decode, no CRLF translation of the
+    # secret payload's newlines on Windows (#118).
+    assert bench._ssh("true", [], "K=v\n").stdout == "olá\n"
+    assert seen["input"] == b"K=v\n"
+
+
+def test_digest_normalisation_is_tar_only(tmp_path):
+    # rsync installs actual modes, so its digest must see a chmod +x;
+    # the tar fingerprint normalises scripts and must not (#118).
+    script = tmp_path / "solve.sh"
+    script.write_text("#!/bin/sh\n")
+    script.chmod(0o644)
+    actual, normalized = bench.repo_digest(tmp_path), bench.repo_digest(tmp_path, normalize_sh=True)
+    assert actual != normalized
+    script.chmod(0o755)
+    assert bench.repo_digest(tmp_path) != actual
+    assert bench.repo_digest(tmp_path, normalize_sh=True) == normalized
+
+
+def test_push_without_rsync_skips_when_the_tar_marker_matches(monkeypatch, tmp_path):
+    import subprocess
+    _no_rsync(monkeypatch)
+    (tmp_path / "solve.sh").write_text("#!/bin/sh\n")
+    (tmp_path / "solve.sh").chmod(0o644)  # a Windows checkout records no +x
+    calls = []
+
+    def run(argv, input=None, **kwargs):
+        calls.append(argv)
+        marker = bench.repo_digest(tmp_path, normalize_sh=True) + "\n"
+        return subprocess.CompletedProcess(argv, 0, marker.encode(), b"")
+
+    monkeypatch.setattr(bench.subprocess, "run", run)
+    monkeypatch.setattr(bench.subprocess, "Popen",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not push")))
+    assert bench.push(tmp_path) is False
+    assert len(calls) == 1  # marker read only

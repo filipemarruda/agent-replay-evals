@@ -148,3 +148,16 @@ def test_timing_round_trips_and_old_runs_load(tmp_path):
     old = {k: v for k, v in asdict(a_run()).items() if k not in ("timing", "variant_digest")}
     (folder / "run.json").write_text(json.dumps(old))
     assert evidence.load_all(tmp_path / "old")[0].timing is None
+
+
+def test_run_json_round_trips_non_ascii(tmp_path):
+    # run.json is UTF-8 whatever the orchestrator's locale (#118):
+    # a non-ASCII failure label must survive save + load, and the
+    # bytes on disk must be UTF-8, not a locale encoding.
+    output = tmp_path / "out"
+    output.mkdir()
+    saved = evidence.save(a_run(failure="não respondeu — ção"), output,
+                          root=tmp_path / "evidence")
+    assert "não respondeu".encode("utf-8") in (saved / "run.json").read_bytes()
+    [run] = evidence.load_all(tmp_path / "evidence")
+    assert run.failure == "não respondeu — ção"

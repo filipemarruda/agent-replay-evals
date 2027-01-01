@@ -25,8 +25,11 @@ def command(task: Path, agent: str, attempts: int, job: str,
             model: str | None = None, hosts: list[str] | None = None,
             options: list[str] | None = None) -> list[str]:
     """Trials land in jobs/<job>/harbor, inside the folder the bench keeps for the job."""
+    # as_posix, not str: this argv runs on the bench (Linux), but the
+    # orchestrator building it may be Windows, where str(Path) joins
+    # with backslashes Harbor cannot resolve there (#118).
     argv = ["uvx", "--from", f"harbor=={VERSION}", "harbor", "run",
-            "-p", str(task), "-a", agent, "-k", str(attempts), "-n", "1", "--max-retries", "0",
+            "-p", task.as_posix(), "-a", agent, "-k", str(attempts), "-n", "1", "--max-retries", "0",
             # Images are content-addressed by Harbor (tag = hash of the
             # environment/ or tests/ folder), so variants of a task, which
             # share those folders byte for byte, reuse the built image and
@@ -43,7 +46,7 @@ def command(task: Path, agent: str, attempts: int, job: str,
 
 def _trials(job_dir: Path) -> list[tuple[Path, dict]]:
     """(trial folder, parsed result.json), oldest first, each parsed once."""
-    found = [(p.parent, json.loads(p.read_text())) for p in job_dir.glob("*/result.json")]
+    found = [(p.parent, json.loads(p.read_text(encoding="utf-8"))) for p in job_dir.glob("*/result.json")]
     return sorted(found, key=lambda item: item[1]["started_at"])
 
 
@@ -79,7 +82,7 @@ def _timing(folder: Path, trial: dict) -> dict[str, str] | None:
             if isinstance(span.get(edge), str) and _instant(span[edge]) is not None:
                 timing[f"{phase}_{edge}"] = span[edge]
     try:
-        marks = json.loads((folder / "verifier/timing.json").read_text())
+        marks = json.loads((folder / "verifier/timing.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         marks = {}
     if isinstance(marks, dict) and "verifier_started_at" in timing:
@@ -101,7 +104,7 @@ def _outage(trial_dir: Path, trial: dict) -> str | None:
     if trial["agent_info"].get("model_info") and result.get("n_input_tokens") == result.get("n_output_tokens") == 0:
         return "ModelNeverAnswered"
     log = trial_dir / "agent/pi.txt"
-    lines = log.read_text().splitlines() if log.exists() else []
+    lines = log.read_text(encoding="utf-8", errors="replace").splitlines() if log.exists() else []
     retries = [json.loads(line) for line in lines if line.startswith("{") and '"auto_retry_end"' in line[:40]]
     return "ModelUnavailable" if retries and not retries[-1]["success"] else None
 

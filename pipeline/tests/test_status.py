@@ -220,10 +220,14 @@ def test_cost_labeling_splits_prepaid_nominal_and_period():
                                 model="radius/deepseek-v4.1-flash"),
             dataclasses.replace(run(phase="calibrate", cost=8.14, started="2026-12-29T11:00:00+00:00"),
                                 model="anthropic/claude-sonnet-5-6"),
+            # Pi + Sonnet shares the pi harness with the prepaid pair
+            # but bills by subscription (#116): nominal, not prepaid.
+            dataclasses.replace(run(phase="calibrate", agent="pi", cost=0.31, started="2026-12-29T12:00:00+00:00"),
+                                model="anthropic/claude-sonnet-5-6"),
             run(phase="validate-nop")]  # validation records no cost
     summary = status.summarize(runs)
-    assert summary["cost"] == {"total_usd": 9.05, "prepaid_usd": 0.91,
-                               "nominal_usd": 8.14, "since": "2026-12-29",
+    assert summary["cost"] == {"total_usd": 9.36, "prepaid_usd": 0.91,
+                               "nominal_usd": 8.45, "since": "2026-12-29",
                                "last_24h_usd": 0.0}
     page = status.render_html(summary)
     assert "recorded across all evidence since 2026-12-29" in page

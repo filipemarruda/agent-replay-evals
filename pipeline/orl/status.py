@@ -463,10 +463,10 @@ def summarize(runs: list[Run], anonymize: bool = True,
                    "a signal, not a ranking.")
     # Cost labeling: the total is historical, across all recorded
     # evidence — not the current round. Split it the way the spend
-    # guard does (calibrate.is_prepaid): a prepaid pair's cost is
-    # charged per run — Radius, and Pi on the Anthropic API, whose
-    # anthropic/ model string alone would read as subscription;
-    # anything else reports a nominal cost paid by subscription.
+    # guard does (calibrate.is_prepaid): the prepaid pair's cost is
+    # charged per run (Pi + DeepSeek through Radius); both Sonnet
+    # pairs report a nominal cost paid by subscription. Decided by
+    # pair, not harness: the two Pi pairs bill differently.
     # "Recent" is the last 24h of evidence.
     costed = [r for r in runs if r.cost_usd]
     day_ago = datetime.now(UTC).timestamp() - 24 * 3600

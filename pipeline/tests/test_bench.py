@@ -252,7 +252,7 @@ def test_push_without_rsync_streams_exactly_the_mirrored_tree(monkeypatch, tmp_p
     script = fake.argv[-1]
     assert "mktemp -d" in script and "rsync -a --delete" in script
     assert "--exclude=/jobs" in script and "--exclude=/evidence" in script
-    assert bench.repo_digest(tmp_path).encode() in calls[1][1]
+    assert bench.repo_digest(tmp_path, normalize_sh=True).encode() in calls[1][1]
 
 
 def test_push_without_rsync_writes_no_marker_on_failure(monkeypatch, tmp_path):
@@ -286,3 +286,16 @@ def test_ssh_sends_bytes_and_decodes_utf8(monkeypatch):
     # secret payload's newlines on Windows (#118).
     assert bench._ssh("true", [], "K=v\n").stdout == "olá\n"
     assert seen["input"] == b"K=v\n"
+
+
+def test_digest_normalisation_is_tar_only(tmp_path):
+    # rsync installs actual modes, so its digest must see a chmod +x;
+    # the tar fingerprint normalises scripts and must not (#118).
+    script = tmp_path / "solve.sh"
+    script.write_text("#!/bin/sh\n")
+    script.chmod(0o644)
+    actual, normalized = bench.repo_digest(tmp_path), bench.repo_digest(tmp_path, normalize_sh=True)
+    assert actual != normalized
+    script.chmod(0o755)
+    assert bench.repo_digest(tmp_path) != actual
+    assert bench.repo_digest(tmp_path, normalize_sh=True) == normalized

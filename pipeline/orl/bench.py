@@ -133,17 +133,18 @@ def _mirrored(repo: Path):
             yield rel.as_posix(), path
 
 
-def _mode(rel: str, path: Path) -> int:
-    """The mode the mirror installs for one entry.
+def _mode(rel: str, path: Path, normalize_sh: bool = False) -> int:
+    """The mode one transport installs for an entry.
 
     Shell scripts are executable by convention in this pipeline
     (solve.sh, test.sh, cheats), but a Windows checkout records no
-    executable bit, so the tar transport would install them
-    non-executable. Normalising here keeps the digest, the tarball,
-    and the bench in agreement about what was mirrored (#118).
+    executable bit, so the tar transport normalises *.sh to +x or
+    it would install them non-executable. The rsync transport
+    installs actual modes, so its digest keeps them: normalising
+    there would hide a later chmod +x from the skip check (#118).
     """
     mode = path.lstat().st_mode & 0o777
-    return mode | 0o111 if rel.endswith(".sh") else mode
+    return mode | 0o111 if normalize_sh and rel.endswith(".sh") else mode
 
 
 def _digest_entry(digest, rel: str, kind: str, mode: int, data: bytes) -> None:
@@ -154,8 +155,14 @@ def _digest_entry(digest, rel: str, kind: str, mode: int, data: bytes) -> None:
     digest.update(f"{rel}\0{kind}\0{oct(mode)}\0{content}\n".encode())
 
 
-def repo_digest(repo: Path) -> str:
-    """Content fingerprint of the mirrored tree (path, mode, bytes)."""
+def repo_digest(repo: Path, normalize_sh: bool = False) -> str:
+    """Content fingerprint of the mirrored tree (path, mode, bytes).
+
+    With normalize_sh, the fingerprint of the tree as the tar
+    transport installs it (scripts +x); without, actual modes, as
+    rsync installs them. A marker left by either transport must
+    match one of the two for the tree to count as unchanged.
+    """
     digest = hashlib.sha256()
     for rel, path in _mirrored(repo):
         # A symlink mirrors as a symlink (rsync -a), so its target is the
@@ -163,7 +170,7 @@ def repo_digest(repo: Path) -> str:
         kind = "link" if path.is_symlink() else "dir" if path.is_dir() else "file"
         data = (os.readlink(path).encode() if path.is_symlink()
                 else b"" if path.is_dir() else path.read_bytes())
-        _digest_entry(digest, rel, kind, _mode(rel, path), data)
+        _digest_entry(digest, rel, kind, _mode(rel, path, normalize_sh), data)
     return digest.hexdigest()
 
 
@@ -180,7 +187,8 @@ def _push(repo: Path) -> bool:
     """
     digest = repo_digest(repo)
     marker = _ssh(f"cat {PROJECT}/{PUSH_MARKER} 2>/dev/null || true", [])
-    if marker.returncode == 0 and marker.stdout.strip() == digest:
+    if marker.returncode == 0 and marker.stdout.strip() in (
+            digest, repo_digest(repo, normalize_sh=True)):
         return False
     skip = [f"--exclude={name}" for name in ("/jobs", "/evidence", "/tasks/*/AUTHORING.md", ".git", ".venv",
                                               ".superpowers", "__pycache__", ".pytest_cache", f"/{PUSH_MARKER}")]
@@ -218,9 +226,14 @@ def _push_tar(repo: Path, skip: list[str]) -> str:
                 kind = "link" if path.is_symlink() else "dir" if path.is_dir() else "file"
                 data = (os.readlink(path).encode() if path.is_symlink()
                         else b"" if path.is_dir() else path.read_bytes())
-                _digest_entry(digest, rel, kind, _mode(rel, path), data)
+                _digest_entry(digest, rel, kind, _mode(rel, path, normalize_sh=True), data)
                 info = tar.gettarinfo(path, arcname=rel)
-                info.mode = _mode(rel, path)
+                info.mode = _mode(rel, path, normalize_sh=True)
+                if kind == "file":
+                    # Size from the captured bytes, not the live file:
+                    # an edit between read and addfile must not
+                    # truncate or pad the snapshot the digest names.
+                    info.size = len(data)
                 tar.addfile(info, io.BytesIO(data) if kind == "file" else None)
         snapshot.seek(0)
         script = f"""
@@ -321,7 +334,10 @@ def fetch(job: str, dest: Path) -> None:
         except tarfile.TarError as error:
             proc.kill()
             proc.wait()
-            raise BenchError(f"fetch {job} failed: {error}") from error
+            errors.seek(0)
+            detail = errors.read().decode(errors="replace").strip()
+            raise BenchError(f"fetch {job} failed: {error}"
+                             + (f" ({detail})" if detail else "")) from error
         if proc.wait():
             errors.seek(0)
             raise BenchError(f"fetch {job} failed: {errors.read().decode(errors='replace').strip()}")

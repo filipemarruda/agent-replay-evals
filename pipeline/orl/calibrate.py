@@ -305,8 +305,10 @@ def host_memory_kb() -> int:
 
 def vault(name: str) -> str:
     code = f"import sys; sys.path.insert(0, {str(VAULT)!r}); import secrets; sys.stdout.write(secrets.get_raw({name!r}))"
-    value = subprocess.run([sys.executable, "-c", code], check=True, capture_output=True,
-                           text=True, encoding="utf-8").stdout.strip()
+    # -X utf8: the child must also emit UTF-8, or a non-ASCII value
+    # leaves it in the locale encoding and the decode above fails.
+    value = subprocess.run([sys.executable, "-X", "utf8", "-c", code], check=True,
+                           capture_output=True, text=True, encoding="utf-8").stdout.strip()
     if not value:
         raise Stop(f"{name} is not in the vault")
     return value

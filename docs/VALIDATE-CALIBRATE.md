@@ -523,7 +523,7 @@ one model.
 |---|---|---|---|---|---|
 | `claude-code+claude-sonnet-5-6` | `claude-code` 2.1.358 | `anthropic/claude-sonnet-5-6` | Anthropic, `api.anthropic.com` | a Claude subscription (OAuth token); reported cost is nominal | vault entry `AGENT_REPLAY_EVALS_CLAUDE_TOKEN` |
 | `pi+deepseek-v4.1-flash` | `pi` 1.12.0 | `radius/deepseek-v4.1-flash` | Radius gateway, `radius.pi.dev` | prepaid API quota (Radius) | vault entry `AGENT_REPLAY_EVALS_RADIUS_KEY` |
-| `pi+claude-sonnet-5-6` | `pi` 1.12.0 | `anthropic/claude-sonnet-5-6` | Pi's `anthropic` provider, `api.anthropic.com` | prepaid API billing (Anthropic), guarded like Radius | vault entry `AGENT_REPLAY_EVALS_ANTHROPIC_KEY` (an Anthropic API key) |
+| `pi+claude-sonnet-5-6` | `pi` 1.12.0 | `anthropic/claude-sonnet-5-6` | Pi's `anthropic` provider, `api.anthropic.com`, subscription OAuth credential | the same Claude subscription as the Claude Code pair; reported cost is nominal | vault entry `AGENT_REPLAY_EVALS_ANTHROPIC_KEY` (a subscription OAuth credential; the name predates the route, #116) |
 
 Reasoning effort is pinned to `medium` for every pair, passed
 explicitly (`reasoning_effort=medium`). That is each harness's
@@ -534,20 +534,23 @@ calibrated per harness/model; equal labels are a declaration, not
 proof of equal reasoning tokens, and the harness contrast includes
 whatever each harness does with the label.
 
-Why Pi + Sonnet goes direct to the Anthropic API and not through
-Radius: Pi's shipped catalog pins `claude-sonnet-5-6` on its
-`anthropic` provider, so the model id, route, and host can be
-declared exactly. The Radius catalog is dynamic — fetched from the
-gateway and overlaid per account after authentication — so whether
-it offers Sonnet, under what id, and at what price cannot be pinned
-or declared from public evidence; a round that needs that route
-must first record what the account's catalog actually contains.
-The direct route's cost is a new credential: an Anthropic API key
-in the vault (below). Neither the Claude subscription token nor the
-Radius key substitutes for it, and the spend guard treats the pair
-as prepaid because Anthropic API billing charges per token — its
-recorded `anthropic/` cost is real money, unlike the subscription
-pair's nominal figure.
+Why Pi + Sonnet goes direct to Anthropic and not through Radius:
+Pi's shipped catalog pins `claude-sonnet-5-6` on its `anthropic`
+provider, so the model id, route, and host can be declared exactly.
+The Radius catalog is dynamic — fetched from the gateway and
+overlaid per account after authentication — so whether it offers
+Sonnet, under what id, and at what price cannot be pinned or
+declared from public evidence; a round that needs that route must
+first record what the account's catalog actually contains. The
+direct route authenticates with an Anthropic subscription OAuth
+credential (#116) — the pilot of the pair proved that route, so the
+pair is declared `subscription`, not prepaid: a flat subscription
+pays, its recorded `anthropic/` cost is nominal like the Claude
+Code pair's, and the prepaid spend guard does not charge it. The
+credential still needs its own vault entry (below), because Pi
+reads it from `ANTHROPIC_API_KEY` inside its container while Claude
+Code reads `CLAUDE_CODE_OAUTH_TOKEN`; the Radius key substitutes
+for neither.
 
 `--agent <pair-key>` (repeatable) selects a subset of the pairs; it
 does not add pairs. A bare harness name works only when it names one
@@ -729,14 +732,22 @@ The three entries the fixed pairs expect (names overridable with
 
   (Adjust the path if `ORL_VAULT` points elsewhere, and the entry name
   if you overrode it.)
-- `AGENT_REPLAY_EVALS_ANTHROPIC_KEY` — an Anthropic API key for the
-  Pi + Sonnet pair (prepaid side). Same `put` pattern as the Radius
-  key. This is the one credential the third pair adds: without it,
-  that pair's attempts stop with `AGENT_REPLAY_EVALS_ANTHROPIC_KEY is
-  not in the vault` before any spend, and a pilot of the pair cannot
-  start. An API key with a workspace spend limit set on the
-  Anthropic side is a sensible second guard behind the pipeline's
-  own US$5 threshold.
+- `AGENT_REPLAY_EVALS_ANTHROPIC_KEY` — the Anthropic subscription
+  OAuth credential for the Pi + Sonnet pair (subscription side,
+  #116). The entry name predates the piloted route and is kept so
+  existing vaults keep working; rename it with
+  `ORL_ANTHROPIC_VAULT_NAME` if you prefer. Same `put` pattern as
+  the Radius key. This is the one credential the third pair adds:
+  without it, that pair's attempts stop with
+  `AGENT_REPLAY_EVALS_ANTHROPIC_KEY is not in the vault` before any
+  attempt, and a pilot of the pair cannot start. It is not an API
+  key and charges nothing per token; what it consumes is
+  subscription quota, shared with the Claude Code pair. Do not put
+  an Anthropic API key in this entry: the pair is declared
+  subscription-billed, so per-token charges from an API key would
+  be recorded as nominal and the prepaid guard would not see them.
+  A fork that wants API-key billing must flip the pair's `billing`
+  back to `prepaid` in `calibrate.py` with it.
 
 **How secrets travel.** Calibration reads the value from the vault on
 your machine and passes it to the bench over the SSH session's stdin —
@@ -874,21 +885,23 @@ for planning a first round:
   `--prewarm-parallel 2` if the bench is not saturated); without it
   they land inside the first attempt of each task.
 - **Dollars per attempt** are measured for the Radius pair in
-  [`COSTS.md`](COSTS.md); the Pi + Sonnet pair's per-attempt cost is
-  **not measured** until its pilot runs, and this page does not
-  guess it. What exists is the spend guard over every prepaid pair
-  from one pool: before starting a prepaid run (Radius or Anthropic
-  API), if recorded prepaid spend in the evidence **plus the
-  largest previous prepaid charge** (either pair's — the next
-  attempt's charge is unknown, so the bound is conservative) would
-  cross **US$5**, calibration stops instead of starting. Read that
-  precisely: US$5 is a *stopping threshold*, not a cap — a run
-  already started can take the total past it; it is cumulative over
-  all recorded evidence, not per task or per batch; it assumes one
-  calibrator process at a time; a prepaid run with no recorded cost
-  stops the round rather than being treated as free; and the
-  subscription (Claude Code) side is not charged against it at all —
-  its cost is subscription quota and time. The limit is
+  [`COSTS.md`](COSTS.md); the Pi + Sonnet pair's pilot recorded a
+  nominal US$0.31 for its single attempt — nominal, because a flat
+  subscription pays (#116), so the figure prices quota consumption
+  only by analogy and is never charged against the guard. What
+  exists is the spend guard over the prepaid pair: before starting
+  a prepaid run (Pi + DeepSeek through Radius, the one prepaid
+  pair), if recorded prepaid spend in the evidence **plus the
+  largest previous prepaid charge** (the next attempt's charge is
+  unknown, so the bound is conservative) would cross **US$5**,
+  calibration stops instead of starting. Read that precisely: US$5
+  is a *stopping threshold*, not a cap — a run already started can
+  take the total past it; it is cumulative over all recorded
+  evidence, not per task or per batch; it assumes one calibrator
+  process at a time; a prepaid run with no recorded cost stops the
+  round rather than being treated as free; and neither subscription
+  pair (Claude Code + Sonnet, Pi + Sonnet) is charged against it at
+  all — their cost is subscription quota and time. The limit is
   `LIMIT_USD` in `calibrate.py` if your budget differs.
 - Human time still dominates: authoring plus calibration was on the
   order of an hour per task end to end in the first batch

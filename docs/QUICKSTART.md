@@ -441,9 +441,9 @@ the same task digest are read back from evidence instead of re-run
 flakiness is suspected, `--parallel N` sizes how many checks share the
 bench). Only then does calibration
 against real agents mean anything. Calibration runs three fixed
-agent+model pairs today (Claude Code + Sonnet on a subscription
-token, Pi + DeepSeek on Radius prepaid quota, Pi + Sonnet on
-Anthropic API prepaid billing — an L-shaped design); what each step
+agent+model pairs today (Claude Code + Sonnet and Pi + Sonnet on
+subscription OAuth credentials, Pi + DeepSeek on Radius prepaid
+quota — an L-shaped design); what each step
 does, how attempts are classified and resumed,
 and what a first round costs are in
 [`VALIDATE-CALIBRATE.md`](VALIDATE-CALIBRATE.md). Mining and

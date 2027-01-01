@@ -13,7 +13,8 @@ full attempts; there is no later stop. With adaptive off, scheduling and
 evidence are exactly the fixed-attempts behaviour.
 
 The default round is the L-shaped design of #110: Claude Code + Sonnet,
-Pi + DeepSeek (Radius), Pi + Sonnet (Anthropic API direct). A pair is
+Pi + DeepSeek (Radius prepaid), Pi + Sonnet (Anthropic
+subscription OAuth, direct). A pair is
 identified by its ``key`` (``pi+claude-sonnet-5-6``), never by harness
 name alone — two pairs share the ``pi`` harness, and counting by name
 would merge their attempts. Evidence runs match a pair by
@@ -116,14 +117,18 @@ PI_DEEPSEEK = Agent("pi+deepseek-v4.1-flash", "pi", "radius/deepseek-v4.1-flash"
 # Code pair, inside Pi. Pi's anthropic provider is the pinnable route
 # (model id in Pi's shipped catalog, api.anthropic.com); the Radius
 # catalog is dynamic and account-overlaid, so a Radius Sonnet id could
-# not be pinned or declared honestly from public evidence. Anthropic
-# API billing is prepaid per token, so this pair is guarded like the
-# Radius pair — and it needs an Anthropic API key in the vault, which
-# the Claude subscription token and the Radius key do not substitute.
+# not be pinned or declared honestly from public evidence. The piloted
+# route authenticates with an Anthropic subscription OAuth credential
+# (#116), not an API key: a flat subscription pays, like the Claude
+# Code pair, so the reported cost is nominal and the prepaid spend
+# guard does not charge it. Pi reads the credential from
+# ANTHROPIC_API_KEY; the vault entry keeps its #110 name so existing
+# vaults keep working, but its contents are the subscription
+# credential, which the Radius key does not substitute.
 PI_SONNET = Agent("pi+claude-sonnet-5-6", "pi", "anthropic/claude-sonnet-5-6",
                   "1.12.0", ["api.anthropic.com"],
                   {"ANTHROPIC_API_KEY": os.environ.get("ORL_ANTHROPIC_VAULT_NAME", "AGENT_REPLAY_EVALS_ANTHROPIC_KEY")},
-                  billing="prepaid",
+                  billing="subscription",
                   extra=["--agent-env", "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}"])
 PI = PI_DEEPSEEK  # the original Pi pair, kept for existing imports
 AGENTS = [CLAUDE, PI_DEEPSEEK, PI_SONNET]
@@ -250,14 +255,15 @@ def is_prepaid(run: Run) -> bool:
     """Whether a saved run's cost was real per-run money.
 
     Decided by the pair that ran it (its declared billing), not by
-    the model string alone: Pi + Sonnet reports an ``anthropic/``
-    model like the subscription pair, but Anthropic API billing
-    charges per token. A run matching no configured pair (a fork's
-    pair, or evidence from before a pair was renamed) falls back
-    conservatively: every Pi pair is prepaid, so any Pi run counts —
-    including one Harbor recorded under an unexpected model string,
-    which may still have charged a prepaid account — as does any
-    ``radius/``-routed run. Only the subscription harness is nominal.
+    the harness or model string alone: the two Pi pairs bill
+    differently — Pi + DeepSeek is prepaid per run through Radius,
+    Pi + Sonnet is nominal, paid by an Anthropic subscription (#116)
+    like the Claude Code pair. A run matching no configured pair (a
+    fork's pair, or evidence from before a pair was renamed) falls
+    back conservatively: any Pi run counts, including one Harbor
+    recorded under an unexpected model string, which may still be
+    the prepaid Radius pair and have charged a prepaid account — as
+    does any ``radius/``-routed run.
     """
     for agent in AGENTS:
         if agent.matches(run):

@@ -299,3 +299,22 @@ def test_digest_normalisation_is_tar_only(tmp_path):
     script.chmod(0o755)
     assert bench.repo_digest(tmp_path) != actual
     assert bench.repo_digest(tmp_path, normalize_sh=True) == normalized
+
+
+def test_push_without_rsync_skips_when_the_tar_marker_matches(monkeypatch, tmp_path):
+    import subprocess
+    _no_rsync(monkeypatch)
+    (tmp_path / "solve.sh").write_text("#!/bin/sh\n")
+    (tmp_path / "solve.sh").chmod(0o644)  # a Windows checkout records no +x
+    calls = []
+
+    def run(argv, input=None, **kwargs):
+        calls.append(argv)
+        marker = bench.repo_digest(tmp_path, normalize_sh=True) + "\n"
+        return subprocess.CompletedProcess(argv, 0, marker.encode(), b"")
+
+    monkeypatch.setattr(bench.subprocess, "run", run)
+    monkeypatch.setattr(bench.subprocess, "Popen",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not push")))
+    assert bench.push(tmp_path) is False
+    assert len(calls) == 1  # marker read only

@@ -342,19 +342,18 @@ def test_the_two_pi_pairs_are_counted_separately(monkeypatch, tmp_path):
 
 def test_the_spend_guard_does_not_charge_the_pi_sonnet_pair(monkeypatch, tmp_path):
     from orl.calibrate import PI_SONNET
-    # Pi+DeepSeek charges US$0.30 of prepaid money. Under a US$0.50
-    # limit the guard then refuses another prepaid attempt (0.30 spent
-    # + 0.30 largest charge crosses it), but a Pi+Sonnet attempt still
-    # runs: its cost is nominal subscription money (#116), and even a
-    # large nominal figure recorded for it must not enter the pool or
-    # its largest-charge bound.
-    fake = FakeBench(monkeypatch, tmp_path, [{"cost": 0.3}, {"cost": 4.9}, {}])
-    calibrate.run([fake.task], 1, limit_usd=0.5, agents=[PI])
-    calibrate.run([fake.task], 1, limit_usd=0.5, agents=[PI_SONNET])
-    assert len(fake.outcomes) == 1  # the nominal attempt ran
-    with pytest.raises(Stop, match="limit"):
-        calibrate.run([fake.task], 2, limit_usd=0.5, agents=[PI])
-    assert len(fake.outcomes) == 1  # refused before spending
+    # Pi+DeepSeek charges US$0.30 of prepaid money; Pi+Sonnet then
+    # records a large nominal US$4.90. A further prepaid attempt
+    # under a US$0.70 limit must still run: the guard pool holds
+    # 0.30 and its largest-charge bound is 0.30 (0.30 + 0.30 <= 0.70).
+    # If the nominal figure leaked into either, the pool alone would
+    # cross the limit and this attempt would be refused — so the
+    # values distinguish correct exclusion from a regression.
+    fake = FakeBench(monkeypatch, tmp_path, [{"cost": 0.3}, {"cost": 4.9}, {"cost": 0.3}])
+    calibrate.run([fake.task], 1, limit_usd=0.7, agents=[PI])
+    calibrate.run([fake.task], 1, limit_usd=0.7, agents=[PI_SONNET])
+    calibrate.run([fake.task], 2, limit_usd=0.7, agents=[PI])
+    assert fake.outcomes == []  # all three attempts ran
 
 
 def test_agent_selection_names_pairs(monkeypatch):

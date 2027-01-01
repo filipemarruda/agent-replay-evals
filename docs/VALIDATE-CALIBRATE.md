@@ -737,7 +737,12 @@ The three entries the fixed pairs expect (names overridable with
   `AGENT_REPLAY_EVALS_ANTHROPIC_KEY is not in the vault` before any
   attempt, and a pilot of the pair cannot start. It is not an API
   key and charges nothing per token; what it consumes is
-  subscription quota, shared with the Claude Code pair.
+  subscription quota, shared with the Claude Code pair. Do not put
+  an Anthropic API key in this entry: the pair is declared
+  subscription-billed, so per-token charges from an API key would
+  be recorded as nominal and the prepaid guard would not see them.
+  A fork that wants API-key billing must flip the pair's `billing`
+  back to `prepaid` in `calibrate.py` with it.
 
 **How secrets travel.** Calibration reads the value from the vault on
 your machine and passes it to the bench over the SSH session's stdin —

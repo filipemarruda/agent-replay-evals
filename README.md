@@ -358,8 +358,12 @@ useful as regression tests, too easy to separate a good setup from a very
 good one. With 3 attempts per agent, that is a signal, not statistics.
 The most useful output was qualitative: a recurring failure mode
 (claiming a case that wasn't tested) that changed how agent work gets
-reviewed. For the second, harder batch, no discrimination claim is
-made until it is calibrated; its current, dated status is in
+reviewed. For the second, harder batch, the first calibration landed 1 of 6 in
+band with three tasks quarantined as misleading; after fixing those
+and recalibrating on the corrected batch, 3 of 6 land in band pooled
+across the two comparable rows measured on it, meeting the
+pre-registered bar exactly, with harness and custom-surface deltas
+still explicitly unmeasured. Its current, dated status is in
 [`docs/RESULTS.md`](docs/RESULTS.md)
 ([#31](https://github.com/filipemarruda/agent-replay-evals/issues/31)).
 Aggregate findings: [`docs/RESULTS.md`](docs/RESULTS.md).

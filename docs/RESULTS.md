@@ -203,3 +203,75 @@ Honest summary: the pipeline now measures, gates, stops early, and —
 through the Same-Wall Check — catches its own misleading tasks before
 they are counted as hard. It has not yet produced a batch that
 discriminates: two batches, 1 of 6 in band each, from opposite sides.
+
+## Second batch corrected: quarantine fixed, 3 of 6 in band pooled
+
+*Status as of 2027-01-01. Aggregate numbers only, as before; the tasks
+stay private.*
+
+The three quarantined tasks were fixed — hidden tests decoupled from
+reference-only symbols, the unstated requirement declared in the
+instruction — re-gated under new digests (coupling check passing on
+all 6 tasks), and recalibrated. Two rows have run on the corrected
+batch so far, both the clean upstream Pi surface (pinned version,
+fresh container, no custom configuration, extensions, skills, or
+prompts), differing only in model, route, and billing:
+
+- Pi + `anthropic/claude-sonnet-5-6`, reasoning effort medium pinned,
+  Anthropic subscription OAuth route (flat subscription; reported
+  cost nominal): **8/12 passes, resolved 4/6**, mean wall 15.1 min
+  per scored attempt, nominal reported cost about US$8.43 total.
+- Pi + `radius/deepseek-v4.1-flash`, reasoning effort medium pinned,
+  prepaid gateway route: **2/12 passes, resolved 1/6**, mean wall
+  18.6 min per scored attempt, prepaid cost about US$1.08 total
+  (mean about US$0.090 per scored attempt; cumulative recorded
+  prepaid spend about US$3.30, under the US$5 guard).
+
+Each row staged the floor discipline on its own: 2 scored attempts
+per task, a 3rd only for a mixed task. No task was mixed in either
+row, so each row scored 12 attempts and skipped 6 against the
+18-attempt fixed shape — early-stopped, truncated figures throughout,
+disclosed wherever they are used. No infrastructure failures in
+either row; the DeepSeek row counted two agent timeouts as fails.
+
+Pooled across only these two comparable rows: one task 4/4 (too easy),
+**three tasks 2/4, all split between the models (in the
+discriminating band)**, and two tasks 0/4 (out-of-band hard). That is
+**3 of 6 in band, meeting the pre-registered at-least-3-of-6 bar
+exactly** with these two rows. The Same-Wall Check on the pooled
+zeros and ceilings found no new misleading task: the two 0/4 tasks
+fail the same declared core cases in both rows, the split tasks fail
+consistently within the weaker row (including both timeouts landing
+on the same task), and no task was quarantined this time — the
+denominator is the full 6 because the tasks earned it, not by
+accounting. Notably, two of the three formerly misleading tasks now
+split in band and the third is genuinely hard pooled: the quarantine
+fix turned misleading zeros into discriminating signal.
+
+The model delta inside the clean Pi harness is the one attribution
+this design supports so far: same harness, same batch, same staging,
+8/12 vs 2/12 and resolved 4/6 vs 1/6 — a 50-point pass-rate gap on
+12 attempts each, which is signal, not statistics. Cost bases differ
+(flat subscription with nominal reported cost vs prepaid per attempt)
+and are not comparable as prices.
+
+What this does **not** show, stated plainly:
+
+- **No harness delta.** Claude Code + Sonnet ran only on the
+  misleading batch; it has no row on the corrected batch, so Claude
+  Code vs Pi on the same model cannot be calculated without comparing
+  different task content. That gap stays open until that row runs on
+  the corrected batch.
+- **No surface delta yet.** Custom-surface rows (full and pruned)
+  are designed and their pruning rule is pre-registered in private
+  evidence, but they are blocked on the owner's decision about the
+  canonical snapshot source; nothing has been frozen or run.
+- The pooled 3/6 can still move when those pending rows land, and
+  early stopping means the band count is a conservative reading:
+  stopping at 2+2 can hide an in-band task, never invent one.
+
+Honest summary: after fixing what the Same-Wall Check caught, the
+corrected batch discriminates at the pre-registered bar with the two
+rows measured on it — 3 of 6 in band, all split by model — while the
+harness and surface questions the design was built to answer remain
+explicitly unmeasured, not silently assumed.

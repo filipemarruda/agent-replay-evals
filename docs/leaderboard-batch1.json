@@ -45,7 +45,9 @@
       "pipeline_version": "0.1.0 (534bc44)",
       "resolved_tasks": 2,
       "scored_attempts": 12,
-      "tasks": 6
+      "tasks": 6,
+      "total_tokens": 21693280,
+      "uncached_tokens": 1715765
     },
     {
       "agent": "Pi",
@@ -62,7 +64,9 @@
       "pipeline_version": "0.1.0 (534bc44)",
       "resolved_tasks": 1,
       "scored_attempts": 12,
-      "tasks": 6
+      "tasks": 6,
+      "total_tokens": 101351180,
+      "uncached_tokens": 4032908
     },
     {
       "agent": "Pi (clean surface)",
@@ -79,7 +83,9 @@
       "pipeline_version": "0.1.0 (3a21307)",
       "resolved_tasks": 4,
       "scored_attempts": 12,
-      "tasks": 6
+      "tasks": 6,
+      "total_tokens": 17282001,
+      "uncached_tokens": 1784066
     },
     {
       "agent": "Pi (clean surface)",
@@ -96,7 +102,9 @@
       "pipeline_version": "0.1.0 (3a21307)",
       "resolved_tasks": 1,
       "scored_attempts": 12,
-      "tasks": 6
+      "tasks": 6,
+      "total_tokens": 94778220,
+      "uncached_tokens": 3282540
     }
   ]
 }

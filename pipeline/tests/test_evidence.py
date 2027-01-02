@@ -161,3 +161,36 @@ def test_run_json_round_trips_non_ascii(tmp_path):
     assert "não respondeu".encode("utf-8") in (saved / "run.json").read_bytes()
     [run] = evidence.load_all(tmp_path / "evidence")
     assert run.failure == "não respondeu — ção"
+
+
+def test_load_all_fills_tokens_from_sibling_result(tmp_path):
+    # Runs recorded before token capture (#128) carry no counts in
+    # run.json; the sibling Harbor result still does.
+    import dataclasses
+    import json
+    run = a_run(phase="calibrate", agent="pi")
+    folder = tmp_path / run.task / run.phase / "20261228T100000Z-1"
+    (folder / "output").mkdir(parents=True)
+    (folder / "run.json").write_text(
+        json.dumps(dataclasses.asdict(run)), encoding="utf-8")
+    (folder / "output/result.json").write_text(json.dumps(
+        {"agent_result": {"n_input_tokens": 1000, "n_cache_tokens": 700,
+                          "n_output_tokens": 50}}), encoding="utf-8")
+    [loaded] = evidence.load_all(tmp_path)
+    assert (loaded.input_tokens, loaded.cache_tokens,
+            loaded.output_tokens) == (1000, 700, 50)
+    # The record on disk is never rewritten.
+    assert json.loads((folder / "run.json").read_text(
+        encoding="utf-8"))["input_tokens"] is None
+
+
+def test_load_all_without_result_leaves_tokens_absent(tmp_path):
+    import dataclasses
+    import json
+    run = a_run(phase="calibrate", agent="pi")
+    folder = tmp_path / run.task / run.phase / "20261228T100000Z-1"
+    folder.mkdir(parents=True)
+    (folder / "run.json").write_text(
+        json.dumps(dataclasses.asdict(run)), encoding="utf-8")
+    [loaded] = evidence.load_all(tmp_path)
+    assert loaded.input_tokens is None

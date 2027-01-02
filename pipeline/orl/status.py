@@ -428,6 +428,44 @@ def _gate(runs: list[Run], name: str, expected: float) -> dict:
             "ok": bool(seen) and all(r.reward == expected for r in seen)}
 
 
+def _fmt_tokens(value: int) -> str:
+    if value >= 1_000_000:
+        return f"{value / 1_000_000:.2f}M"
+    if value >= 1_000:
+        return f"{value / 1_000:.0f}k"
+    return str(value)
+
+
+def token_totals(runs: list[Run]) -> dict:
+    """Token spend, the primary measure (#128).
+
+    Total = input + output; input includes the cached share, so
+    uncached = (input - cache) + output — output is never cached.
+    Runs recorded before token capture carry no counts: they are
+    counted as unrecorded and named as such, never estimated.
+    """
+    recorded = [r for r in runs if r.input_tokens is not None
+                or r.output_tokens is not None]
+    input_tokens = sum(r.input_tokens or 0 for r in recorded)
+    cache_tokens = sum(r.cache_tokens or 0 for r in recorded)
+    output_tokens = sum(r.output_tokens or 0 for r in recorded)
+    total = input_tokens + output_tokens
+    uncached = max(input_tokens - cache_tokens, 0) + output_tokens
+    if not recorded:
+        label = "tokens not recorded"
+    else:
+        label = (f"{_fmt_tokens(total)} tokens "
+                 f"({_fmt_tokens(uncached)} uncached)")
+        missing = len(runs) - len(recorded)
+        if missing:
+            label += (f" · tokens not recorded for {missing} "
+                      f"attempt{'s' if missing != 1 else ''}")
+    return {"input": input_tokens, "cache": cache_tokens,
+            "output": output_tokens, "total": total,
+            "uncached": uncached, "recorded": len(recorded),
+            "attempts": len(runs), "label": label}
+
+
 def _task(name: str, runs: list[Run]) -> dict:
     attacks = sorted({r.phase.removeprefix("validate-cheat-") for r in runs
                       if r.phase.startswith("validate-cheat-")})
@@ -437,6 +475,7 @@ def _task(name: str, runs: list[Run]) -> dict:
                   and not any(r.phase == f"validate-cheat-{attack}" and r.reward
                               for r in runs))
     calibration: dict[str, dict] = {}
+    calibration_runs: dict[str, list[Run]] = {}
     for run in runs:
         if run.phase != "calibrate" or run.failure:
             continue
@@ -447,6 +486,9 @@ def _task(name: str, runs: list[Run]) -> dict:
              "attribution": identity["attribution"]})
         entry["scored"] += 1
         entry["passed"] += run.reward == 1.0
+        calibration_runs.setdefault(identity["label"], []).append(run)
+    for label, entry in calibration.items():
+        entry["tokens"] = token_totals(calibration_runs[label])
     scored = sum(e["scored"] for e in calibration.values())
     passed = sum(e["passed"] for e in calibration.values())
     band = ("not run" if not scored else
@@ -596,8 +638,27 @@ def summarize(runs: list[Run], anonymize: bool = True,
             rows.setdefault(label, {"label": label,
                                     "detail": entry["detail"],
                                     "attribution": entry["attribution"]})
+    # Row spend counts every agent attempt recorded for the row —
+    # scored, pilot and infrastructure failures alike; the tokens
+    # were spent either way.
+    row_runs: dict[str, list[Run]] = {}
+    for run in runs:
+        if run.phase in ("calibrate", "pilot"):
+            row_runs.setdefault(row_identity(run)["label"], []).append(run)
+    for label, spent in row_runs.items():
+        if label in rows:
+            rows[label]["tokens"] = token_totals(spent)
+    for label, row in rows.items():
+        entries = [t["calibration"][label] for t in tasks
+                   if label in t["calibration"]]
+        row["passed"] = sum(e["passed"] for e in entries)
+        row["scored"] = sum(e["scored"] for e in entries)
+        row["resolved"] = sum(1 for e in entries if e["passed"] > 0)
+        row["tasks"] = len(entries)
     return {
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "tokens": token_totals(
+            [r for r in runs if r.phase in ("calibrate", "pilot")]),
         "cost": cost,
         "state": state,
         "verdict": verdict,
@@ -610,6 +671,7 @@ def summarize(runs: list[Run], anonymize: bool = True,
             "agent": (row_identity(r)["label"]
                       if r.phase in ("calibrate", "pilot") else r.agent),
             "reward": r.reward, "failure": bool(r.failure),
+            "tokens": token_totals([r]),
             "seconds": (round(_seconds(r), 1) if _seconds(r) is not None else None),
             "finished_at": r.finished_at,
         } for r in recent],
@@ -621,6 +683,8 @@ def summarize(runs: list[Run], anonymize: bool = True,
             "gated": gated,
             "in_band": sum(1 for t in tasks if t["band"] == "in band"),
             "cost_usd": round(sum(t["cost_usd"] for t in tasks), 4),
+            "tokens": token_totals(
+                [r for r in runs if r.phase in ("calibrate", "pilot")]),
             "runs_per_hour_over_span": (round(len(runs) / span_hours, 1)
                                         if span_hours else None),
         },
@@ -670,13 +734,24 @@ def _elapsed(seconds) -> str:
     return f"{seconds // 60}m {seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
 
 
-def _cost_note(cost: dict) -> str:
+def _cost_note(cost: dict, tokens: dict | None = None) -> str:
+    """Tokens first — the real spend. Dollars are detail: prepaid is
+    charged per attempt, nominal is a subscription estimate, and
+    neither should dominate the reading (#128)."""
+    tokens = tokens or {}
+    spend = (f"Spend: {tokens['label']} across all recorded agent "
+             "attempts (total = input + output; uncached = input not "
+             "served from cache, plus output). "
+             if tokens.get("recorded") else
+             "Spend: tokens not recorded in the evidence yet. ")
     if not cost.get("total_usd"):
-        return "No cost recorded in the evidence yet."
-    return (f"Cost: US$ {cost['total_usd']:.2f} recorded across all evidence"
-            f"{' since ' + cost['since'] if cost.get('since') else ''} — "
-            f"US$ {cost['prepaid_usd']:.2f} prepaid charged, "
-            f"US$ {cost['nominal_usd']:.2f} nominal (subscription-paid); "
+        return spend + "No dollar cost recorded yet."
+    return (spend
+            + f"In dollars, for detail: US$ {cost['prepaid_usd']:.2f} "
+            "prepaid charged (real per-attempt billing), "
+            f"US$ {cost['nominal_usd']:.2f} nominal (subscription-paid "
+            "estimate, not charged per attempt)"
+            f"{' since ' + cost['since'] if cost.get('since') else ''}; "
             f"US$ {cost['last_24h_usd']:.2f} in the last 24h. "
             "Historical total, not the current round.")
 
@@ -855,6 +930,10 @@ def _rows_html(rows: list[dict]) -> str:
         return ""
     items = "".join(
         f"<li><b>{html.escape(row['label'])}</b> — "
+        f"resolved {row.get('resolved', 0)}/{row.get('tasks', 0)} tasks, "
+        f"{row.get('passed', 0)}/{row.get('scored', 0)} passes · "
+        f"{html.escape((row.get('tokens') or {}).get('label', 'tokens not recorded'))}"
+        f" across {(row.get('tokens') or {}).get('attempts', 0)} attempts; "
         f"{html.escape(row['detail'])}; "
         f"{html.escape(row['attribution'])}.</li>"
         for row in rows)
@@ -873,7 +952,8 @@ def render_html(summary: dict) -> str:
             f'{html.escape(agent)}</span>'
             + "".join(f'<i class="dot {"pass" if i < e["passed"] else "fail"}"></i>'
                       for i in range(e["scored"]))
-            + f'<b>{e["passed"]}/{e["scored"]}</b></div>'
+            + f'<b>{e["passed"]}/{e["scored"]}</b>'
+            + f'<span class="muted">{html.escape((e.get("tokens") or {}).get("label", ""))}</span></div>'
             for agent, e in sorted(task["calibration"].items()))
         if not calibration:
             calibration = ('<div class="cal muted">agent attempts so far '
@@ -1041,9 +1121,9 @@ tasks are proven fair tests, and whether agents can fix them.</p>
 <div class="stat"><b>{totals['gated']}/{totals['tasks']}</b><small>proven fair tests</small></div>
 <div class="stat"><b>{totals['in_band']}</b><small>sometimes fixed — tells agents apart</small></div>
 <div class="stat"><b>{totals['runs']}</b><small>trials recorded</small></div>
-<div class="stat"><b>US$ {totals['cost_usd']:.2f}</b><small>recorded cost · all evidence</small></div>
+<div class="stat"><b>{html.escape(totals['tokens']['label'].split(' tokens')[0])} tokens</b><small>{html.escape(totals['tokens']['label'].split(' tokens', 1)[1].strip() if ' tokens' in totals['tokens']['label'] else '')} · all agent attempts</small></div>
 </section>
-<p class="cost" id="cost-note">{_cost_note(summary.get('cost') or {})}</p></section>
+<p class="cost" id="cost-note">{_cost_note(summary.get('cost') or {}, summary.get('tokens'))}</p></section>
 <section class="panel live-panel"><h2>Running now</h2>
 <div id="live">{_live_rows(summary.get('live') or {}, summary.get('phase'))}</div></section>
 <section class="grid" id="cards">{''.join(cards) or '<div class="card empty">no evidence yet — run <code>orl validate</code> and refresh</div>'}</section>
@@ -1054,8 +1134,8 @@ tasks are proven fair tests, and whether agents can fix them.</p>
 <div><h2>Where each attempt's time goes (median)</h2><div id="phases">{phase_bars or '<p class="muted">no timing recorded yet</p>'}</div></div>
 </div>
 <table><thead><tr><th>Problem</th><th>What was tried</th><th>Who</th><th>Score</th>
-<th>Duration</th><th>Finished (UTC)</th></tr></thead><tbody id="recent">
-{''.join(f"<tr><td>{html.escape(r['task'])}</td><td>{html.escape(r['phase_label'])}</td><td>{html.escape(r['agent'])}</td><td>{'infra' if r['failure'] else r['reward']}</td><td>{f"{r['seconds'] / 60:.1f} min" if r['seconds'] is not None else '—'}</td><td>{html.escape(r['finished_at'][:16].replace('T', ' '))}</td></tr>" for r in summary['recent_runs']) or '<tr><td colspan="6">no attempts yet</td></tr>'}
+<th>Tokens</th><th>Duration</th><th>Finished (UTC)</th></tr></thead><tbody id="recent">
+{''.join(f"<tr><td>{html.escape(r['task'])}</td><td>{html.escape(r['phase_label'])}</td><td>{html.escape(r['agent'])}</td><td>{'infra' if r['failure'] else r['reward']}</td><td>{html.escape((r.get('tokens') or {}).get('label', 'tokens not recorded'))}</td><td>{f"{r['seconds'] / 60:.1f} min" if r['seconds'] is not None else '—'}</td><td>{html.escape(r['finished_at'][:16].replace('T', ' '))}</td></tr>" for r in summary['recent_runs']) or '<tr><td colspan="7">no attempts yet</td></tr>'}
 </tbody></table>
 <p class="muted">Machine-readable version of everything above:
 <code>/status.json</code>.</p></details>
@@ -1113,7 +1193,8 @@ function card(t) {{
     '">' + esc(agent) + "</span>" +
     Array.from({{length: e.scored}}, (_, i) =>
       '<i class="dot ' + (i < e.passed ? "pass" : "fail") + '"></i>').join("") +
-    "<b>" + e.passed + "/" + e.scored + "</b></div>").join("");
+    "<b>" + e.passed + "/" + e.scored + "</b>" +
+    '<span class="muted">' + esc((e.tokens || {{}}).label || "") + "</span></div>").join("");
   if (!cal) cal = '<div class="cal muted">' + (t.attempts_failed_infra
     ? "agent attempts so far ended in infrastructure failure — not scored"
     : "no agent has tried to fix this yet") + "</div>";
@@ -1228,19 +1309,30 @@ function apply(s) {{
   document.getElementById("verdict").textContent = s.verdict;
   setHtml("live", liveRows(s.live, s.phase));
   const c = s.cost || {{}};
-  document.getElementById("cost-note").textContent = !c.total_usd
-    ? "No cost recorded in the evidence yet."
-    : "Cost: US$ " + c.total_usd.toFixed(2) + " recorded across all evidence" +
-      (c.since ? " since " + c.since : "") + " — US$ " + c.prepaid_usd.toFixed(2) +
-      " prepaid charged, US$ " + c.nominal_usd.toFixed(2) +
-      " nominal (subscription-paid); US$ " + c.last_24h_usd.toFixed(2) +
-      " in the last 24h. Historical total, not the current round.";
+  const tk = s.tokens || {{}};
+  document.getElementById("cost-note").textContent =
+    (tk.recorded
+      ? "Spend: " + tk.label + " across all recorded agent attempts " +
+        "(total = input + output; uncached = input not served from " +
+        "cache, plus output). "
+      : "Spend: tokens not recorded in the evidence yet. ") +
+    (!c.total_usd
+      ? "No dollar cost recorded yet."
+      : "In dollars, for detail: US$ " + c.prepaid_usd.toFixed(2) +
+        " prepaid charged (real per-attempt billing), US$ " +
+        c.nominal_usd.toFixed(2) + " nominal (subscription-paid " +
+        "estimate, not charged per attempt)" +
+        (c.since ? " since " + c.since : "") + "; US$ " +
+        c.last_24h_usd.toFixed(2) + " in the last 24h. " +
+        "Historical total, not the current round.");
   document.getElementById("generated").textContent = s.generated_at;
   const t = s.totals;
   setHtml("stats",
     [[t.gated + "/" + t.tasks, "proven fair tests"],
      [t.in_band, "sometimes fixed — tells agents apart"], [t.runs, "trials recorded"],
-     ["US$ " + t.cost_usd.toFixed(2), "recorded cost · all evidence"]]
+     [((t.tokens || {{}}).label || "tokens not recorded").split(" tokens")[0] + " tokens",
+      (((t.tokens || {{}}).label || "").split(" tokens")[1] || "").trim() +
+      " · all agent attempts"]]
     .map(([v, l]) => '<div class="stat"><b>' + esc(v) + "</b><small>" + l + "</small></div>")
     .join(""));
   const bands = {{"in band":0, "too easy":0, "too hard":0, "not run":0}};
@@ -1257,17 +1349,22 @@ function apply(s) {{
     '<p class="muted">no timing recorded yet</p>');
   setHtml("rows", (s.rows && s.rows.length)
     ? "<h2>Which row is which</h2><ul>" + s.rows.map(r =>
-        "<li><b>" + esc(r.label) + "</b> — " + esc(r.detail) + "; " +
-        esc(r.attribution) + ".</li>").join("") + "</ul>"
+        "<li><b>" + esc(r.label) + "</b> — resolved " + (r.resolved || 0) +
+        "/" + (r.tasks || 0) + " tasks, " + (r.passed || 0) + "/" +
+        (r.scored || 0) + " passes · " +
+        esc((r.tokens || {{}}).label || "tokens not recorded") +
+        " across " + ((r.tokens || {{}}).attempts || 0) + " attempts; " +
+        esc(r.detail) + "; " + esc(r.attribution) + ".</li>").join("") + "</ul>"
     : "");
   setHtml("cards", s.tasks.map(card).join("") ||
     '<div class="card empty">no evidence yet — run <code>orl validate</code> and refresh</div>');
   setHtml("recent", s.recent_runs.map(r =>
     "<tr><td>" + esc(r.task) + "</td><td>" + esc(r.phase_label || r.phase) + "</td><td>" + esc(r.agent) +
     "</td><td>" + (r.failure ? "infra" : esc(r.reward)) + "</td><td>" +
+    esc((r.tokens || {{}}).label || "tokens not recorded") + "</td><td>" +
     (r.seconds != null ? (r.seconds/60).toFixed(1) + " min" : "—") + "</td><td>" +
     esc(r.finished_at.slice(0, 16).replace("T", " ")) + "</td></tr>").join("") ||
-    '<tr><td colspan="6">no attempts yet</td></tr>');
+    '<tr><td colspan="7">no attempts yet</td></tr>');
   updatedAt = Date.now();
 }}
 async function refresh() {{

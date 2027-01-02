@@ -61,6 +61,15 @@ class Run:
     # verifier, say) would still land between these boundaries, so the
     # segments gap_breakdown derives cannot silently exclude it.
     timing: dict[str, str] | None = None
+    # Token spend recorded by Harbor per attempt (#128): input
+    # includes the cached part (cache_tokens is the share of input
+    # served from cache), output is generated tokens. Total spend
+    # is input + output; uncached is (input - cache) + output.
+    # None in evidence recorded before token capture; the sibling
+    # output/result.json still carries the counts for those runs.
+    input_tokens: int | None = None
+    cache_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 # The segments of a trial, as (start boundary, end boundary) pairs into
@@ -282,8 +291,34 @@ def save(run: Run, output: Path, root: Path = EVIDENCE) -> Path:
     return folder
 
 
+def _with_tokens(run: Run, folder: Path) -> Run:
+    """Fill token counts from the sibling Harbor result for runs
+    recorded before token capture (#128). The record itself is
+    never rewritten; a missing or unreadable result leaves the
+    counts absent, to be labeled not recorded, never estimated."""
+    if run.input_tokens is not None or run.output_tokens is not None:
+        return run
+    try:
+        result = json.loads(
+            (folder / "output/result.json").read_text(encoding="utf-8"))
+        agent_result = result.get("agent_result") or {}
+    except (OSError, ValueError, AttributeError):
+        return run
+    if agent_result.get("n_input_tokens") is None \
+            and agent_result.get("n_output_tokens") is None:
+        return run
+    from dataclasses import replace
+    return replace(
+        run,
+        input_tokens=agent_result.get("n_input_tokens"),
+        cache_tokens=agent_result.get("n_cache_tokens"),
+        output_tokens=agent_result.get("n_output_tokens"))
+
+
 def load_all(root: Path = EVIDENCE) -> list[Run]:
-    return [Run(**json.loads(p.read_text(encoding="utf-8"))) for p in sorted(root.glob("*/*/*/run.json"))]
+    return [_with_tokens(Run(**json.loads(p.read_text(encoding="utf-8"))),
+                         p.parent)
+            for p in sorted(root.glob("*/*/*/run.json"))]
 
 
 STOP_REASONS = frozenset({"decided-in-band", "too-easy-threshold",

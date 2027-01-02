@@ -52,7 +52,7 @@ def test_nulls_render_as_words_not_numbers():
         mean_wall_time_seconds_per_scored_attempt=None, date=None,
         pipeline_version=None)]})
     assert text.count("not published") == 5   # pass@1, resolved, band, date, pipeline
-    assert text.count("not measured") == 2    # cost, wall time
+    assert text.count("not measured") == 3    # tokens, cost, wall time
 
 
 def test_rows_keep_input_order_not_score_order():
@@ -253,3 +253,17 @@ def test_row_names_are_canonical_agent_model_surface():
         == "Pi + DeepSeek"
     # Unknown pairs render as recorded, prefix aside.
     assert leaderboard.row_name("agent-a", "model-x") == "agent-a + model-x"
+
+
+def test_tokens_render_total_with_uncached_in_parentheses():
+    text = leaderboard.table({"rows": [row(
+        total_tokens=17_282_001, uncached_tokens=1_784_066)]})
+    assert "17.28M (1.78M uncached)" in text
+
+
+def test_token_fields_go_together_and_uncached_never_exceeds_total():
+    with pytest.raises(leaderboard.Invalid, match="go together"):
+        leaderboard.table({"rows": [row(total_tokens=100)]})
+    with pytest.raises(leaderboard.Invalid, match="exceeds total_tokens"):
+        leaderboard.table({"rows": [row(total_tokens=100,
+                                        uncached_tokens=101)]})

@@ -219,10 +219,12 @@ prompts), differing only in model, route, and billing:
 
 - Pi + Sonnet · clean surface (`anthropic/claude-sonnet-5-6`), reasoning effort medium pinned,
   Anthropic subscription OAuth route (flat subscription; reported
-  cost nominal): **8/12 passes, resolved 4/6**, mean wall 15.1 min
+  cost nominal): **8/12 passes, resolved 4/6**, **17.28M tokens
+  (1.78M uncached)** over the 12 scored attempts, mean wall 15.1 min
   per scored attempt, nominal reported cost about US$8.43 total.
 - Pi + DeepSeek · clean surface (`radius/deepseek-v4.1-flash`), reasoning effort medium pinned,
-  prepaid gateway route: **2/12 passes, resolved 1/6**, mean wall
+  prepaid gateway route: **2/12 passes, resolved 1/6**, **94.78M
+  tokens (3.28M uncached)** over the 12 scored attempts, mean wall
   18.6 min per scored attempt, prepaid cost about US$1.08 total
   (mean about US$0.090 per scored attempt; cumulative recorded
   prepaid spend about US$3.30, under the US$5 guard).
@@ -250,7 +252,8 @@ fix turned misleading zeros into discriminating signal.
 
 The model delta inside the clean Pi harness is the one attribution
 this design supports so far: same harness, same batch, same staging,
-8/12 vs 2/12 and resolved 4/6 vs 1/6 — a 50-point pass-rate gap on
+8/12 vs 2/12, resolved 4/6 vs 1/6, and 17.28M tokens (1.78M
+uncached) vs 94.78M tokens (3.28M uncached) — a 50-point pass-rate gap on
 12 attempts each, which is signal, not statistics. Cost bases differ
 (flat subscription with nominal reported cost vs prepaid per attempt)
 and are not comparable as prices.

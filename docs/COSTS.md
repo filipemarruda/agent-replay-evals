@@ -304,6 +304,25 @@ US$11.7819514 including the pilot); that is nominal only, because a
 flat subscription pays and the scarce resource is quota/time, whose
 consumption per attempt remains **not measured**.
 
+The corrected-batch recalibration (2027-01-01, two clean-surface Pi
+rows staged at 2 scored attempts per task, 12 scored and 6 skipped
+per row, early-stopped figures) added the second measured record.
+Prepaid side (Pi + DeepSeek, re-measured fresh on the corrected
+batch): **US$1.07600724 for 12 scored attempts, mean US$0.08966727
+per scored attempt**, under the US$1.21 estimate derived from the
+earlier row's mean. Cumulative recorded prepaid spend in evidence is
+now **US$3.302762784** — still under the US$5 guard, which has never
+bound; about US$1.70 of guard headroom remains, and only the prepaid
+pair consumes it. Subscription side (Pi + Sonnet): nominal reported
+cost **US$8.431393 for 12 scored attempts, mean US$0.70261608** —
+nominal only, flat subscription, not charged against the guard, and
+not comparable to the prepaid figure as a price. Its one-attempt
+pilot before the row recorded a nominal US$0.3106 and is not counted
+in the row. Corrected tasks ran longer than the pilot suggested: the
+Sonnet row overshot its pre-row nominal estimate, while the DeepSeek
+row came in under its prepaid estimate — per-attempt cost follows
+task difficulty and model behaviour, not the batch label.
+
 The spend guard's semantics are in the code
 (`pipeline/orl/calibrate.py`, `LIMIT_USD = 5.0`) and summarized in
 [results](RESULTS.md):
@@ -387,6 +406,16 @@ price a full 36-attempt round directly — derived, a full round at
 the pooled mean would be roughly 10.6 hours. The pilot before the
 round took about 21 min for its two attempts. Prewarm was 213 s wall
 (310 s build/warmup; 10 images built, 2 cached).
+
+The corrected-batch rows (2027-01-01, sequential, prewarm as setup,
+early-stopped at 2 scored attempts per task) measured: Pi + Sonnet
+mean **903.1 s (15.1 min)** per scored attempt, round span about
+3 h 10 min for 12 attempts plus 212 s prewarm (2 images built, 10
+cached); Pi + DeepSeek mean **1116.7 s (18.6 min)** per scored
+attempt, round span about 3 h 52 min for 12 attempts plus 10 s
+prewarm (all 12 images cached), including two agent timeouts at the
+30 min cap counted as fails. Same early-stopped caveat: these means
+reweight tasks and do not price a full 18-attempt row directly.
 
 Attempts run sequentially, so batch wall time is the sum of attempt
 times. The hard ceiling numbers are the

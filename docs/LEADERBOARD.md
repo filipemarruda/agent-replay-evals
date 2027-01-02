@@ -22,6 +22,8 @@ typed by hand:
 | Batch 1 (Orca case study) | not published (pair 2 of 2) + not published | 6 | 3 | not published | not published | 1/6 (16.7%) | not measured | not measured | not published | not published |
 | Batch 2 (Orca case study) | Claude Code + anthropic/claude-sonnet-5-6 | 6 | 3 planned, early-stopped on 6/6 tasks (12 scored, 6 skipped for this pair) | 4/12 (33.3%) (early-stopped, truncated) | 2/6 (33.3%) (lower bound) | 1/6 (16.7%) (lower bound) | flat subscription (not per attempt) | 16.4 min | 2026-12-31 | 0.1.0 (534bc44) |
 | Batch 2 (Orca case study) | Pi + radius/deepseek-v4.1-flash | 6 | 3 planned, early-stopped on 6/6 tasks (12 scored, 6 skipped for this pair) | 2/12 (16.7%) (early-stopped, truncated) | 1/6 (16.7%) (lower bound) | 1/6 (16.7%) (lower bound) | US$0.101 | 19.1 min | 2026-12-31 | 0.1.0 (534bc44) |
+| Batch 2 corrected (Orca case study) | Pi (clean surface) + anthropic/claude-sonnet-5-6 | 6 | 3 planned, early-stopped on 6/6 tasks (12 scored, 6 skipped for this pair) | 8/12 (66.7%) (early-stopped, truncated) | 4/6 (66.7%) (lower bound) | 3/6 (50.0%) (lower bound) | flat subscription (not per attempt) | 15.1 min | 2027-01-01 | 0.1.0 (3a21307) |
+| Batch 2 corrected (Orca case study) | Pi (clean surface) + radius/deepseek-v4.1-flash | 6 | 3 planned, early-stopped on 6/6 tasks (12 scored, 6 skipped for this pair) | 2/12 (16.7%) (early-stopped, truncated) | 1/6 (16.7%) (lower bound) | 3/6 (50.0%) (lower bound) | US$0.0897 | 18.6 min | 2027-01-01 | 0.1.0 (3a21307) |
 
 Early-stopped round(s) above: tasks stopped at the floor guard point (docs/METHODOLOGY.md section 5), so pass@1 is truncated and biased and is not comparable to a full round's; the discriminating-band and resolved counts are conservative lower bounds; mean cost and wall time per scored attempt reweight tasks and are not directly comparable either.
 
@@ -30,6 +32,25 @@ quarantined **3 of the 6 tasks** as misleading (see
 [`RESULTS.md`](RESULTS.md)). They stay in the denominator as
 not-in-band, so the band count above is 1/6 with the quarantined tasks
 counted, never removed to improve the rate.
+
+Batch 2 corrected disclosure: the 3 quarantined tasks were fixed
+(hidden tests decoupled from reference-only symbols, the unstated
+requirement declared), re-gated under new digests, and recalibrated.
+Its two rows are single-pair staged rounds on the corrected batch —
+2 scored attempts per task, a 3rd only for a mixed task, none mixed —
+so they carry the same early-stopped disclosure as a guard-point stop:
+12 scored, 6 skipped per pair, truncated pass@1, lower-bound band and
+resolved counts. Pooled across only these two comparable rows, 3 of 6
+tasks land in the discriminating band (all split between the models),
+1 is too easy, and 2 are out-of-band hard after the Same-Wall Check,
+with no new quarantine. The Sonnet row bills by flat subscription
+(Anthropic subscription OAuth route; reported cost nominal, not shown
+per attempt); the DeepSeek row bills prepaid per attempt through its
+gateway route. There is **no Claude Code row on the corrected batch**
+— that pair ran only on the misleading batch — so no harness delta
+(Claude Code vs Pi on the same model) is calculable here, and the
+corrected rows must not be compared against the misleading-batch rows
+above as if the task content were the same.
 
 ### What this table does and does not show
 
@@ -43,10 +64,20 @@ counted, never removed to improve the rate.
   truncated, resolved and band counts are lower bounds, and the means
   reweight tasks. Read them as triage, not ranking, and not against
   full-round rows.
-- The honest summary of both batches is in [`RESULTS.md`](RESULTS.md):
-  the method works end to end, neither batch discriminates yet
-  (1 of 6 in band each, from opposite sides), and the failure analysis
-  was worth more than the pass rates.
+- **Batch 2 corrected** rows are the same six tasks after the
+  quarantine fixes, measured with two clean-surface Pi rows that
+  differ only in model — the model delta inside one harness (8/12 vs
+  2/12, resolved 4/6 vs 1/6, on 12 early-stopped attempts each:
+  signal, not statistics). Pooled, the corrected batch puts 3 of 6
+  tasks in the discriminating band, meeting the pre-registered
+  at-least-3-of-6 bar exactly with these two rows; custom-surface rows
+  and a Claude Code row on the corrected batch are still pending, so
+  the pooled reading can still move.
+- The honest summary is in [`RESULTS.md`](RESULTS.md): the method
+  works end to end, batch 1 and the original batch 2 each landed 1 of
+  6 in band from opposite sides, the corrected batch lands 3 of 6
+  pooled across its two comparable rows, and the failure analysis was
+  worth more than the pass rates.
 
 ## Definitions
 

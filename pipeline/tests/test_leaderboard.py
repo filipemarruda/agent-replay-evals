@@ -199,7 +199,11 @@ def test_published_rows_match_the_doc():
     doc = (REPO / "docs" / "LEADERBOARD.md").read_text()
     assert leaderboard.table(data) in doc
     for entry in data["rows"]:
-        assert entry["tasks"] == 6 and entry["discriminating_tasks"] == 1
+        assert entry["tasks"] == 6
+        # Batch 1 and the original (misleading) batch 2 landed 1 of 6
+        # in band; the corrected batch lands 3 of 6 pooled.
+        expected_band = 3 if entry["batch"].startswith("Batch 2 corrected") else 1
+        assert entry["discriminating_tasks"] == expected_band
     # Batch 1 carries only published aggregates: no per-agent rate.
     batch1 = [e for e in data["rows"] if e["batch"].startswith("Batch 1")]
     assert len(batch1) == 2
@@ -207,9 +211,25 @@ def test_published_rows_match_the_doc():
         assert entry["passed_attempts"] is None
     # Batch 2 rows disclose early stopping, and the quarantined-task
     # count travels with the table (denominator never shrunk).
-    batch2 = [e for e in data["rows"] if e["batch"].startswith("Batch 2")]
+    batch2 = [e for e in data["rows"]
+              if e["batch"] == "Batch 2 (Orca case study)"]
     assert len(batch2) == 2
     for entry in batch2:
         assert entry["early_stopped_tasks"] == 6
         assert entry["scored_attempts"] == 12
     assert "quarantined **3 of the 6 tasks**" in doc
+    # Corrected-batch rows: two clean-surface Pi rows differing only in
+    # model, same early-stopped disclosure, pooled band 3 of 6, and the
+    # missing Claude Code row on the corrected batch declared in the doc
+    # so no harness delta is read into the table.
+    corrected = [e for e in data["rows"]
+                 if e["batch"].startswith("Batch 2 corrected")]
+    assert len(corrected) == 2
+    assert {e["agent"] for e in corrected} == {"Pi (clean surface)"}
+    assert {e["model"] for e in corrected} == {
+        "anthropic/claude-sonnet-5-6", "radius/deepseek-v4.1-flash"}
+    for entry in corrected:
+        assert entry["early_stopped_tasks"] == 6
+        assert entry["scored_attempts"] == 12
+        assert entry["discriminating_tasks"] == 3
+    assert "no Claude Code row on the corrected batch" in doc

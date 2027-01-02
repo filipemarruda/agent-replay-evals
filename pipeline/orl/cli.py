@@ -17,6 +17,7 @@ COMMANDS = {
     "report": "Regenerate or check the results table: orl report --write | --check",
     "leaderboard": "Render the aggregate leaderboard table: orl leaderboard <aggregate.json>",
     "status": "Status panel over saved evidence: orl status [--serve --host <private-ip> --port N | --html FILE] [--named]",
+    "phase": "Declare off-bench preparation for the panel: orl phase \"preparing: ...\" [--heartbeat | --clear | --show]",
     "reproduce": "Reproduce a published validation report: orl reproduce [--workdir DIR]",
     "save-token": "Save an agent token to the local vault: orl save-token",
 }

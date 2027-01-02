@@ -35,6 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from orl import calibrate, evidence
+from orl import phase as phase_marker
 from orl.calibrate import is_prepaid
 from orl.evidence import Run
 
@@ -400,7 +401,8 @@ def _task(name: str, runs: list[Run]) -> dict:
 def summarize(runs: list[Run], anonymize: bool = True,
               live: dict | None = None,
               descriptions: dict | None = None,
-              details: dict | None = None) -> dict:
+              details: dict | None = None,
+              declared_phase: dict | None = None) -> dict:
     """Aggregates only; anonymized labels unless names are asked for."""
     by_task: dict[str, list[Run]] = {}
     for run in runs:
@@ -428,14 +430,35 @@ def summarize(runs: list[Run], anonymize: bool = True,
                    if last else None)
     live_block = _live_summary(live, labels, anonymize, descriptions,
                                None if anonymize else details)
+    # Declared orchestration phase (orl phase): preparation off-bench
+    # leaves no container and no evidence, so without this the panel
+    # reads idle while work moves. Anonymized mode hides the label —
+    # it is owner wording and may name private work. An expired
+    # marker never fakes work: state falls back to derived, and the
+    # expiry is said out loud.
+    phase_block = None
+    if declared_phase:
+        phase_block = {
+            **declared_phase,
+            "label": ("work in progress (declared phase hidden)"
+                      if anonymize else declared_phase["label"]),
+        }
     if live_block["running"]:
         count = len(live_block["running"])
         state = (f"running now — {count} attempt"
                  f"{'s' if count != 1 else ''} in progress")
+        if phase_block and not phase_block["expired"]:
+            state += f" · {phase_block['label']}"
+    elif phase_block and not phase_block["expired"]:
+        state = (f"{phase_block['label']} — "
+                 f"for {_elapsed(phase_block['seconds'])}")
     else:
         state = ("no evidence yet" if last is None else
                  "recent activity" if age_minutes is not None and age_minutes <= 20
                  else "idle — no run finished in the last 20 minutes")
+        if phase_block and phase_block["expired"]:
+            state += (" · last declared phase expired "
+                      f"{_elapsed(phase_block['expired_seconds_ago'])} ago")
     gated = sum(1 for t in tasks if t["fair"])
     in_band = sum(1 for t in tasks if t["band"] == "in band")
     calibrated = sum(1 for t in tasks if t["band"] != "not run")
@@ -487,6 +510,7 @@ def summarize(runs: list[Run], anonymize: bool = True,
         "state": state,
         "verdict": verdict,
         "live": live_block,
+        "phase": phase_block,
         "recent_runs": [{
             "task": labels[r.task], "phase": r.phase,
             "phase_label": phase_label(r.phase), "agent": r.agent,
@@ -546,6 +570,8 @@ def _elapsed(seconds) -> str:
     if seconds is None:
         return ""
     seconds = int(seconds)
+    if seconds >= 3600:
+        return f"{seconds // 3600}h {seconds % 3600 // 60:02d}m"
     return f"{seconds // 60}m {seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
 
 
@@ -684,12 +710,29 @@ def _detail_html(detail: dict | None, variant: str | None = None,
             + "".join(parts) + "</details>")
 
 
-def _live_rows(live: dict) -> str:
+def _phase_row(phase: dict | None) -> str:
+    if not phase:
+        return ""
+    if phase["expired"]:
+        return ('<p class="muted">last declared phase expired '
+                f'{_elapsed(phase["expired_seconds_ago"])} ago — '
+                'nothing declared since</p>')
+    return (f'<div class="live-row"><i class="pulse"></i><div>'
+            f'<b>{html.escape(phase["label"])}</b>'
+            '<div class="muted">declared by orchestration — work '
+            'happening off this machine leaves no trial to show</div></div>'
+            '<span class="pill">preparing</span>'
+            f'<span class="live-age">{_elapsed(phase["seconds"])}</span></div>')
+
+
+def _live_rows(live: dict, phase: dict | None = None) -> str:
+    phase_row = _phase_row(phase)
     if not live.get("available"):
-        return ('<p class="muted">live view unavailable here — no Docker '
-                'on this machine, so only saved evidence is shown</p>')
+        return (phase_row + '<p class="muted">live view unavailable here '
+                '— no Docker on this machine, so only saved evidence '
+                'is shown</p>')
     if not live["running"]:
-        return '<p class="muted">nothing running right now</p>'
+        return phase_row or '<p class="muted">nothing running right now</p>'
     rows = []
     for entry in live["running"]:
         technical = entry["variant"] or " · ".join(entry["variants_in_flight"])
@@ -707,7 +750,7 @@ def _live_rows(live: dict) -> str:
             f'{_detail_html(entry.get("detail"), entry["variant"], key="live:" + entry["task"] + ":" + (entry["variant"] or ""))}</div>'
             f'<span class="pill">{html.escape(PHASE_LABELS.get(entry["phase"], entry["phase"]))}</span>'
             f'<span class="live-age">{_elapsed(entry["seconds"])}</span></div>')
-    return "".join(rows)
+    return "".join(rows) + phase_row
 
 
 def render_html(summary: dict) -> str:
@@ -893,7 +936,7 @@ tasks are proven fair tests, and whether agents can fix them.</p>
 </section>
 <p class="cost" id="cost-note">{_cost_note(summary.get('cost') or {})}</p></section>
 <section class="panel live-panel"><h2>Running now</h2>
-<div id="live">{_live_rows(summary.get('live') or {})}</div></section>
+<div id="live">{_live_rows(summary.get('live') or {}, summary.get('phase'))}</div></section>
 <section class="grid" id="cards">{''.join(cards) or '<div class="card empty">no evidence yet — run <code>orl validate</code> and refresh</div>'}</section>
 <details class="panel"><summary>Numbers in detail — band, timing, recent attempts</summary>
 <div class="panels">
@@ -915,11 +958,25 @@ updates itself every 12s · <code>orl status --serve</code></p>
 const esc = s => String(s ?? "").replace(/[&<>"']/g,
   c => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}}[c]));
 const elapsed = s => s == null ? "" :
-  (s >= 60 ? Math.floor(s/60) + "m " + String(s%60).padStart(2,"0") + "s" : s + "s");
-function liveRows(live) {{
+  (s >= 3600 ? Math.floor(s/3600) + "h " + String(Math.floor(s%3600/60)).padStart(2,"0") + "m"
+   : s >= 60 ? Math.floor(s/60) + "m " + String(s%60).padStart(2,"0") + "s" : s + "s");
+function phaseRow(phase) {{
+  if (!phase) return "";
+  if (phase.expired)
+    return '<p class="muted">last declared phase expired ' +
+      elapsed(phase.expired_seconds_ago) + " ago — nothing declared since</p>";
+  return '<div class="live-row"><i class="pulse"></i><div><b>' + esc(phase.label) +
+    '</b><div class="muted">declared by orchestration — work happening ' +
+    'off this machine leaves no trial to show</div></div>' +
+    '<span class="pill">preparing</span><span class="live-age">' +
+    elapsed(phase.seconds) + "</span></div>";
+}}
+function liveRows(live, phase) {{
+  const declared = phaseRow(phase);
   if (!live || !live.available)
-    return '<p class="muted">live view unavailable here — no Docker on this machine, so only saved evidence is shown</p>';
-  if (!live.running.length) return '<p class="muted">nothing running right now</p>';
+    return declared + '<p class="muted">live view unavailable here — no Docker on this machine, so only saved evidence is shown</p>';
+  if (!live.running.length)
+    return declared || '<p class="muted">nothing running right now</p>';
   const phases = {{verifier: "being graded", agent: "agent working",
                   "building/queued": "building / queued"}};
   return live.running.map(e => {{
@@ -932,7 +989,7 @@ function liveRows(live) {{
       detailHtml(e.detail, e.variant, "live:" + e.task + ":" + (e.variant || "")) +
       '</div><span class="pill">' + esc(phases[e.phase] || e.phase) +
       '</span><span class="live-age">' + elapsed(e.seconds) + "</span></div>";
-  }}).join("");
+  }}).join("") + declared;
 }}
 const mark = g => !g.runs ? '<span class="gate pending" title="not run yet">—</span>'
   : '<span class="gate ' + (g.ok ? "ok" : "bad") + '">' + (g.ok ? "✓" : "✗") +
@@ -1058,7 +1115,7 @@ function setHtml(id, html) {{
 function apply(s) {{
   document.getElementById("state").textContent = s.state;
   document.getElementById("verdict").textContent = s.verdict;
-  setHtml("live", liveRows(s.live));
+  setHtml("live", liveRows(s.live, s.phase));
   const c = s.cost || {{}};
   document.getElementById("cost-note").textContent = !c.total_usd
     ? "No cost recorded in the evidence yet."
@@ -1301,7 +1358,8 @@ def make_server(host: str, port: int, evidence_dir: Path,
             summary = summarize(runs, anonymize,
                                 probe_live({r.task for r in runs}) if live else None,
                                 load_descriptions(descriptions),
-                                load_task_details(tasks))
+                                load_task_details(tasks),
+                                phase_marker.load_phase(evidence_dir))
             if self.path == "/status.json":
                 body = (json.dumps(summary, indent=2) + "\n").encode()
                 kind = "application/json"
@@ -1366,7 +1424,8 @@ def main(argv: list[str] | None = None) -> None:
             runs, anonymize=anonymize,
             live=None if args.no_live else probe_live({r.task for r in runs}),
             descriptions=load_descriptions(args.descriptions),
-            details=load_task_details(args.tasks)))
+            details=load_task_details(args.tasks),
+            declared_phase=phase_marker.load_phase(args.evidence)))
         if args.html:
             args.html.write_text(page)
             print(f"wrote {args.html}")

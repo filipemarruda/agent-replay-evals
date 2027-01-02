@@ -127,6 +127,9 @@ def read_trials(job_dir: Path, *, phase: str, task_digest: str, command: list[st
             started_at=trial["started_at"], finished_at=trial["finished_at"],
             reward=None if failure else float(reward), failure=failure,
             cost_usd=(trial["agent_result"] or {}).get("cost_usd"),
+            input_tokens=(trial["agent_result"] or {}).get("n_input_tokens"),
+            cache_tokens=(trial["agent_result"] or {}).get("n_cache_tokens"),
+            output_tokens=(trial["agent_result"] or {}).get("n_output_tokens"),
             variant_digest=variant_digest,
             timing=_timing(folder, trial),
         ))

@@ -1,4 +1,4 @@
-# What a batch costs: minutes and dollars
+# What a batch costs: tokens, minutes, and dollars
 
 Aggregate cost and time for building and calibrating replay-eval tasks,
 so a batch can be budgeted before it is run. Every figure below is
@@ -25,6 +25,19 @@ measured.
 | Human authoring + calibration, end to end | order of 1 hour (batch 1) | order of 6 hours (derived: 6 × ~1 h) | reported for batch 1 |
 | Calibration attempts | 6 scored planned (2 agents × 3); 4 scored with adaptive stopping at the 2+2 guard point | 36 scored planned; batch 2 measured 24 scored + 12 skipped (all 6 tasks stopped early) | by design; batch 2 measured |
 | Calibration dollars | prepaid mean US$0.101/scored attempt (batch 2) | batch 2 prepaid US$1.21 for the round (US$1.28 with pilot); cumulative recorded prepaid incl. batch 1 US$2.23 under the US$5 guard; subscription nominal US$10.89 scored (flat subscription pays) | measured 2026-12-31, see below |
+
+Calibration spend is measured in **tokens first** — total with
+uncached in parentheses (total = input + output; uncached = input not
+served from cache, plus output) — because that is the real spend on
+every route. Dollar figures are detail: prepaid is charged per
+attempt, subscription figures are nominal estimates, not charges.
+
+| Row (scored attempts) | Resolved | Passes | Tokens (uncached) |
+|---|---:|---:|---:|
+| Batch 2 · Claude Code + Sonnet (12) | 2/6 | 4/12 | 21.69M (1.72M uncached) |
+| Batch 2 · Pi + DeepSeek (12) | 1/6 | 2/12 | 101.35M (4.03M uncached) |
+| Batch 2 corrected · Pi + Sonnet · clean surface (12) | 4/6 | 8/12 | 17.28M (1.78M uncached) |
+| Batch 2 corrected · Pi + DeepSeek · clean surface (12) | 1/6 | 2/12 | 94.78M (3.28M uncached) |
 
 The machinery is cheap. The budget is human judgment — candidate
 triage, the symptom-only instruction, the second correct solution,

@@ -20,6 +20,7 @@ from pathlib import Path
 REQUIRED = ("batch", "agent", "model", "tasks", "attempts_per_task")
 OPTIONAL = ("scored_attempts", "passed_attempts", "resolved_tasks",
             "discriminating_tasks", "early_stopped_tasks",
+            "total_tokens", "uncached_tokens",
             "mean_cost_usd_per_scored_attempt",
             "cost_basis",
             "mean_wall_time_seconds_per_scored_attempt", "date",
@@ -28,7 +29,8 @@ FIELDS = frozenset(REQUIRED + OPTIONAL)
 
 HEADER = ("Batch", "Agent + model", "Tasks", "Attempts / task",
           "Pass@1 (passed / scored)", "Resolved in ≥1 attempt",
-          "Tasks in discriminating band", "Mean cost / scored attempt",
+          "Tasks in discriminating band", "Tokens (uncached)",
+          "Mean cost / scored attempt",
           "Mean wall time / scored attempt", "Date", "Pipeline")
 
 
@@ -109,8 +111,20 @@ def _validate(row: object, index: int) -> dict:
     if clean["tasks"] is None or clean["attempts_per_task"] is None:
         raise Invalid(f"{where}: tasks and attempts_per_task must not be null")
     for field in ("scored_attempts", "passed_attempts", "resolved_tasks",
-                  "discriminating_tasks", "early_stopped_tasks"):
+                  "discriminating_tasks", "early_stopped_tasks",
+                  "total_tokens", "uncached_tokens"):
         clean[field] = _count(row, field, where, minimum=0)
+    # Token spend is the primary measure (#128): total = input +
+    # output over the scored attempts, uncached = input not served
+    # from cache plus output. Both publish together or neither.
+    if (clean["total_tokens"] is None) != (clean["uncached_tokens"] is None):
+        raise Invalid(f"{where}: total_tokens and uncached_tokens go "
+                      "together (both published or both null)")
+    if clean["total_tokens"] is not None \
+            and clean["uncached_tokens"] > clean["total_tokens"]:
+        raise Invalid(f"{where}: uncached_tokens "
+                      f"({clean['uncached_tokens']}) exceeds total_tokens "
+                      f"({clean['total_tokens']})")
     for field in ("mean_cost_usd_per_scored_attempt",
                   "mean_wall_time_seconds_per_scored_attempt"):
         clean[field] = _mean(row, field, where)
@@ -278,6 +292,21 @@ def _cost(row: dict) -> str:
     return f"US${whole}.{fraction.ljust(2, '0')}"
 
 
+def _fmt_tokens(value: int) -> str:
+    if value >= 1_000_000:
+        return f"{value / 1_000_000:.2f}M"
+    if value >= 1_000:
+        return f"{value / 1_000:.0f}k"
+    return str(value)
+
+
+def _tokens(row: dict) -> str:
+    if row["total_tokens"] is None:
+        return "not measured"
+    return (f"{_fmt_tokens(row['total_tokens'])} "
+            f"({_fmt_tokens(row['uncached_tokens'])} uncached)")
+
+
 def _time(value: float | None) -> str:
     if value is None:
         return "not measured"
@@ -317,6 +346,7 @@ def render(rows: list[dict]) -> str:
             pass_at_1,
             resolved,
             band,
+            _tokens(row),
             _cost(row),
             _time(row["mean_wall_time_seconds_per_scored_attempt"]),
             row["date"] or "not published",
@@ -329,8 +359,9 @@ def render(rows: list[dict]) -> str:
                      "point (docs/METHODOLOGY.md section 5), so pass@1 is truncated "
                      "and biased and is not comparable to a full round's; the "
                      "discriminating-band and resolved counts are conservative "
-                     "lower bounds; mean cost and wall time per scored attempt "
-                     "reweight tasks and are not directly comparable either.")
+                     "lower bounds; token totals, mean cost and wall time per "
+                     "scored attempt reweight tasks and are not directly "
+                     "comparable either.")
     return "\n".join(lines)
 
 

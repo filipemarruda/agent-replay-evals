@@ -231,11 +231,13 @@ def test_cost_labeling_splits_prepaid_nominal_and_period():
                                "nominal_usd": 8.45, "since": "2026-12-29",
                                "last_24h_usd": 0.0}
     page = status.render_html(summary)
-    assert "recorded across all evidence since 2026-12-29" in page
-    assert "US$ 0.91 prepaid charged" in page
-    assert "nominal (subscription-paid)" in page
+    # Tokens lead; dollars are detail, split charged vs nominal.
+    assert "Spend: tokens not recorded" in page
+    assert "In dollars, for detail: US$ 0.91 prepaid charged" in page
+    assert "nominal (subscription-paid estimate" in page
+    assert "since 2026-12-29" in page
     assert "Historical total, not the current round" in page
-    assert "recorded cost · all evidence" in page
+    assert "all agent attempts" in page
 
 
 def test_plain_language_variant_labels():
@@ -654,3 +656,47 @@ def test_row_labels_anonymized_stay_generic():
     page = status.render_html(status.summarize(runs))
     assert "Pi + Sonnet · custom surface" in page
     assert "secret-task-name" not in page
+
+
+def _token_run(agent, model, surface=None, reward=1.0, tokens=None):
+    import dataclasses
+    base = _calibration_run(agent, model, surface=surface, reward=reward)
+    if tokens is None:
+        return base
+    return dataclasses.replace(base, input_tokens=tokens[0],
+                               cache_tokens=tokens[1],
+                               output_tokens=tokens[2])
+
+
+def test_tokens_are_the_primary_spend_per_row_and_attempt():
+    runs = [
+        _token_run("pi", "anthropic/claude-sonnet-5-6",
+                   tokens=(286_000, 241_000, 17_000)),
+        _token_run("pi", "anthropic/claude-sonnet-5-6",
+                   surface="custom-surface", reward=0.0,
+                   tokens=(1_240_000, 900_000, 40_000)),
+        # Recorded before token capture: labeled, never estimated.
+        _token_run("pi", "radius/deepseek-v4.1-flash", reward=0.0),
+    ]
+    summary = status.summarize(runs, anonymize=False)
+    # Total = input + output; uncached = (input - cache) + output.
+    assert summary["tokens"]["label"] == (
+        "1.58M tokens (442k uncached) · "
+        "tokens not recorded for 1 attempt")
+    by_label = {r["label"]: r for r in summary["rows"]}
+    clean = by_label["Pi + Sonnet · clean surface"]
+    assert (clean["resolved"], clean["passed"], clean["scored"]) == (1, 1, 1)
+    assert clean["tokens"]["label"] == "303k tokens (62k uncached)"
+    custom = by_label["Pi + Sonnet · custom surface"]
+    assert (custom["resolved"], custom["passed"]) == (0, 0)
+    assert custom["tokens"]["label"] == "1.28M tokens (380k uncached)"
+    assert by_label["Pi + DeepSeek"]["tokens"]["label"] == \
+        "tokens not recorded"
+    page = status.render_html(summary)
+    assert "303k tokens (62k uncached)" in page
+    assert "resolved 1/1 tasks, 1/1 passes" in page
+    assert "Spend: 1.58M tokens" in page
+    # Dollars are detail now, split charged vs nominal.
+    assert "In dollars, for detail" in page
+    assert {r["tokens"]["label"] for r in summary["recent_runs"]} >= {
+        "303k tokens (62k uncached)", "tokens not recorded"}

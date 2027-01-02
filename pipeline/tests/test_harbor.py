@@ -193,3 +193,12 @@ def test_reads_a_utf8_result_json(tmp_path):
     result.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     [run] = read(tmp_path)
     assert run.failure == "NãoRespondeu"
+
+
+def test_reads_token_spend(tmp_path):
+    write_trial(tmp_path, "t1", agent_result={
+        "cost_usd": 0.02, "n_input_tokens": 286_000,
+        "n_cache_tokens": 241_000, "n_output_tokens": 17_000})
+    [run] = read(tmp_path)
+    assert (run.input_tokens, run.cache_tokens, run.output_tokens) == \
+        (286_000, 241_000, 17_000)

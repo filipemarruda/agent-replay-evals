@@ -24,9 +24,10 @@ typed by hand:
 | Batch 2 (Orca case study) | Pi + DeepSeek | 6 | 3 planned, early-stopped on 6/6 tasks (12 scored, 6 skipped for this pair) | 2/12 (16.7%) (early-stopped, truncated) | 1/6 (16.7%) (lower bound) | 1/6 (16.7%) (lower bound) | 101.35M (4.03M uncached) | US$0.101 | 19.1 min | 2026-12-31 | 0.1.0 (534bc44) |
 | Batch 2 corrected (Orca case study) | Pi + Sonnet · clean surface | 6 | 3 planned, early-stopped on 6/6 tasks (12 scored, 6 skipped for this pair) | 8/12 (66.7%) (early-stopped, truncated) | 4/6 (66.7%) (lower bound) | 3/6 (50.0%) (lower bound) | 17.28M (1.78M uncached) | flat subscription (not per attempt) | 15.1 min | 2027-01-01 | 0.1.0 (3a21307) |
 | Batch 2 corrected (Orca case study) | Pi + DeepSeek · clean surface | 6 | 3 planned, early-stopped on 6/6 tasks (12 scored, 6 skipped for this pair) | 2/12 (16.7%) (early-stopped, truncated) | 1/6 (16.7%) (lower bound) | 3/6 (50.0%) (lower bound) | 94.78M (3.28M uncached) | US$0.0897 | 18.6 min | 2027-01-01 | 0.1.0 (3a21307) |
+| Batch 2 corrected (Orca case study) | Pi + Sonnet · custom surface | 6 | 3 planned, early-stopped on 6/6 tasks (12 scored, 6 skipped for this pair) | 8/12 (66.7%) (early-stopped, truncated) | 4/6 (66.7%) (lower bound) | 3/6 (50.0%) (lower bound) | 17.31M (1.90M uncached) | flat subscription (not per attempt) | 15.1 min | 2027-01-02 | 0.1.0 (0c39106) |
+| Batch 2 corrected (Orca case study) | Pi + Sonnet · pruned surface | 6 | 3 planned, early-stopped on 5/6 tasks (13 scored, 5 skipped for this pair) | 8/13 (61.5%) (early-stopped, truncated) | 4/6 (66.7%) (lower bound) | 3/6 (50.0%) (lower bound) | 21.84M (2.18M uncached) | flat subscription (not per attempt) | 19.5 min | 2027-01-02 | 0.1.0 (0c39106) |
 
 Early-stopped round(s) above: tasks stopped at the floor guard point (docs/METHODOLOGY.md section 5), so pass@1 is truncated and biased and is not comparable to a full round's; the discriminating-band and resolved counts are conservative lower bounds; token totals, mean cost and wall time per scored attempt reweight tasks and are not directly comparable either.
-
 Batch 2 disclosure that travels with its rows: the Same-Wall Check
 quarantined **3 of the 6 tasks** as misleading (see
 [`RESULTS.md`](RESULTS.md)). They stay in the denominator as
@@ -36,17 +37,22 @@ counted, never removed to improve the rate.
 Batch 2 corrected disclosure: the 3 quarantined tasks were fixed
 (hidden tests decoupled from reference-only symbols, the unstated
 requirement declared), re-gated under new digests, and recalibrated.
-Its two rows are single-pair staged rounds on the corrected batch —
-2 scored attempts per task, a 3rd only for a mixed task, none mixed —
-so they carry the same early-stopped disclosure as a guard-point stop:
-12 scored, 6 skipped per pair, truncated pass@1, lower-bound band and
-resolved counts. Pooled across only these two comparable rows, 3 of 6
-tasks land in the discriminating band (all split between the models),
-1 is too easy, and 2 are out-of-band hard after the Same-Wall Check,
-with no new quarantine. The Sonnet row bills by flat subscription
-(Anthropic subscription OAuth route; reported cost nominal, not shown
-per attempt); the DeepSeek row bills prepaid per attempt through its
-gateway route. There is **no Claude Code row on the corrected batch**
+Its rows are single-pair staged rounds on the corrected batch —
+2 scored attempts per task, a 3rd only for a mixed task — so they
+carry the same early-stopped disclosure as a guard-point stop:
+truncated pass@1, lower-bound band and resolved counts. The clean
+and full-surface rows had no mixed task (12 scored, 6 skipped); the
+pruned-surface row had one mixed task and scored its tiebreak
+attempt (13 scored, 5 skipped). Pooled across the four comparable
+rows, 3 of 6 tasks land in the discriminating band, 1 is too easy,
+and 2 are out-of-band hard after the Same-Wall Check, with no new
+quarantine. The Sonnet rows bill by flat subscription (Anthropic
+subscription OAuth route; reported cost nominal, not shown per
+attempt); the DeepSeek row bills prepaid per attempt through its
+gateway route. The custom-surface rows ran a frozen snapshot of one
+operator's Pi configuration under a generic label — contents stay
+private, only aggregates and the verdict are published (see
+[`RESULTS.md`](RESULTS.md)). There is **no Claude Code row on the corrected batch**
 — that pair ran only on the misleading batch — so no harness delta
 (Claude Code vs Pi on the same model) is calculable here, and the
 corrected rows must not be compared against the misleading-batch rows
@@ -65,18 +71,20 @@ above as if the task content were the same.
   reweight tasks. Read them as triage, not ranking, and not against
   full-round rows.
 - **Batch 2 corrected** rows are the same six tasks after the
-  quarantine fixes, measured with two clean-surface Pi rows that
-  differ only in model — the model delta inside one harness (8/12 vs
-  2/12, resolved 4/6 vs 1/6, on 12 early-stopped attempts each:
-  signal, not statistics). Pooled, the corrected batch puts 3 of 6
-  tasks in the discriminating band, meeting the pre-registered
-  at-least-3-of-6 bar exactly with these two rows; custom-surface rows
-  and a Claude Code row on the corrected batch are still pending, so
-  the pooled reading can still move.
+  quarantine fixes: two clean-surface Pi rows that differ only in
+  model — the model delta inside one harness (8/12 vs 2/12, resolved
+  4/6 vs 1/6: signal, not statistics) — plus full and pruned
+  custom-surface rows on the clean Sonnet row's model, isolating the
+  surface (8/12 and 8/13, resolved 4/6 each, the same resolved set
+  as clean). Pooled across the four rows, the corrected batch still
+  puts 3 of 6 tasks in the discriminating band, meeting the
+  pre-registered at-least-3-of-6 bar exactly; a Claude Code row on
+  the corrected batch is still pending, so the pooled reading can
+  still move.
 - The honest summary is in [`RESULTS.md`](RESULTS.md): the method
   works end to end, batch 1 and the original batch 2 each landed 1 of
   6 in band from opposite sides, the corrected batch lands 3 of 6
-  pooled across its two comparable rows, and the failure analysis was
+  pooled across its four comparable rows, and the failure analysis was
   worth more than the pass rates.
 
 ## Definitions

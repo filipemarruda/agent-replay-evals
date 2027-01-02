@@ -368,9 +368,12 @@ def test_leaderboard_batch_must_disclose_on_every_row():
     hidden = _row(agent="agent-b")
     with pytest.raises(leaderboard.Invalid, match="every row"):
         leaderboard.table({"rows": [stopped, hidden]})
-    with pytest.raises(leaderboard.Invalid, match="disagree on early_stopped_tasks"):
-        leaderboard.table({"rows": [stopped, _row(
-            agent="agent-b", early_stopped_tasks=4, scored_attempts=14)]})
+    # Rows of one batch may stop on different counts: a single-pair
+    # staged row stops on its own mixed tasks, so 5 vs 4 stopped is a
+    # legitimate pair of disclosures, not a disagreement.
+    text = leaderboard.table({"rows": [stopped, _row(
+        agent="agent-b", early_stopped_tasks=4, scored_attempts=14)]})
+    assert "13 scored" in text and "14 scored" in text
 
 
 # --- report marking --------------------------------------------------------------

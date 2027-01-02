@@ -219,19 +219,29 @@ def test_published_rows_match_the_doc():
         assert entry["scored_attempts"] == 12
     assert "quarantined **3 of the 6 tasks**" in doc
     # Corrected-batch rows: two clean-surface Pi rows differing only in
-    # model, same early-stopped disclosure, pooled band 3 of 6, and the
+    # model, plus the full and pruned custom-surface rows on the same
+    # model as the clean Sonnet row, pooled band 3 of 6, and the
     # missing Claude Code row on the corrected batch declared in the doc
-    # so no harness delta is read into the table.
+    # so no harness delta is read into the table. Each row staged its
+    # own floor discipline, so early-stopped counts may differ per row
+    # (the pruned row scored a tiebreak attempt on its one mixed task).
     corrected = [e for e in data["rows"]
                  if e["batch"].startswith("Batch 2 corrected")]
-    assert len(corrected) == 2
-    assert {e["agent"] for e in corrected} == {"Pi (clean surface)"}
+    assert len(corrected) == 4
+    assert {e["agent"] for e in corrected} == {
+        "Pi (clean surface)", "Pi (custom surface)",
+        "Pi (pruned surface)"}
     assert {e["model"] for e in corrected} == {
         "anthropic/claude-sonnet-5-6", "radius/deepseek-v4.1-flash"}
     for entry in corrected:
-        assert entry["early_stopped_tasks"] == 6
-        assert entry["scored_attempts"] == 12
         assert entry["discriminating_tasks"] == 3
+        assert entry["scored_attempts"] == \
+            18 - entry["early_stopped_tasks"]
+    pruned = [e for e in corrected
+              if e["agent"] == "Pi (pruned surface)"]
+    assert len(pruned) == 1
+    assert pruned[0]["early_stopped_tasks"] == 5
+    assert pruned[0]["scored_attempts"] == 13
     assert "no Claude Code row on the corrected batch" in doc
 
 

@@ -448,7 +448,11 @@ def summarize(runs: list[Run], anonymize: bool = True,
         state = (f"running now — {count} attempt"
                  f"{'s' if count != 1 else ''} in progress")
         if phase_block and not phase_block["expired"]:
-            state += f" · {phase_block['label']}"
+            state += (f" · {phase_block['label']} — "
+                      f"for {_elapsed(phase_block['seconds'])}")
+        elif phase_block and phase_block["expired"]:
+            state += (" · last declared phase expired "
+                      f"{_elapsed(phase_block['expired_seconds_ago'])} ago")
     elif phase_block and not phase_block["expired"]:
         state = (f"{phase_block['label']} — "
                  f"for {_elapsed(phase_block['seconds'])}")

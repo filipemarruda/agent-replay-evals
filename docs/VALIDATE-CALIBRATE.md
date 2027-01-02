@@ -555,7 +555,7 @@ for neither.
 `--agent <pair-key>` (repeatable) selects a subset of the pairs; it
 does not add pairs. A bare harness name works only when it names one
 pair (`--agent claude-code`); `--agent pi` is refused as ambiguous
-now that two pairs run Pi. What is compared is the whole bundle —
+now that several pairs run Pi. What is compared is the whole bundle —
 harness + model + pinned versions + route + effort — not a model in
 isolation. Changing a pair today means editing the `AGENTS` list in
 `calibrate.py` in your own fork (each entry also names the provider
@@ -564,6 +564,47 @@ entry feeds which environment variable). Generalizing this into
 configuration is a separate decision, not yet taken; until then,
 treat the pairs above as the supported setup and a fork as the
 escape hatch.
+
+### Custom-surface rows (#111/#114)
+
+Two opt-in pairs measure a customised Pi surface against the clean
+Pi + Sonnet cell, holding everything else constant — same Pi pin,
+model, route, reasoning effort, and billing, with only the surface
+changed:
+
+| Pair key | Surface |
+|---|---|
+| `pi+claude-sonnet-5-6+custom-surface` | a frozen snapshot of the full custom surface |
+| `pi+claude-sonnet-5-6+pruned-custom-surface` | the same snapshot pruned by a rule fixed before any result (an ablation of the fixed startup context tax, dominated by the skill menu) |
+
+A snapshot is a tarball at `surface-snapshots/<label>.tgz` in the
+task repository (`custom-surface` / `pruned-custom-surface`),
+outside version control: `agent/` installs as the container's
+`~/.pi/agent`, `agents-skills/` as `~/.agents/skills`, and a
+`SURFACE.json` marker names the label. Harbor loads
+`orl.surface_agent:PiSurface` from the mirrored pipeline; it
+installs the pinned Pi exactly as the clean row does, then installs
+the snapshot before Pi starts, refusing a tarball whose SHA-256 or
+label disagrees with the row. Evidence identifies a surface attempt
+by the generic label and digest in its recorded command — never by
+snapshot contents, which stay private — and counting tells the
+surface rows apart from the clean row's identical (agent, model)
+by that label. A missing snapshot stops the round before any
+spend; a snapshot changed after attempts were scored is a new row,
+not a resume. Surface attempts also run with `PI_OFFLINE=1`: the
+snapshot's packages are frozen inside it, and the trial's egress
+allowlist (the model host only) would refuse Pi's startup version
+and catalog requests anyway.
+
+Freezing a snapshot is the owner's act, recorded in private
+evidence: inventory the surface, strip credentials, sessions, trust
+state, logs, and personal data, apply any adaptations needed for a
+fresh container identically to the full and pruned rows (declaring
+them), fix the pruning rule before seeing scores, and record the
+digest. Public aggregates use the generic labels above and report
+the starting context mix per row (system prompt, tool definitions,
+skill-menu descriptions, instructions) measured from the first
+model request, so the menu tax is a number, not a vibe.
 
 ## Bench requirements
 

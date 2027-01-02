@@ -112,3 +112,12 @@ def test_clear_and_cli_roundtrip(tmp_path, capsys):
     assert phase.load_phase(tmp_path) is None
     phase.main(["--show", "--evidence", evidence])
     assert "no phase declared" in capsys.readouterr().out
+
+
+def test_heartbeat_invalid_ttl_is_clean_cli_error(tmp_path):
+    import pytest
+    phase.declare(tmp_path, "preparing: x", now=NOW)
+    with pytest.raises(SystemExit) as exit_info:
+        phase.main(["--heartbeat", "--ttl-minutes", "0",
+                    "--evidence", str(tmp_path)])
+    assert exit_info.value.code == 2

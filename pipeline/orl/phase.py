@@ -200,7 +200,10 @@ def main(argv: list[str] | None = None) -> None:
                   f"expires {current['expires_at']})")
         return
     if args.heartbeat and not args.label:
-        refreshed = heartbeat(args.evidence, args.ttl_minutes)
+        try:
+            refreshed = heartbeat(args.evidence, args.ttl_minutes)
+        except ValueError as error:
+            parser.exit(2, f"orl phase: {error}\n")
         if refreshed is None:
             parser.exit(2, "orl phase: no phase declared to heartbeat\n")
         print(f"heartbeat: {refreshed['label']} "

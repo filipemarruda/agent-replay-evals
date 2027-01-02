@@ -217,11 +217,11 @@ batch so far, both the clean upstream Pi surface (pinned version,
 fresh container, no custom configuration, extensions, skills, or
 prompts), differing only in model, route, and billing:
 
-- Pi + `anthropic/claude-sonnet-5-6`, reasoning effort medium pinned,
+- Pi + Sonnet · clean surface (`anthropic/claude-sonnet-5-6`), reasoning effort medium pinned,
   Anthropic subscription OAuth route (flat subscription; reported
   cost nominal): **8/12 passes, resolved 4/6**, mean wall 15.1 min
   per scored attempt, nominal reported cost about US$8.43 total.
-- Pi + `radius/deepseek-v4.1-flash`, reasoning effort medium pinned,
+- Pi + DeepSeek · clean surface (`radius/deepseek-v4.1-flash`), reasoning effort medium pinned,
   prepaid gateway route: **2/12 passes, resolved 1/6**, mean wall
   18.6 min per scored attempt, prepaid cost about US$1.08 total
   (mean about US$0.090 per scored attempt; cumulative recorded

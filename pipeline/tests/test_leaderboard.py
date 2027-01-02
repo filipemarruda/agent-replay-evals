@@ -233,3 +233,23 @@ def test_published_rows_match_the_doc():
         assert entry["scored_attempts"] == 12
         assert entry["discriminating_tasks"] == 3
     assert "no Claude Code row on the corrected batch" in doc
+
+
+def test_row_names_are_canonical_agent_model_surface():
+    # Provider prefixes never render, and the surface is part of the
+    # name so clean/custom/pruned rows cannot read as duplicates.
+    assert leaderboard.row_name(
+        "Pi (clean surface)", "anthropic/claude-sonnet-5-6") == \
+        "Pi + Sonnet · clean surface"
+    assert leaderboard.row_name(
+        "Pi (custom surface)", "anthropic/claude-sonnet-5-6") == \
+        "Pi + Sonnet · custom surface"
+    assert leaderboard.row_name(
+        "Pi (pruned surface)", "anthropic/claude-sonnet-5-6") == \
+        "Pi + Sonnet · pruned surface"
+    assert leaderboard.row_name("Claude Code", "anthropic/claude-sonnet-5-6") \
+        == "Claude Code + Sonnet"
+    assert leaderboard.row_name("Pi", "radius/deepseek-v4.1-flash") \
+        == "Pi + DeepSeek"
+    # Unknown pairs render as recorded, prefix aside.
+    assert leaderboard.row_name("agent-a", "model-x") == "agent-a + model-x"

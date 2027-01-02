@@ -36,7 +36,8 @@ def test_summarize_anonymizes_and_aggregates():
     first = summary["tasks"][1]  # secret-task-name sorts after other-task
     assert all(g["ok"] for g in first["gates"].values())
     assert (first["attacks_blocked"], first["attacks_tried"]) == (1, 1)
-    assert first["calibration"] == {"claude-code": {"passed": 1, "scored": 2}}
+    assert first["calibration"]["Claude Code"]["passed"] == 1
+    assert first["calibration"]["Claude Code"]["scored"] == 2
     assert first["band"] == "in band"
     assert first["median_trial_seconds"] == 360.0
     assert summary["totals"]["gated"] == 1
@@ -584,3 +585,72 @@ def test_origin_never_renders_credentials_or_unknown_host_links():
         "repo": "https://gitlab.com/example/widgets", "pull_request": 5})
     assert gitlab["commit_url"].endswith("/-/commit/0123456789abcdef")
     assert gitlab["pull_request_url"].endswith("/-/merge_requests/5")
+
+
+def _calibration_run(agent, model, surface=None, reward=1.0):
+    import dataclasses
+    command = ["harbor", "run"]
+    if surface:
+        command += ["--agent-kwarg", f"surface_label={surface}",
+                    "--agent-kwarg", "surface_digest=abc123"]
+    return dataclasses.replace(
+        run(phase="calibrate", reward=reward, agent=agent),
+        model=model, command=command)
+
+
+def test_row_labels_name_agent_model_and_surface():
+    # The same Sonnet recorded with a provider prefix must never
+    # read as two rows, and surface rows must say which surface.
+    runs = [
+        _calibration_run("claude-code", "anthropic/claude-sonnet-5-6"),
+        _calibration_run("pi", "radius/deepseek-v4.1-flash"),
+        _calibration_run("pi", "anthropic/claude-sonnet-5-6"),
+        _calibration_run("pi", "anthropic/claude-sonnet-5-6",
+                         surface="custom-surface"),
+        _calibration_run("pi", "anthropic/claude-sonnet-5-6",
+                         surface="pruned-custom-surface"),
+    ]
+    summary = status.summarize(runs, anonymize=False)
+    labels = [row["label"] for row in summary["rows"]]
+    assert labels == ["Claude Code + Sonnet", "Pi + DeepSeek",
+                      "Pi + Sonnet · clean surface",
+                      "Pi + Sonnet · custom surface",
+                      "Pi + Sonnet · pruned surface"]
+    calibration = summary["tasks"][0]["calibration"]
+    assert sorted(calibration) == labels
+    assert all(e["scored"] == 1 for e in calibration.values())
+    # Route/billing are detail, and attribution is said out loud.
+    by_label = {row["label"]: row for row in summary["rows"]}
+    assert "flat subscription" in by_label["Pi + Sonnet · clean surface"]["detail"]
+    assert "prepaid per attempt" in by_label["Pi + DeepSeek"]["detail"]
+    assert "surface label in the command" in \
+        by_label["Pi + Sonnet · custom surface"]["attribution"]
+    assert "record no surface label" in \
+        by_label["Pi + Sonnet · clean surface"]["attribution"]
+    page = status.render_html(summary)
+    for label in labels:
+        assert label in page
+    assert "pi+anthropic" not in page and "pi+claude" not in page
+    assert "Which row is which" in page
+    # Recent attempts use the same canonical names.
+    assert {r["agent"] for r in summary["recent_runs"]} == set(labels)
+
+
+def test_row_label_without_recorded_surface_says_so():
+    # No configured row matches (unknown model, no surface in the
+    # record): shown as recorded, with the round-window limit named
+    # instead of a guessed clean/custom attribution.
+    runs = [_calibration_run("pi", "someone/model-x")]
+    summary = status.summarize(runs, anonymize=False)
+    (row,) = summary["rows"]
+    assert row["label"] == "Pi + someone/model-x"
+    assert "round window" in row["attribution"]
+    assert "Which row is which" in status.render_html(summary)
+
+
+def test_row_labels_anonymized_stay_generic():
+    runs = [_calibration_run("pi", "anthropic/claude-sonnet-5-6",
+                             surface="custom-surface")]
+    page = status.render_html(status.summarize(runs))
+    assert "Pi + Sonnet · custom surface" in page
+    assert "secret-task-name" not in page

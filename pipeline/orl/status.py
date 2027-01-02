@@ -338,6 +338,83 @@ def _label(index: int) -> str:
     return f"Task {label}"
 
 
+# One canonical display name per calibration row: agent + model +
+# surface, so rows that differ only by surface never read as
+# duplicates. Evidence records the raw harness and provider/model
+# (pi + anthropic/claude-sonnet-5-6); the panel normalizes for
+# display only and never rewrites a record. Route and billing are
+# expanded detail, not part of the name.
+ROW_LABELS = {
+    "claude-code+claude-sonnet-5-6": "Claude Code + Sonnet",
+    "pi+deepseek-v4.1-flash": "Pi + DeepSeek",
+    "pi+claude-sonnet-5-6": "Pi + Sonnet · clean surface",
+    "pi+claude-sonnet-5-6+custom-surface": "Pi + Sonnet · custom surface",
+    "pi+claude-sonnet-5-6+pruned-custom-surface":
+        "Pi + Sonnet · pruned surface",
+}
+MODEL_LABELS = {"claude-sonnet-5-6": "Sonnet",
+                "deepseek-v4.1-flash": "DeepSeek"}
+AGENT_LABELS = {"claude-code": "Claude Code", "pi": "Pi"}
+SURFACE_LABELS = {"custom-surface": "custom surface",
+                  "pruned-custom-surface": "pruned surface"}
+
+
+def _model_label(model: str | None) -> str:
+    base = model or ""
+    for provider in ("anthropic/", "radius/"):
+        base = base.removeprefix(provider)
+    return MODEL_LABELS.get(base, base)
+
+
+def row_identity(run: Run) -> dict:
+    """Which calibration row a recorded run belongs to, for display.
+
+    Matched against every configured pair (clean and surface rows
+    alike) by the recorded agent, model and surface label in the
+    command. A run no configured row matches is shown as recorded,
+    with the attribution limit said out loud: without a surface in
+    the record, clean-vs-custom could only be told by round window,
+    and the panel does not guess that.
+    """
+    pair = next((a for a in calibrate.ALL_AGENTS if a.matches(run)), None)
+    if pair is not None:
+        billing = ("flat subscription (nominal cost)"
+                   if pair.billing == "subscription"
+                   else "prepaid per attempt")
+        detail = (f"{AGENT_LABELS.get(pair.name, pair.name)} "
+                  f"{pair.version} · {pair.model} · reasoning "
+                  f"{pair.reasoning_effort} · {', '.join(pair.hosts)} · "
+                  f"{billing}")
+        if pair.surface:
+            attribution = ("identified from the recorded agent, model "
+                           "and surface label in the command")
+        elif pair.key == "pi+claude-sonnet-5-6":
+            attribution = ("identified from the recorded agent and "
+                           "model; clean-surface attempts record no "
+                           "surface label, custom/pruned attempts "
+                           "record theirs")
+        else:
+            attribution = "identified from the recorded agent and model"
+        return {"label": ROW_LABELS.get(
+                    pair.key,
+                    f"{AGENT_LABELS.get(pair.name, pair.name)} + "
+                    f"{_model_label(pair.model)}"),
+                "detail": detail, "attribution": attribution}
+    surface = calibrate._commanded_surface(run)
+    label = AGENT_LABELS.get(run.agent, run.agent)
+    if run.model:
+        label += f" + {_model_label(run.model)}"
+    if surface:
+        label += f" · {SURFACE_LABELS.get(surface, surface)}"
+    return {"label": label,
+            "detail": f"recorded as {run.agent}"
+                      + (f" + {run.model}" if run.model else ""),
+            "attribution": ("no configured row matches this record; "
+                            "shown as recorded — its surface is not "
+                            "in the record, so clean-vs-custom could "
+                            "only be told by round window")}
+
+
 def _seconds(run: Run) -> float | None:
     start, end = evidence._instant(run.started_at), evidence._instant(run.finished_at)
     if start is None or end is None or end < start:
@@ -363,9 +440,11 @@ def _task(name: str, runs: list[Run]) -> dict:
     for run in runs:
         if run.phase != "calibrate" or run.failure:
             continue
-        pair = next((a.key for a in calibrate.AGENTS if a.matches(run)),
-                    run.agent if not run.model else f"{run.agent}+{run.model}")
-        entry = calibration.setdefault(pair, {"passed": 0, "scored": 0})
+        identity = row_identity(run)
+        entry = calibration.setdefault(
+            identity["label"],
+            {"passed": 0, "scored": 0, "detail": identity["detail"],
+             "attribution": identity["attribution"]})
         entry["scored"] += 1
         entry["passed"] += run.reward == 1.0
     scored = sum(e["scored"] for e in calibration.values())
@@ -508,6 +587,15 @@ def summarize(runs: list[Run], anonymize: bool = True,
             r.cost_usd or 0.0 for r in costed
             if (t := evidence._instant(r.started_at)) and t.timestamp() >= day_ago), 4),
     }
+    # The row legend: every calibration row present in the evidence,
+    # named once with its route/billing detail and how attempts are
+    # attributed to it, so no card line has to be guessed at.
+    rows: dict[str, dict] = {}
+    for task in tasks:
+        for label, entry in task["calibration"].items():
+            rows.setdefault(label, {"label": label,
+                                    "detail": entry["detail"],
+                                    "attribution": entry["attribution"]})
     return {
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "cost": cost,
@@ -515,9 +603,12 @@ def summarize(runs: list[Run], anonymize: bool = True,
         "verdict": verdict,
         "live": live_block,
         "phase": phase_block,
+        "rows": [rows[label] for label in sorted(rows)],
         "recent_runs": [{
             "task": labels[r.task], "phase": r.phase,
-            "phase_label": phase_label(r.phase), "agent": r.agent,
+            "phase_label": phase_label(r.phase),
+            "agent": (row_identity(r)["label"]
+                      if r.phase in ("calibrate", "pilot") else r.agent),
             "reward": r.reward, "failure": bool(r.failure),
             "seconds": (round(_seconds(r), 1) if _seconds(r) is not None else None),
             "finished_at": r.finished_at,
@@ -757,6 +848,19 @@ def _live_rows(live: dict, phase: dict | None = None) -> str:
     return "".join(rows) + phase_row
 
 
+def _rows_html(rows: list[dict]) -> str:
+    """Which row is which, spelled out once: name, route, billing,
+    and how a recorded attempt is attributed to the row."""
+    if not rows:
+        return ""
+    items = "".join(
+        f"<li><b>{html.escape(row['label'])}</b> — "
+        f"{html.escape(row['detail'])}; "
+        f"{html.escape(row['attribution'])}.</li>"
+        for row in rows)
+    return f"<h2>Which row is which</h2><ul>{items}</ul>"
+
+
 def render_html(summary: dict) -> str:
     totals = summary["totals"]
     tasks = summary["tasks"]
@@ -765,7 +869,8 @@ def render_html(summary: dict) -> str:
     cards = []
     for task in tasks:
         calibration = "".join(
-            f'<div class="cal"><span>{html.escape(agent)}</span>'
+            f'<div class="cal"><span title="{html.escape(e["detail"] + " — " + e["attribution"], quote=True)}">'
+            f'{html.escape(agent)}</span>'
             + "".join(f'<i class="dot {"pass" if i < e["passed"] else "fail"}"></i>'
                       for i in range(e["scored"]))
             + f'<b>{e["passed"]}/{e["scored"]}</b></div>'
@@ -943,6 +1048,7 @@ tasks are proven fair tests, and whether agents can fix them.</p>
 <div id="live">{_live_rows(summary.get('live') or {}, summary.get('phase'))}</div></section>
 <section class="grid" id="cards">{''.join(cards) or '<div class="card empty">no evidence yet — run <code>orl validate</code> and refresh</div>'}</section>
 <details class="panel"><summary>Numbers in detail — band, timing, recent attempts</summary>
+<div id="rows">{_rows_html(summary.get('rows') or [])}</div>
 <div class="panels">
 <div><h2>Can agents fix them? (measured attempts)</h2><div id="band">{band_bars or '<p class="muted">no agent has tried yet</p>'}</div></div>
 <div><h2>Where each attempt's time goes (median)</h2><div id="phases">{phase_bars or '<p class="muted">no timing recorded yet</p>'}</div></div>
@@ -1003,7 +1109,8 @@ const bar = (label, value, max, suffix) =>
   (max <= 0 ? 0 : Math.max(2, 100*value/max)) + '%"></i></div><b>' + value + suffix + "</b></div>";
 function card(t) {{
   let cal = Object.entries(t.calibration).sort().map(([agent, e]) =>
-    '<div class="cal"><span>' + esc(agent) + "</span>" +
+    '<div class="cal"><span title="' + esc(e.detail + " — " + e.attribution) +
+    '">' + esc(agent) + "</span>" +
     Array.from({{length: e.scored}}, (_, i) =>
       '<i class="dot ' + (i < e.passed ? "pass" : "fail") + '"></i>').join("") +
     "<b>" + e.passed + "/" + e.scored + "</b></div>").join("");
@@ -1148,6 +1255,11 @@ function apply(s) {{
   setHtml("phases",
     phases.map(([n, v]) => bar({{"environment_setup":"starting the environment","agent_setup":"preparing the agent","agent_execution":"agent trying to fix it","collect_and_stop":"handing over to grading","verifier_env_start":"starting the grader","grade_setup":"preparing the tests","agent_to_first_runner":"agent done \u2192 first test","verifier":"checking the fix (total)"}}[n] || n.replace(/_/g, " "), v, phaseMax, "s")).join("") ||
     '<p class="muted">no timing recorded yet</p>');
+  setHtml("rows", (s.rows && s.rows.length)
+    ? "<h2>Which row is which</h2><ul>" + s.rows.map(r =>
+        "<li><b>" + esc(r.label) + "</b> — " + esc(r.detail) + "; " +
+        esc(r.attribution) + ".</li>").join("") + "</ul>"
+    : "");
   setHtml("cards", s.tasks.map(card).join("") ||
     '<div class="card empty">no evidence yet — run <code>orl validate</code> and refresh</div>');
   setHtml("recent", s.recent_runs.map(r =>

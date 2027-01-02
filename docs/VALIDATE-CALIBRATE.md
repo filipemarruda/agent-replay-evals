@@ -890,6 +890,29 @@ systemd-run --user --unit=orl-status --working-directory="$PWD" \
   uv run --directory pipeline orl status --serve --host <tailnet-ip> --port 8765
 ```
 
+Preparation that happens off the bench — freezing a snapshot,
+building a variant, preparing a pilot, syncing evidence, publishing
+aggregates — leaves no trial container and no finished run, so the
+panel cannot see it on its own. Orchestration declares it instead:
+
+```bash
+uv run --directory pipeline orl phase "preparing: freezing the snapshot"
+uv run --directory pipeline orl phase --heartbeat   # still on it
+uv run --directory pipeline orl phase --clear       # done
+```
+
+`orl phase` writes one small marker, `phase.json`, at the root of
+the evidence directory (plain-language label, start, heartbeat,
+expiry — 30 minutes without a heartbeat by default,
+`--ttl-minutes` to change; `--evidence DIR` when the panel serves a
+synced copy, write the marker there or sync it with the evidence).
+The panel then shows the declared phase with elapsed time in place
+of `idle`, in **Running now** and in `/status.json`. A marker past
+its expiry never fakes work: the panel falls back to the derived
+state and says the last declared phase expired. `--anonymize` hides
+the label. Keep labels free of secrets and private detail — the
+marker is plain text next to the evidence.
+
 Harbor ships its own viewer (`harbor view <jobs-dir>`, default
 `127.0.0.1:8080`–`8089`), which is excellent for inspecting one
 trial's trajectory and files locally. It is not a substitute here: it

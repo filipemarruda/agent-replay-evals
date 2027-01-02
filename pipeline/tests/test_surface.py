@@ -97,6 +97,9 @@ def test_snapshot_marker_and_digest(tmp_path):
     script = surface.install_script("/tmp/orl-surface.tgz")
     assert 'cp -a /tmp/orl-surface-extract/agent "$HOME/.pi/agent"' in script
     assert "test -f /tmp/orl-surface-extract/agent/settings.json" in script
+    # The uploaded tarball may be root-owned in the container; its
+    # cleanup is best-effort and must not fail a landed install.
+    assert script.endswith("rm -f /tmp/orl-surface.tgz || true")
 
 
 def _surface_bench(monkeypatch, tmp_path, outcomes):

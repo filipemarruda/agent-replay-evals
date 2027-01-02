@@ -83,5 +83,9 @@ def install_script(remote_tarball: str) -> str:
         f"if [ -d {staging}/agents-skills ]; then "
         "rm -rf \"$HOME/.agents/skills\" && "
         f"cp -a {staging}/agents-skills \"$HOME/.agents/skills\"; fi && "
-        f"rm -rf {staging} {shlex.quote(remote_tarball)}"
+        f"rm -rf {staging} && "
+        # Best-effort: the uploaded tarball may be owned by another
+        # user in the container (Harbor uploads as root), and failing
+        # to delete it must not fail an install that already landed.
+        f"rm -f {shlex.quote(remote_tarball)} || true"
     )

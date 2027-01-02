@@ -36,6 +36,32 @@ class Invalid(ValueError):
     pass
 
 
+# One canonical display name per row, the same naming the status
+# dashboard uses: agent + model + surface, no provider prefix, so
+# rows that differ only by surface never read as duplicates. The
+# aggregate input keeps the recorded agent/model; only the rendered
+# name is normalized. Unknown agents/models render as recorded.
+_AGENT_LABELS = {"claude-code": "Claude Code", "pi": "Pi"}
+_MODEL_LABELS = {"claude-sonnet-5-6": "Sonnet",
+                 "deepseek-v4.1-flash": "DeepSeek"}
+_SURFACES = ("clean surface", "custom surface", "pruned surface")
+
+
+def row_name(agent: str, model: str) -> str:
+    surface = None
+    for name in _SURFACES:
+        suffix = f" ({name})"
+        if agent.endswith(suffix):
+            agent, surface = agent[:-len(suffix)], name
+            break
+    base = model
+    for provider in ("anthropic/", "radius/"):
+        base = base.removeprefix(provider)
+    label = (f"{_AGENT_LABELS.get(agent, agent)} + "
+             f"{_MODEL_LABELS.get(base, base)}")
+    return f"{label} · {surface}" if surface else label
+
+
 def _text(row: dict, field: str, where: str) -> str:
     value = row[field]
     if not isinstance(value, str) or not value.strip() \
@@ -285,7 +311,7 @@ def render(rows: list[dict]) -> str:
                 band += " (lower bound)"
         cells = [
             _cell(row["batch"]),
-            _cell(f"{row['agent']} + {row['model']}"),
+            _cell(row_name(row["agent"], row["model"])),
             str(row["tasks"]),
             attempts,
             pass_at_1,

@@ -12,3 +12,6 @@ tasks/
 .variants/
 .superpowers/
 .coverage
+
+# Frozen custom-surface snapshots (#111/#114): private, never committed.
+surface-snapshots/

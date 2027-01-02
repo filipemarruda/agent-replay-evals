@@ -19,6 +19,16 @@ identified by its ``key`` (``pi+claude-sonnet-5-6``), never by harness
 name alone — two pairs share the ``pi`` harness, and counting by name
 would merge their attempts. Evidence runs match a pair by
 (agent, model), which is what Harbor records.
+
+Two further pairs measure a frozen custom Pi surface against the
+clean Pi + Sonnet cell (#111 full surface, #114 pruned surface):
+same Pi pin, model, route, and reasoning effort, with only the
+surface changed. They are opt-in (``--agent`` by key), never part
+of the default round, and their snapshot tarballs live outside
+version control — evidence identifies a surface run by the generic
+label and tarball digest in its recorded command, which is also
+how counting tells it apart from the clean row's identical
+(agent, model).
 """
 
 import argparse
@@ -32,7 +42,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from orl import bench, evidence, harbor, prewarm
+from orl import bench, evidence, harbor, prewarm, surface
 from orl.evidence import CalibrationStop, Run
 
 PVE = os.environ.get("ORL_PVE", "")  # optional: SSH target of the bench hypervisor, for the host-memory check
@@ -85,12 +95,29 @@ class Agent:
     billing: str  # "prepaid" (guarded) or "subscription" (nominal cost)
     reasoning_effort: str = "medium"
     extra: list[str] = field(default_factory=list)
+    # Generic label of a frozen custom-surface snapshot (#111/#114),
+    # or None for a clean upstream surface. The snapshot tarball is
+    # surface-snapshots/<label>.tgz in the task repository (outside
+    # version control); only the label and its digest ever reach
+    # evidence or this repository.
+    surface: str | None = None
 
     @property
     def options(self) -> list[str]:
         return ["--agent-kwarg", f"version={self.version}",
                 "--agent-kwarg", f"reasoning_effort={self.reasoning_effort}",
                 *self.extra]
+
+    def surface_options(self, digest: str) -> list[str]:
+        """Agent kwargs naming the frozen snapshot, digest included.
+
+        Recorded verbatim in the run's command, so evidence carries
+        exactly which snapshot a surface attempt ran.
+        """
+        assert self.surface is not None
+        return ["--agent-kwarg", f"surface_label={self.surface}",
+                "--agent-kwarg", f"surface_tarball={surface.tarball_path(self.surface)}",
+                "--agent-kwarg", f"surface_digest={digest}"]
 
     def matches(self, run: Run) -> bool:
         """Whether a saved run is this pair's attempt.
@@ -99,8 +126,15 @@ class Agent:
         that pair of fields is the evidence-side identity. A run with
         no recorded model matches no pair and counts for none, rather
         than being guessed into one of two same-harness pairs.
+
+        Surface pairs share (agent, model) with the clean Pi + Sonnet
+        pair by design — only the surface changes — so their identity
+        also requires the surface label in the recorded command, and
+        the clean pair refuses any run that carries one.
         """
-        return run.agent == self.name and run.model == self.model
+        if run.agent != self.name or run.model != self.model:
+            return False
+        return _commanded_surface(run) == self.surface
 
 
 CLAUDE = Agent("claude-code+claude-sonnet-5-6", "claude-code",
@@ -132,6 +166,48 @@ PI_SONNET = Agent("pi+claude-sonnet-5-6", "pi", "anthropic/claude-sonnet-5-6",
                   extra=["--agent-env", "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}"])
 PI = PI_DEEPSEEK  # the original Pi pair, kept for existing imports
 AGENTS = [CLAUDE, PI_DEEPSEEK, PI_SONNET]
+
+# The surface rows (#111/#114): the clean Pi + Sonnet cell with only
+# the surface changed — same Pi pin, model, subscription OAuth route,
+# and reasoning effort. PI_OFFLINE disables Pi's startup version and
+# model-catalog network requests: the surface's packages are frozen
+# inside the snapshot, and the trial's egress allowlist (the model
+# host only) would refuse those requests anyway, so this declares
+# the row's network shape instead of letting it fail noisily. The
+# pairs are opt-in by key and never join the default round; a
+# missing snapshot tarball stops the round before any spend.
+def _surface_pair(key: str, label: str) -> Agent:
+    return Agent(key, "pi", PI_SONNET.model, PI_SONNET.version,
+                 list(PI_SONNET.hosts), dict(PI_SONNET.secrets),
+                 billing=PI_SONNET.billing,
+                 extra=[*PI_SONNET.extra, "--agent-env", "PI_OFFLINE=1"],
+                 surface=label)
+
+
+PI_SONNET_CUSTOM = _surface_pair(
+    "pi+claude-sonnet-5-6+custom-surface", "custom-surface")
+PI_SONNET_PRUNED = _surface_pair(
+    "pi+claude-sonnet-5-6+pruned-custom-surface", "pruned-custom-surface")
+SURFACE_AGENTS = [PI_SONNET_CUSTOM, PI_SONNET_PRUNED]
+# Every pair evidence may contain: matching, billing, and --agent
+# selection consider all of them; the default round stays AGENTS.
+ALL_AGENTS = [*AGENTS, *SURFACE_AGENTS]
+
+
+def _commanded_surface(run: Run) -> str | None:
+    """The surface label a run's recorded command names, if any."""
+    for arg in run.command or []:
+        if arg.startswith("surface_label="):
+            return arg.removeprefix("surface_label=")
+    return None
+
+
+def _commanded_digest(run: Run) -> str | None:
+    """The snapshot digest a run's recorded command names, if any."""
+    for arg in run.command or []:
+        if arg.startswith("surface_digest="):
+            return arg.removeprefix("surface_digest=")
+    return None
 
 
 def classify(run: Run) -> Literal["pass", "fail", "infra"]:
@@ -265,7 +341,7 @@ def is_prepaid(run: Run) -> bool:
     the prepaid Radius pair and have charged a prepaid account — as
     does any ``radius/``-routed run.
     """
-    for agent in AGENTS:
+    for agent in ALL_AGENTS:
         if agent.matches(run):
             return agent.billing == "prepaid"
     return run.agent == "pi" or (run.model or "").startswith("radius/")
@@ -356,6 +432,22 @@ def _pending_jobs(task: Path, agent: Agent, phase: str, digest: str) -> list[str
     return left
 
 
+def _surface_digest(agent: Agent) -> str:
+    """Digest of the pair's frozen snapshot tarball, or Stop.
+
+    A surface row without its snapshot must not spend: there is no
+    clean fallback, because scoring the clean surface under a
+    surface pair's key would fabricate the delta being measured.
+    """
+    assert agent.surface is not None
+    tarball = evidence.REPO / surface.tarball_path(agent.surface)
+    if not tarball.is_file():
+        raise Stop(f"{agent.key}: no frozen snapshot at "
+                   f"{surface.tarball_path(agent.surface)}; freeze one "
+                   f"before measuring this row (#111/#114)")
+    return surface.digest_of(tarball)
+
+
 def _attempt(task: Path, agent: Agent, phase: str, number: int, known: list[Run]) -> Run:
     digest = evidence.task_digest(task)
     prefix = _job_prefix(task, agent, phase, digest)
@@ -364,7 +456,19 @@ def _attempt(task: Path, agent: Agent, phase: str, number: int, known: list[Run]
         _check_idle()
         bench.push(evidence.REPO)  # each time: a task may be edited while the round runs, and the digest is of the local files
     job = left[0] if left else f"{prefix}{datetime.now(UTC):%Y%m%d%H%M%S%f}"
-    command = harbor.command(Path("tasks") / task.name, agent.name, 1, job, agent.model, agent.hosts, agent.options)
+    if agent.surface is None:
+        command = harbor.command(Path("tasks") / task.name, agent.name, 1, job,
+                                 agent.model, agent.hosts, agent.options)
+    else:
+        # Harbor loads the surface agent from the mirrored pipeline
+        # (the job's working directory is the bench tree, so a
+        # relative PYTHONPATH resolves there). The digest is taken
+        # from the orchestrator's tarball — the same bytes push()
+        # mirrors — and the agent on the bench refuses any other.
+        command = ["env", "PYTHONPATH=pipeline", *harbor.command(
+            Path("tasks") / task.name, surface.IMPORT_PATH, 1, job,
+            agent.model, agent.hosts,
+            [*agent.options, *agent.surface_options(_surface_digest(agent))])]
     secrets = {name: vault(entry) for name, entry in agent.secrets.items()}
     if not left:
         bench.start(job, command, secrets, measure=True)
@@ -391,15 +495,21 @@ def _commanded_pair(run: Run) -> str | None:
 
     The command carries the harness (``-a``) and model (``-m``) the
     calibrator asked Harbor for, which identifies the intended pair
-    even when Harbor recorded the result under different names.
+    even when Harbor recorded the result under different names. A
+    surface pair's ``-a`` is the surface agent's import path and its
+    identity is completed by the surface label: without it, the
+    clean Pi + Sonnet pair and the surface pairs are the same
+    command.
     """
     command = run.command or []
 
     def value(flag: str) -> str | None:
         return command[command.index(flag) + 1] if flag in command[:-1] else None
 
-    for pair in AGENTS:
-        if value("-a") == pair.name and value("-m") == pair.model:
+    for pair in ALL_AGENTS:
+        harness = surface.IMPORT_PATH if pair.surface else pair.name
+        if value("-a") == harness and value("-m") == pair.model \
+                and _commanded_surface(run) == pair.surface:
             return pair.key
     return None
 
@@ -432,6 +542,17 @@ def _attempt_once(task: Path, agent: Agent, phase: str, attempts: int, limit_usd
     done = sum(classify(r) != "infra" for r in mine)
     if done >= attempts:
         return None
+    if agent.surface is not None and mine:
+        # One row, one frozen snapshot: attempts already scored under
+        # a different digest measured a different surface, and
+        # topping the row up with the new tarball would blend two
+        # surfaces into one number. A changed surface is a new row.
+        frozen = _surface_digest(agent)
+        if any(_commanded_digest(r) != frozen for r in mine):
+            raise Stop(f"{agent.key}: earlier attempts ran a different "
+                       f"surface snapshot digest than the tarball now "
+                       f"present; a changed surface is a new row, not "
+                       f"a resume")
     if agent.billing == "prepaid":
         # The guard covers every prepaid pair from one pool: before a
         # prepaid attempt, recorded prepaid spend plus the largest
@@ -620,10 +741,12 @@ def main() -> None:
     parser.add_argument("--phase", choices=["pilot", "calibrate"], default="calibrate")
     parser.add_argument("--agent", action="append", metavar="PAIR",
                         help="run only this pair (repeatable): one of "
-                             + ", ".join(a.key for a in AGENTS)
-                             + ". A harness name alone works only when it "
+                             + ", ".join(a.key for a in ALL_AGENTS)
+                             + ". The surface pairs are opt-in this way "
+                               "and never join the default round. A "
+                               "harness name alone works only when it "
                                "names one pair; 'pi' is ambiguous now that "
-                               "two pairs run Pi.")
+                               "several pairs run Pi.")
     parser.add_argument("--prewarm", action="store_true",
                         help="build/warm every task image before the first attempt, "
                              "reported as setup, not attempt time (see orl prewarm)")
@@ -643,10 +766,10 @@ def main() -> None:
     if args.agent:
         chosen = []
         for wanted in args.agent:
-            matches = [a for a in AGENTS if wanted in (a.key, a.name)]
+            matches = [a for a in ALL_AGENTS if wanted in (a.key, a.name)]
             if len(matches) != 1:
                 parser.error(f"--agent {wanted!r} does not name one pair; "
-                             f"use a pair key: {', '.join(a.key for a in AGENTS)}")
+                             f"use a pair key: {', '.join(a.key for a in ALL_AGENTS)}")
             if matches[0] not in chosen:
                 chosen.append(matches[0])
     try:

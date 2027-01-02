@@ -265,10 +265,11 @@ What this does **not** show, stated plainly:
   Code vs Pi on the same model cannot be calculated without comparing
   different task content. That gap stays open until that row runs on
   the corrected batch.
-- **No surface delta yet.** Custom-surface rows (full and pruned)
-  are designed and their pruning rule is pre-registered in private
-  evidence, but they are blocked on the owner's decision about the
-  canonical snapshot source; nothing has been frozen or run.
+- **No surface delta yet** (as of 2027-01-01). Custom-surface rows
+  (full and pruned) were designed with their pruning rule
+  pre-registered in private evidence, pending the owner's decision
+  on the canonical snapshot source. They ran on 2027-01-02; see the
+  next section.
 - The pooled 3/6 can still move when those pending rows land, and
   early stopping means the band count is a conservative reading:
   stopping at 2+2 can hide an in-band task, never invent one.
@@ -278,3 +279,108 @@ corrected batch discriminates at the pre-registered bar with the two
 rows measured on it — 3 of 6 in band, all split by model — while the
 harness and surface questions the design was built to answer remain
 explicitly unmeasured, not silently assumed.
+
+
+## Custom-surface rows: no measured delta on this batch
+
+*Status as of 2027-01-02. Aggregate numbers only; the snapshot
+contents stay private, only the generic labels and the verdict are
+published — that boundary was fixed before anything ran.*
+
+Two more rows on the corrected batch isolate one variable against
+the clean Sonnet row: same harness (Pi, pinned version), same model
+(`anthropic/claude-sonnet-5-6`), same reasoning effort, same
+subscription route and billing, same staging (2 scored attempts per
+task, a 3rd only for a mixed task). Only the agent surface changes:
+a frozen snapshot of one operator's real Pi configuration — global
+instructions, settings, extensions, and skill packages — installed
+into the fresh container per attempt, digest-verified, offline.
+
+- **Full custom surface**: the snapshot as used day to day, with
+  declared adaptations applied identically to both rows: pieces that
+  depend on the host machine or on external services (host-app
+  integration, a service task-management unit, an MCP server entry)
+  were excluded because they cannot run in the offline container;
+  credentials, sessions, and personal state were never included.
+  **8/12 passes, resolved 4/6** — the identical per-task pattern to
+  the clean row.
+- **Pruned custom surface**: the same snapshot with the startup
+  skill menu pruned by a rule registered before any scores existed
+  (keep skills whose stated trigger is a concrete coding activity;
+  drop meta, orchestration, style, personal/productivity, and
+  abstract-principle skills; orchestration extensions removed, the
+  rest untouched). One task was mixed 1/2 (a pass and an agent
+  timeout counted as a fail), so this row scored a tiebreak attempt:
+  **8/13 passes, resolved 4/6**, the same resolved set as clean and
+  full.
+
+One unscored pilot attempt per row proved the surface was present
+(full) and pruned as designed (pruned) before scored attempts ran;
+pilots are excluded from every number below.
+
+### The table
+
+Token spend is summed over scored attempts from each attempt's
+recorded usage. Total = input + output; input includes the share
+served from cache, so uncached = input not served from cache plus
+output (output is never cached).
+
+| Row | Passes / attempts | Resolved | Tokens total (uncached) | Cost basis | Mean wall / attempt |
+|---|---|---|---|---|---|
+| Pi + Sonnet · clean surface | 8/12 | 4/6 | 17.28M (1.78M uncached) | flat subscription, nominal ~US$8.43 | 15.1 min |
+| Pi + DeepSeek · clean surface | 2/12 | 1/6 | 94.78M (3.28M uncached) | prepaid ~US$1.08 | 18.6 min |
+| Pi + Sonnet · custom surface | 8/12 | 4/6 | 17.31M (1.90M uncached) | flat subscription, nominal ~US$8.81 | 15.1 min |
+| Pi + Sonnet · pruned surface | 8/13 | 4/6 | 21.84M (2.18M uncached) | flat subscription, nominal ~US$10.42 | 19.5 min |
+
+Exact token counts are in
+[`leaderboard-batch1.json`](leaderboard-batch1.json); the pruned
+row's higher totals include its 13th (tiebreak) attempt and a
+timeout attempt on a long task, so per-attempt figures are the
+comparable reading, and even those reweight tasks under
+early-stopped staging.
+
+### What the surface measured
+
+Measured context mix, from pilot transcripts: the clean row starts
+at about 5.2k input tokens on the first turn of the pilot task, the
+full surface at about 13.0k, the pruned surface at about 8.6k. The
+full startup skill menu is 20 skills (about 8.8k characters of menu
+text); pruning cuts it to 10 skills (about 3.9k characters) and
+removes the orchestration tool schemas, a fixed saving of about
+4.4k first-turn tokens. One correction to the design premise: the
+menu was expected to be far larger (~79 skills, ~6k tokens), but
+most packaged skills opt out of model invocation, so they never
+enter the menu — the real menu tax was roughly a third of the
+estimate. In scored attempts, one kept skill body was read on
+demand in every surface attempt; no compaction event fired in
+either row.
+
+- **Harness value (clean -> full): zero measured delta.** Same
+  passes, same resolved set, total tokens within 0.2%, mean wall
+  identical; uncached tokens +6.8% and nominal cost +4.5% are the
+  price of the larger fixed context. On this batch, the operator's
+  surface neither helped nor hurt.
+- **Menu cost (full -> pruned): no measured gain.** Pruning did not
+  change the resolved set or the pass pattern; the fixed startup
+  saving (~4.4k tokens) is small against ~1.44M total tokens per
+  attempt, and per-attempt uncached spend was not lower in the
+  pruned row once its long-task attempts are counted. Whatever the
+  menu costs, this batch cannot see it in outcomes.
+- **Pooled band unchanged:** across all four comparable
+  corrected-batch rows, still **3 of 6 in the discriminating band**,
+  one too easy, two out-of-band hard, no new quarantine.
+
+Caveats, plainly: one batch, 12-13 attempts per row, early-stopped
+staging — this is signal, not statistics, and a zero delta here
+does not prove the surface is worthless on other work (it may earn
+its keep on tasks that trigger the parts this batch never touched,
+and the excluded host/service pieces are part of its real-world
+value). Subscription costs are nominal. There is still **no Claude
+Code row on the corrected batch**, so the harness delta against
+Claude Code remains unmeasured; that decision, and whether to close
+the calibration issue on the current 3/6, stay with the owner.
+
+Honest summary: the corrected batch now separates model (a large
+delta), surface (no measured delta), and menu size (no measured
+delta) as independent variables — which is what the design was for,
+including when the answer is zero.

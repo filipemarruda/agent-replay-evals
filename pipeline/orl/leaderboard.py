@@ -243,17 +243,21 @@ def load(data: object) -> list[dict]:
         seen.add(key)
         # Tasks and the discriminating band are properties of the batch,
         # pooled across pairs; rows of one batch must not disagree on them.
+        # Early stopping is not: a single-pair staged row stops on its own
+        # mixed tasks, so rows of one batch may legitimately stop on
+        # different counts (each row still discloses its own).
         batch = batches.setdefault(row["batch"], {})
-        for field in ("tasks", "attempts_per_task", "discriminating_tasks",
-                      "early_stopped_tasks"):
+        if row["early_stopped_tasks"]:
+            batch["early_stopped_tasks"] = True
+        for field in ("tasks", "attempts_per_task", "discriminating_tasks"):
             if row[field] is None:
                 continue
             known = batch.setdefault(field, row[field])
             if known != row[field]:
                 raise Invalid(f"batch {row['batch']!r}: rows disagree on {field} "
                               f"({known} vs {row[field]})")
-    # A stop is pooled per task, so it is a property of the batch: if one
-    # pair's row discloses early stopping, no row of that batch may hide it.
+    # If one pair's row discloses early stopping, no row of that batch may
+    # hide its own stopping behind a full-round shape.
     for name, batch in batches.items():
         if batch.get("early_stopped_tasks"):
             for row in rows:
